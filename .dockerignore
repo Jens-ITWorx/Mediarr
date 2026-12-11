@@ -1,0 +1,19 @@
+node_modules
+**/node_modules
+**/dist
+docs
+fixtures
+# scripts/ stays out of the image context except verified build helpers.
+# scripts/ci.sh verifies every Dockerfile COPY source against this file, so a new COPY of an
+# excluded path fails CI instead of failing the first production deploy.
+scripts
+!scripts/install-pnpm.sh
+!scripts/install-yt-dlp.sh
+!scripts/install-reviewed-flac.sh
+!scripts/native-node-headers.mjs
+!scripts/verify-web-bundle-budget.mjs
+!scripts/generate-pwa-assets.mjs
+data
+.git
+*.log
+.env*

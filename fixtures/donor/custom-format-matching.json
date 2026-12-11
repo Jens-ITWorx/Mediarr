@@ -1,0 +1,301 @@
+{
+  "capturedAt": "2026-08-24",
+  "donorRef": "AoNarr reference behavior (captured during development)",
+  "harness": "fixtures/harness/capture.ts",
+  "source": "server/src/services/customFormatScoring.ts formatMatches() — verbatim copy (db-decoupled), donor parseReleaseTitle executed directly",
+  "semantics": "OR within a group's patterns/values; AND across groups; each group optionally negated; empty group list never matches; scoring = sum of profile-assigned scores of matching formats",
+  "cases": [
+    {
+      "name": "title x265 positive",
+      "groups": [
+        {
+          "patterns": [
+            "x265"
+          ],
+          "negate": false
+        }
+      ],
+      "title": "Parasite.2019.REPACK.1080p.WEBRip.x265-RARBG",
+      "sizeBytes": null,
+      "matches": true
+    },
+    {
+      "name": "title x265 negative",
+      "groups": [
+        {
+          "patterns": [
+            "x265"
+          ],
+          "negate": false
+        }
+      ],
+      "title": "The.Matrix.1999.1080p.BluRay.x264-RARBG",
+      "sizeBytes": null,
+      "matches": false
+    },
+    {
+      "name": "negated x265 passes on x264",
+      "groups": [
+        {
+          "patterns": [
+            "x265"
+          ],
+          "negate": true
+        }
+      ],
+      "title": "The.Matrix.1999.1080p.BluRay.x264-RARBG",
+      "sizeBytes": null,
+      "matches": true
+    },
+    {
+      "name": "AND across groups",
+      "groups": [
+        {
+          "patterns": [
+            "1080p"
+          ],
+          "negate": false
+        },
+        {
+          "patterns": [
+            "bluray"
+          ],
+          "negate": false
+        }
+      ],
+      "title": "The.Matrix.1999.1080p.BluRay.x264-RARBG",
+      "sizeBytes": null,
+      "matches": true
+    },
+    {
+      "name": "AND across groups fails",
+      "groups": [
+        {
+          "patterns": [
+            "1080p"
+          ],
+          "negate": false
+        },
+        {
+          "patterns": [
+            "remux"
+          ],
+          "negate": false
+        }
+      ],
+      "title": "The.Matrix.1999.1080p.BluRay.x264-RARBG",
+      "sizeBytes": null,
+      "matches": false
+    },
+    {
+      "name": "size in range",
+      "groups": [
+        {
+          "type": "size",
+          "minMb": 1000,
+          "maxMb": 20000,
+          "negate": false
+        }
+      ],
+      "title": "Any.Title",
+      "sizeBytes": 5000000000,
+      "matches": true
+    },
+    {
+      "name": "size null never passes",
+      "groups": [
+        {
+          "type": "size",
+          "minMb": 1000,
+          "maxMb": 20000,
+          "negate": false
+        }
+      ],
+      "title": "Any.Title",
+      "sizeBytes": null,
+      "matches": false
+    },
+    {
+      "name": "size null with negate",
+      "groups": [
+        {
+          "type": "size",
+          "minMb": 1000,
+          "maxMb": 20000,
+          "negate": true
+        }
+      ],
+      "title": "Any.Title",
+      "sizeBytes": null,
+      "matches": false
+    },
+    {
+      "name": "language french via TRUEFRENCH",
+      "groups": [
+        {
+          "type": "language",
+          "languages": [
+            "french"
+          ],
+          "negate": false
+        }
+      ],
+      "title": "Le.Fabuleux.Destin.2001.TRUEFRENCH.DVDRip.XviD-OldGroup",
+      "sizeBytes": null,
+      "matches": true
+    },
+    {
+      "name": "language multi",
+      "groups": [
+        {
+          "type": "language",
+          "languages": [
+            "multi"
+          ],
+          "negate": false
+        }
+      ],
+      "title": "Multi.Language.Film.2022.MULTI.VFF.1080p.WEB-DL-FRGRP",
+      "sizeBytes": null,
+      "matches": true
+    },
+    {
+      "name": "releaseGroup exact",
+      "groups": [
+        {
+          "type": "releaseGroup",
+          "patterns": [
+            "^RARBG$"
+          ],
+          "negate": false
+        }
+      ],
+      "title": "The.Matrix.1999.1080p.BluRay.x264-RARBG",
+      "sizeBytes": null,
+      "matches": true
+    },
+    {
+      "name": "releaseGroup none detected",
+      "groups": [
+        {
+          "type": "releaseGroup",
+          "patterns": [
+            ".*"
+          ],
+          "negate": false
+        }
+      ],
+      "title": "[SubsPlease] Jujutsu Kaisen - 24 (1080p) [1A2B3C4D]",
+      "sizeBytes": null,
+      "matches": false
+    },
+    {
+      "name": "source Remux",
+      "groups": [
+        {
+          "type": "source",
+          "sources": [
+            "Remux"
+          ],
+          "negate": false
+        }
+      ],
+      "title": "Oppenheimer.2023.IMAX.2160p.UHD.BluRay.REMUX.HDR.HEVC-FraMeSToR",
+      "sizeBytes": null,
+      "matches": true
+    },
+    {
+      "name": "resolution 2160p",
+      "groups": [
+        {
+          "type": "resolution",
+          "resolutions": [
+            "2160p"
+          ],
+          "negate": false
+        }
+      ],
+      "title": "Dune.Part.Two.2024.2160p.WEB-DL.DV.HDR10.H.265-FLUX",
+      "sizeBytes": null,
+      "matches": true
+    },
+    {
+      "name": "year range",
+      "groups": [
+        {
+          "type": "year",
+          "minYear": 2020,
+          "maxYear": 2026,
+          "negate": false
+        }
+      ],
+      "title": "Dune.Part.Two.2024.2160p.WEB-DL.DV.HDR10.H.265-FLUX",
+      "sizeBytes": null,
+      "matches": true
+    },
+    {
+      "name": "year trap 2049",
+      "groups": [
+        {
+          "type": "year",
+          "minYear": 2015,
+          "maxYear": 2020,
+          "negate": false
+        }
+      ],
+      "title": "Blade.Runner.2049.2017.1080p.BluRay.DTS-HD.MA.5.1.x264-SPARKS",
+      "sizeBytes": null,
+      "matches": false
+    },
+    {
+      "name": "releaseFlags proper",
+      "groups": [
+        {
+          "type": "releaseFlags",
+          "flags": [
+            "proper"
+          ],
+          "negate": false
+        }
+      ],
+      "title": "Inception.2010.PROPER.720p.BluRay.x264-SPARKS",
+      "sizeBytes": null,
+      "matches": true
+    },
+    {
+      "name": "empty groups never match",
+      "groups": [],
+      "title": "Anything",
+      "sizeBytes": null,
+      "matches": false
+    },
+    {
+      "name": "invalid regex skipped",
+      "groups": [
+        {
+          "patterns": [
+            "("
+          ],
+          "negate": false
+        }
+      ],
+      "title": "Anything",
+      "sizeBytes": null,
+      "matches": false
+    },
+    {
+      "name": "invalid regex under negate passes",
+      "groups": [
+        {
+          "patterns": [
+            "("
+          ],
+          "negate": true
+        }
+      ],
+      "title": "Anything",
+      "sizeBytes": null,
+      "matches": true
+    }
+  ]
+}

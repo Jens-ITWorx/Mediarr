@@ -1,0 +1,26 @@
+{
+  "name": "@mediarr/adult",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mediarr/database": "workspace:*",
+    "@mediarr/domain": "workspace:*",
+    "@mediarr/release-engine": "workspace:*",
+    "@mediarr/networking": "workspace:*",
+    "zod": "^4.6.6",
+    "@mediarr/monitoring": "workspace:*"
+  },
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jens-ITWorx/Mediarr.git",
+    "directory": "packages/adult"
+  }
+}

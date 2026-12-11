@@ -1,0 +1,31 @@
+{
+  "name": "@mediarr/storage",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mediarr/database": "workspace:*",
+    "@mediarr/effects": "workspace:*",
+    "adm-zip": "^0.6.1",
+    "jamp3": "0.6.1",
+    "yauzl": "^3.4.0",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@types/adm-zip": "^0.5.7",
+    "@types/yauzl": "^3.4.0"
+  },
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jens-ITWorx/Mediarr.git",
+    "directory": "packages/storage"
+  }
+}

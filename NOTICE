@@ -1,0 +1,37 @@
+Mediarr
+Copyright (C) 2026 ITWorx
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, version 3 (AGPL-3.0-only). See the LICENSE file.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU Affero General Public License for more details.
+
+-------------------------------------------------------------------------------
+Third-party components
+-------------------------------------------------------------------------------
+
+Mediarr is built on open-source dependencies distributed under their own
+licenses. A full, generated inventory with per-dependency licenses lives in
+docs/release/LICENSE_REVIEW.md and (machine-readable) sbom/. All runtime
+dependencies were reviewed for AGPL-3.0 compatibility.
+
+-------------------------------------------------------------------------------
+Behavioral reference
+-------------------------------------------------------------------------------
+
+During development, AoNarr (MIT licensed) was used as a behavioral and schema
+reference. Mediarr is a clean-room reimplementation: no AoNarr implementation
+code or bundled data is included in this repository. The regression fixtures
+in fixtures/donor/ record observed behavior only.
+
+-------------------------------------------------------------------------------
+Indexer definitions
+-------------------------------------------------------------------------------
+
+Mediarr bundles NO third-party indexer definition catalog (see ADR 0002). The
+Cardigann-compatible definition runtime is clean-room; definition YAML is
+user-imported at runtime with recorded provenance (source + sha256), never
+redistributed with Mediarr.

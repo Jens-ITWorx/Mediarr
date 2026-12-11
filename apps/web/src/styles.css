@@ -1,0 +1,952 @@
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+@import "tailwindcss";
+
+/* VI095: one self-hosted display weight, only for media hero titles and the Home heading. */
+@font-face {
+  font-family: "Mediarr Display";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("../node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/*
+ * Icons are ligatures, so a text fallback renders their names ("music_note") across the navigation.
+ * `block` keeps them invisible until the font arrives, unlike the package's default `swap`.
+ */
+@font-face {
+  font-family: "Material Symbols Outlined";
+  font-style: normal;
+  font-display: block;
+  font-weight: 400;
+  src:
+    url("../node_modules/@fontsource/material-symbols-outlined/files/material-symbols-outlined-latin-400-normal.woff2") format("woff2"),
+    url("../node_modules/@fontsource/material-symbols-outlined/files/material-symbols-outlined-latin-400-normal.woff") format("woff");
+}
+
+/*
+ * Mediarr presentation — inspected Stitch Cinematic Telemetry screens (design/stitch).
+ * Dark is the default expression; light derives from the same semantic roles.
+ */
+@theme {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  /* UI + identifiers keep their two faces; VI095 adds one explicitly scoped display weight. */
+  --font-display: "Mediarr Display", "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
+
+  /*
+   * One cool graphite family in four layers (design review 2026-11-06). Gold is the only warm
+   * colour on screen and means "you / the primary action"; warning is orange so it never reads
+   * as the brand. Every ink passes 4.5:1 on every surface (text-contrast.test.ts).
+   */
+  --color-canvas: #0f1217;
+  --color-deep: #0b0d12;
+  --color-shell: #0b0d12;
+  --color-raised: #161a21;
+  --color-overlay: #1c212a;
+  --color-interactive: #242a35;
+  --color-ink: #e8ebf1;
+  --color-ink-2: #a3abbd;
+  --color-ink-3: #8b93a7;
+  --color-rule: rgb(255 255 255 / 0.07);
+  --color-rule-strong: rgb(255 255 255 / 0.13);
+  --color-highlight: rgb(255 255 255 / 0.06);
+  --color-accent: #f5c56b;
+  --color-accent-hover: #ffd68a;
+  --color-accent-pressed: #e0ad4f;
+  --color-on-accent: #17120a;
+  --color-accent-container: #e0ad4f;
+  --color-accent-muted: color-mix(in oklab, #f5c56b 14%, transparent);
+  --color-success: #3fd68b;
+  --color-warning: #ff9142;
+  --color-danger: #ff6b6b;
+  --color-info: #6cb8ff;
+  --color-focus: #6cb8ff;
+  --color-state-downloading: #6cb8ff;
+  --color-state-seeding: #3fd68b;
+  --color-state-importing: #4fd1c5;
+  --color-state-wanted: #c792ea;
+  --color-state-blocked: #ff6b6b;
+  /* calendar domains — colour is never the only cue; a text label rides along */
+  --color-domain-movie: #ff8fa3;
+  --color-domain-episode: #4cc2ff;
+  --color-domain-comic: #ff8a5b;
+  --color-domain-podcast: #c792ea;
+  --color-domain-audiobook: #3ddc84;
+  --color-domain-book: #e3c77b;
+  /* VI098: the rest of the fixed chart palette (lib/chart-palette.ts). Never gold: gold means action. */
+  --color-chart-music: #9d8cff;
+  --color-chart-book: #6fd3d0;
+  --color-chart-game: #b3e05a;
+  --color-chart-creator: #93a4b8;
+  --color-chart-other: #6b7385;
+
+  /* Relative type follows browser/system text preferences, including 200% text.
+   * Interfaces use these tokens only; type-scale.test.ts rejects local pixel sizes. */
+  --text-label: 0.6875rem; /* uppercase section labels and state chips */
+  --text-meta: 0.75rem; /* secondary facts, captions, table detail */
+  --text-ui: 0.8125rem; /* controls and dense reading text */
+  --text-body: 0.875rem; /* running text */
+  --text-title: 1rem; /* panel and dialog titles */
+  --text-heading: 1.375rem; /* page titles */
+  --text-display: clamp(1.75rem, 2.2vw + 0.75rem, 2.75rem); /* detail hero titles */
+  --text-stat: 1.75rem; /* key figures, always tabular */
+  --text-reading: 1.125rem; /* VI053: long-form reading such as lyrics */
+  --text-reading--line-height: 1.7;
+  --text-stat--line-height: 2rem;
+  --text-display--line-height: 1.08;
+
+  /* One tracking per role: uppercase section labels only. */
+  --tracking-label: 0.08em;
+
+  --radius-control: 6px; /* buttons, inputs, chips */
+  --radius-poster: 8px; /* artwork */
+  --radius-panel: 10px; /* cards, panels */
+  --radius-sheet: 14px; /* dialogs, sheets, popovers */
+
+  /* Depth: e1 cards at rest, e2 hover and sticky headers, e3 menus, e4 dialogs. */
+  --shadow-e1: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 1px 2px rgb(0 0 0 / 0.35), 0 0 0 1px rgb(255 255 255 / 0.05);
+  --shadow-e2: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 2px 4px rgb(0 0 0 / 0.3), 0 6px 16px -4px rgb(0 0 0 / 0.45), 0 0 0 1px rgb(255 255 255 / 0.06);
+  --shadow-e3: inset 0 1px 0 rgb(255 255 255 / 0.07), 0 4px 8px rgb(0 0 0 / 0.35), 0 16px 36px -8px rgb(0 0 0 / 0.6), 0 0 0 1px rgb(255 255 255 / 0.08);
+  --shadow-e4: inset 0 1px 0 rgb(255 255 255 / 0.08), 0 8px 16px rgb(0 0 0 / 0.4), 0 28px 72px -12px rgb(0 0 0 / 0.72), 0 0 0 1px rgb(255 255 255 / 0.09);
+  --shadow-glow-accent: 0 0 0 1px color-mix(in oklab, var(--color-accent) 55%, transparent), 0 8px 28px -6px color-mix(in oklab, var(--color-accent) 35%, transparent);
+
+  /* Motion: exits run at about 70% of enters; nothing interactive exceeds 300 ms. */
+  --dur-instant: 90ms;
+  --dur-quick: 140ms;
+  --dur-base: 200ms;
+  --dur-route: 280ms;
+  --dur-reveal: 420ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-exit: cubic-bezier(0.3, 0, 0.8, 0.15);
+  --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-spring: linear(0, 0.22 6%, 0.6 14%, 0.86 22%, 1.01 32%, 1.03 40%, 1.01 55%, 1);
+  --motion-rise: 8px;
+  --motion-nudge: 4px;
+  --motion-press: 0.97;
+  --motion-lift: -2px;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --color-canvas: #f4f5f8;
+    --color-deep: #eceef3;
+    --color-shell: #eceef3;
+    --color-raised: #ffffff;
+    --color-overlay: #ffffff;
+    --color-interactive: #e9ecf2;
+    --color-ink: #141a24;
+    --color-ink-2: #465265;
+    --color-ink-3: #5a6476;
+    --color-rule: rgb(16 24 40 / 0.08);
+    --color-rule-strong: rgb(16 24 40 / 0.16);
+    --color-highlight: rgb(255 255 255 / 0.8);
+    --color-accent-hover: #74540f;
+    --color-accent-pressed: #5f440b;
+    --color-on-accent: #ffffff;
+    --color-focus: #0b6bb0;
+    --shadow-e1: 0 0 0 1px rgb(16 24 40 / 0.06), 0 1px 2px rgb(16 24 40 / 0.06);
+    --shadow-e2: 0 0 0 1px rgb(16 24 40 / 0.06), 0 2px 4px rgb(16 24 40 / 0.06), 0 6px 16px -4px rgb(16 24 40 / 0.1);
+    --shadow-e3: 0 0 0 1px rgb(16 24 40 / 0.07), 0 4px 8px rgb(16 24 40 / 0.06), 0 16px 36px -8px rgb(16 24 40 / 0.18);
+    --shadow-e4: 0 0 0 1px rgb(16 24 40 / 0.08), 0 8px 16px rgb(16 24 40 / 0.08), 0 28px 72px -12px rgb(16 24 40 / 0.28);
+    --color-accent: #795a1f;
+    --color-accent-container: #795a1f;
+    --color-accent-muted: #795a1f22;
+    --color-success: #157a42;
+    /* 4.6:1 or better on every light surface (WCAG AA for small text) */
+    --color-warning: #9a5f00;
+    /* 4.5:1 or better for small text on danger-tinted (bg-danger/10) alerts on every light surface */
+    --color-danger: #b42338;
+    --color-info: #0875b3;
+    --color-state-downloading: #0875b3;
+    --color-state-seeding: #157a42;
+    --color-state-importing: #11807c;
+    --color-state-wanted: #8b4fc4;
+    --color-state-blocked: #c92c44;
+    --color-domain-movie: #b4235a;
+    --color-domain-episode: #0875b3;
+    --color-domain-comic: #c9561f;
+    --color-domain-podcast: #8b4fc4;
+    --color-domain-audiobook: #1a9a56;
+    --color-domain-book: #876a20;
+    --color-chart-music: #5b46c9;
+    --color-chart-book: #11807c;
+    --color-chart-game: #4f7a12;
+    --color-chart-creator: #4f6478;
+    --color-chart-other: #8a93a3;
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+/* MA102: a focused field never ends up behind the on-screen keyboard, the phone's home bar or a
+   floating bottom action; the top is kept clear by the shell (scroll-padding-top = app bar). */
+/* SN053: the target of a palette jump is outlined for a moment (no animation, so no motion concern) */
+[data-flash] {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 4px;
+}
+
+html {
+  scroll-padding-bottom: calc(var(--keyboard-inset, 0px) + env(safe-area-inset-bottom, 0px) + 5rem);
+}
+
+body {
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  /* MA069: no grey system flash on a tap; buttons press in (scale) and links dim instead. */
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (pointer: coarse) {
+  a:active,
+  summary:active {
+    opacity: 0.7;
+  }
+}
+
+/*
+ * Desktop control-plane width policy.
+ *
+ * Older pages carry local Tailwind max-width classes (5xl/6xl/7xl/1400/1600/96rem). Those values
+ * were authored independently and made a 1440p/4K monitor look like a narrow web article. AppShell
+ * classifies the active route instead: dense library/operator screens use the available workspace;
+ * configuration screens stay broad but get a 136rem readability ceiling; focused auth/onboarding
+ * journeys retain their page-local width. The selector is deliberately direct-child scoped so a
+ * modal, prose block or form inside a page keeps its own readable max-width.
+ */
+.app-content[data-content-layout="fluid"] > .mx-auto {
+  width: 100%;
+  max-width: none !important;
+}
+
+.app-content[data-content-layout="wide"] > .mx-auto {
+  width: 100%;
+  max-width: 136rem !important;
+}
+
+/*
+ * Dense desktop media-manager routes should use the monitor, not emulate a centered web article.
+ * Keep enough gutter for focus rings and scanability, but stop growing whitespace with viewport size.
+ */
+@media (min-width: 1536px) {
+  .app-content[data-content-layout="fluid"] > .mx-auto,
+  .app-content[data-content-layout="wide"] > .mx-auto {
+    padding-inline: 1rem !important;
+  }
+}
+
+@media (min-width: 2560px) {
+  .app-content[data-content-layout="fluid"] > .mx-auto {
+    padding-inline: 1.25rem !important;
+  }
+}
+
+/*
+ * Settings follows the same scan-first rule as mature media managers: one ruled workspace, not a
+ * stack of cards inside cards. These selectors intentionally target the semantic IDs already owned
+ * by SettingsPage so other Panel users keep their existing treatment.
+ */
+.app-content section:has(#settings-directory-results) {
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+}
+
+.app-content section:has(#settings-directory-results) > header {
+  border-bottom: 1px solid var(--color-rule) !important;
+  padding: 0.65rem 0 !important;
+}
+
+.app-content section:has(#settings-directory-results) > div {
+  padding: 0 !important;
+}
+
+#settings-directory-results > section {
+  border-top: 1px solid var(--color-rule);
+  border-radius: 0 !important;
+  background: transparent !important;
+  padding: 0.65rem 0 !important;
+}
+
+#settings-directory-results > section:last-child {
+  border-bottom: 1px solid var(--color-rule);
+}
+
+#download-clients > .grid:first-child {
+  gap: 0 !important;
+  border-block: 1px solid var(--color-rule);
+}
+
+#download-clients > .grid:first-child > div {
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  padding: 0.65rem 0.85rem !important;
+}
+
+#download-clients > section {
+  border-radius: 2px !important;
+}
+
+#download-clients > section > header {
+  padding: 0.7rem 0.85rem !important;
+}
+
+#download-clients > section > div {
+  padding: 0.85rem !important;
+}
+
+@media (min-width: 640px) {
+  #download-clients > .grid:first-child > div:not(:last-child) {
+    border-right: 1px solid var(--color-rule) !important;
+  }
+}
+
+/*
+ * Library tables (UX wave 3). Wide screens: the table fits, so it does not scroll on its own and its
+ * header can stay under the app bar while the page scrolls. Middle widths: it scrolls sideways
+ * inside its box. Below 600 px: every row is a card that repeats its column names.
+ */
+.library-table-scroll {
+  overflow-x: auto;
+}
+
+[data-library-table] {
+  min-width: var(--library-table-min, 0);
+}
+
+@media (min-width: 1280px) {
+  .library-table-scroll {
+    overflow-x: visible;
+  }
+
+  [data-library-table] > thead th {
+    position: sticky;
+    top: var(--app-header-height, 0px);
+    z-index: 1;
+    background: var(--color-canvas);
+    box-shadow: inset 0 -1px 0 var(--color-rule);
+  }
+}
+
+@media (max-width: 599.98px) {
+  [data-library-table] {
+    min-width: 0;
+  }
+
+  [data-library-table] > thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  [data-library-table] > tbody > tr {
+    display: grid;
+    gap: 0.25rem;
+    padding: 0.75rem 0;
+  }
+
+  [data-library-table] > tbody > tr > td {
+    display: flex;
+    min-width: 0;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0;
+    text-align: right;
+  }
+
+  [data-library-table] > tbody > tr > td:first-child {
+    justify-content: flex-start;
+    text-align: left;
+    font-weight: 500;
+  }
+
+  [data-library-table] > tbody > tr > td[data-label]:not(:first-child)::before {
+    content: attr(data-label);
+    flex-shrink: 0;
+    color: var(--color-ink-3);
+    font-size: var(--text-meta);
+    text-align: left;
+  }
+
+  [data-library-table] > tbody > tr > td:empty {
+    display: none;
+  }
+}
+
+/*
+ * Audit W19: the icon defaults live in the base layer so a size utility on the icon
+ * (`<UiIcon className="text-[12px]" />`) wins; unlayered CSS would beat every Tailwind utility.
+ */
+@layer base {
+  .material-symbols-outlined {
+    font-family: "Material Symbols Outlined";
+    font-weight: 400;
+    font-style: normal;
+    font-size: 1.125rem;
+    line-height: 1;
+    letter-spacing: normal;
+    text-transform: none;
+    display: inline-block;
+    /* A fixed square: an unloaded or failed font can never push layout around with a ligature name. */
+    width: 1em;
+    height: 1em;
+    overflow: hidden;
+    white-space: nowrap;
+    word-wrap: normal;
+    direction: ltr;
+    font-feature-settings: "liga";
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+code,
+pre,
+kbd {
+  font-family: var(--font-mono);
+}
+
+/* Keep visible scroll affordances; the reference's hidden scrollbars conceal navigation. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-rule-strong) transparent;
+}
+
+/* The top bar gains depth only once the page scrolls under it (scroll-driven, no JavaScript).
+   With reduced motion it keeps its flat look: no animation runs at all. */
+@supports (animation-timeline: scroll()) {
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes topbar-depth {
+    to {
+      box-shadow: var(--shadow-e2);
+    }
+  }
+  .app-topbar {
+    animation: topbar-depth linear both;
+    animation-timeline: scroll(root);
+    animation-range: 0 32px;
+  }
+}
+}
+
+/*
+ * iOS Safari zooms into any focused field whose text is under 16 px and stays zoomed. On touch
+ * phones every field reads at 16 px, so tapping a search or form field never shifts the page.
+ */
+@media (max-width: 640px) and (pointer: coarse) {
+  input:not([type="checkbox"], [type="radio"], [type="range"]),
+  select,
+  textarea {
+    font-size: 1rem;
+  }
+}
+
+/* Native controls, scrollbars and pickers follow the theme instead of the OS default. */
+:root {
+  color-scheme: dark;
+  accent-color: var(--color-accent);
+  caret-color: var(--color-accent);
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+  }
+}
+
+::selection {
+  background: color-mix(in oklab, var(--color-accent) 32%, transparent);
+  color: var(--color-ink);
+}
+
+/* One focus language: the same ring everywhere, and it lands rather than snapping on. */
+:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :focus-visible {
+    transition: outline-offset var(--dur-instant) var(--ease-enter);
+  }
+}
+
+/* Disclosures open smoothly instead of jumping (where the browser supports it); with reduced
+   motion they open at once. */
+@supports (interpolate-size: allow-keywords) {
+@media (prefers-reduced-motion: no-preference) {
+  :root {
+    interpolate-size: allow-keywords;
+  }
+  details::details-content {
+    height: 0;
+    overflow: clip;
+    transition:
+      height var(--dur-base) var(--ease-standard),
+      content-visibility var(--dur-base) allow-discrete;
+  }
+  details[open]::details-content {
+    height: auto;
+  }
+}
+}
+
+/*
+ * Reduced motion keeps short fades (they explain change without moving anything) but drops travel,
+ * scale, lift and loops. Everything that moves is built from these variables.
+ */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-rise: 0px;
+    --motion-nudge: 0px;
+    --motion-press: 1;
+    --motion-lift: 0px;
+    --dur-route: 120ms;
+    --dur-reveal: 120ms;
+  }
+  *,
+  *::before,
+  *::after {
+    /* an infinite spinner/pulse would otherwise keep running */
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/*
+ * VI101: in the light theme the detail hero fades its backdrop into the light canvas with dark text
+ * on top, instead of carrying the dark theme's masking over as a dark island. The artwork stays
+ * recognisable but recedes; the washes are stronger where the title and overview sit. Unlayered, so
+ * it wins over the hero's own utility classes only in the light theme.
+ */
+@media (prefers-color-scheme: light) {
+  .hero-backdrop {
+    opacity: 0.42;
+    filter: saturate(0.85);
+  }
+  .hero-wash-bottom {
+    background-image: linear-gradient(
+      to top,
+      var(--color-canvas) 12%,
+      color-mix(in oklab, var(--color-canvas) 70%, transparent) 50%,
+      color-mix(in oklab, var(--color-canvas) 25%, transparent)
+    );
+  }
+  .hero-wash-side {
+    background-image: linear-gradient(
+      to right,
+      color-mix(in oklab, var(--color-canvas) 85%, transparent),
+      color-mix(in oklab, var(--color-canvas) 30%, transparent) 60%,
+      transparent
+    );
+  }
+}
+
+/* MA054: a poster grid keeps two columns on small phones and takes three from 400 px wide. */
+.poster-grid {
+  --poster-col: calc(50% - 0.375rem);
+}
+@media (min-width: 400px) and (max-width: 639px) {
+  .poster-grid {
+    --poster-col: calc(33.333% - 0.5rem);
+  }
+}
+
+/*
+ * VI124 / MA053: a column count chosen on the phone (pinch or the Display menu) overrides the
+ * automatic rule above. The grid then takes vertical scrolling only, so two fingers resize it.
+ */
+@media (max-width: 639px) {
+  [data-phone-cols] .poster-grid {
+    touch-action: pan-x pan-y;
+  }
+  [data-phone-cols="2"] .poster-grid {
+    --poster-col: calc(50% - 0.375rem);
+  }
+  [data-phone-cols="3"] .poster-grid {
+    --poster-col: calc(33.333% - 0.5rem);
+  }
+  [data-phone-cols="4"] .poster-grid {
+    --poster-col: calc(25% - 0.5625rem);
+  }
+}
+
+/* VI012: a download that finished during the visit lands in "Just in" with a short check; with
+   reduced motion the check is simply there. */
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes just-in-pop {
+    0% {
+      scale: 0.2;
+      opacity: 0;
+    }
+    60% {
+      scale: 1.15;
+      opacity: 1;
+    }
+    100% {
+      scale: 1;
+    }
+  }
+  @keyframes just-in-slide {
+    from {
+      translate: 0 -0.75rem;
+      opacity: 0;
+    }
+  }
+  .just-in-landed {
+    animation: just-in-slide 360ms var(--ease-enter) both;
+  }
+  .just-in-landed .just-in-check {
+    animation: just-in-pop 520ms var(--ease-enter) 200ms both;
+  }
+}
+
+/* MA110: the page-change line travels along the top edge; it stands still with reduced motion. */
+@keyframes route-loading-line {
+  from {
+    translate: -100% 0;
+  }
+  to {
+    translate: 300% 0;
+  }
+}
+.route-loading-line {
+  animation: route-loading-line 1.1s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .route-loading-line {
+    animation: none;
+  }
+}
+
+/* MA044: a tab in the background pauses its pulses and spinners (lib/page-visibility.ts). */
+:root[data-page-hidden] *,
+:root[data-page-hidden] *::before,
+:root[data-page-hidden] *::after {
+  animation-play-state: paused !important;
+}
+
+/*
+ * Phones (MA088): meta text and labels read at 13 and 12px instead of 12 and 11px, so small grey
+ * facts stay legible outdoors. The rest of the scale keeps its steps above them.
+ */
+@media (max-width: 767px) {
+  :root {
+    --text-label: 12px;
+    --text-meta: 13px;
+    /* the same step for elements still using Tailwind's own small size */
+    --text-xs: 13px;
+  }
+}
+
+/*
+ * iOS zooms into any focused field under 16px and leaves the page shifted (MA059). On touch
+ * phones, text fields render at 16px; desktops keep the dense control size.
+ */
+@media (max-width: 767px) and (pointer: coarse) {
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]),
+  select,
+  textarea {
+    font-size: 1rem;
+  }
+}
+
+/*
+ * Phone chip rows (MA064): one horizontally scrolling line with a faded trailing edge instead of
+ * three wrapped lines that push the content half a screen down.
+ */
+@media (max-width: 639px) {
+  .chip-row-scroll {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    padding-inline-end: 1.5rem;
+    mask-image: linear-gradient(to right, #000 calc(100% - 1.5rem), transparent);
+  }
+  .chip-row-scroll > * {
+    flex-shrink: 0;
+  }
+}
+
+/*
+ * MA077: on a touch screen a horizontally scrolling row keeps 16px free at both ends, so a swipe
+ * that starts at the screen edge reaches the system back gesture instead of scrolling the row by
+ * accident, and the first and last item never sit under the thumb's edge swipe.
+ */
+@media (pointer: coarse) {
+  .edge-safe-row {
+    padding-inline: 1rem;
+    scroll-padding-inline: 1rem;
+  }
+}
+@media (max-width: 639px) and (pointer: coarse) {
+  /* the phone chip row already keeps 1.5rem at its faded end */
+  .chip-row-scroll {
+    padding-inline-start: 1rem;
+    scroll-padding-inline: 1rem;
+  }
+}
+
+/* Import-step and calendar "aired, not here" hatching (VI022, VI009): a shape cue beside the colour. */
+.hatched {
+  background-image: repeating-linear-gradient(
+    135deg,
+    color-mix(in srgb, currentColor 14%, transparent) 0 4px,
+    transparent 4px 9px
+  );
+}
+
+/*
+ * Global density (Comfortable / Compact / Dense) scales the spacing unit only for wide screens
+ * with a precise pointer, so touch targets on phones and tablets keep their 44px minimum.
+ */
+@media (min-width: 768px) and (pointer: fine) {
+  :root[data-density="compact"] {
+    --spacing: 0.21875rem;
+  }
+  :root[data-density="dense"] {
+    --spacing: 0.1875rem;
+  }
+}
+
+/*
+ * Frosted glass that does not trap overlays. A backdrop-filter on an element makes it the containing
+ * block of every position:fixed descendant, so a dialog or phone menu sheet opened from inside the
+ * bar was confined to the bar's box. The blur lives on a ::before layer instead, and the bar creates
+ * no stacking context of its own (a dialog inside it still rises above the app bar). Its direct
+ * children are positioned so they paint above the blur layer; a positioning utility on a child wins,
+ * because this sits in the components layer. The element itself must be positioned (relative or sticky).
+ */
+@layer components {
+  .frosted::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    backdrop-filter: var(--frost, blur(16px));
+  }
+  .frosted > * {
+    position: relative;
+  }
+  /*
+   * MA043: glass only where it helps. With reduced transparency, or on a weak device
+   * (lib/device-class.ts sets data-low-power), the blur layer becomes a solid surface of the bar's
+   * own colour (`--frost-solid`, the shell by default), so nothing behind it is computed or seen.
+   */
+  :root[data-low-power] .frosted::before {
+    backdrop-filter: none;
+    background: var(--frost-solid, var(--color-shell));
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    .frosted::before {
+      backdrop-filter: none;
+      background: var(--frost-solid, var(--color-shell));
+    }
+  }
+}
+
+/* MA092: with prefers-contrast: more, secondary text and hairlines step up towards the main ink. */
+@media (prefers-contrast: more) {
+  :root {
+    --color-ink-2: #c6ccd8;
+    --color-ink-3: #b3bac9;
+    --color-rule: rgb(255 255 255 / 0.2);
+    --color-rule-strong: rgb(255 255 255 / 0.34);
+  }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: light) {
+  :root {
+    --color-ink-2: #2c3544;
+    --color-ink-3: #3a4454;
+    --color-rule: rgb(16 24 40 / 0.24);
+    --color-rule-strong: rgb(16 24 40 / 0.4);
+  }
+}
+
+/*
+ * MA091: Windows high contrast (forced colours) drops box-shadows, so ring-based focus and card edges
+ * would vanish. Focus gets a system-colour outline and artwork keeps a visible edge.
+ */
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+  .rounded-poster,
+  .rounded-panel,
+  .rounded-sheet {
+    border-color: CanvasText;
+  }
+  .rounded-poster {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  /* VI100: cards drawn by shadow alone, and chips drawn by fill alone, keep a visible edge */
+  .rounded-panel,
+  .rounded-sheet,
+  span.rounded-control,
+  li.rounded-control {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  /* VI100: a progress bar keeps its track and its fill; the fill takes the system highlight */
+  [role="progressbar"] .rounded-full {
+    border: 1px solid CanvasText;
+  }
+  [role="progressbar"] .rounded-full > .rounded-full {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  progress {
+    border: 1px solid CanvasText;
+  }
+}
+
+/*
+ * VI094: long Dutch compounds ("Downloadproblemen") break at a syllable in headings and card
+ * titles instead of overflowing; the document language (nl-BE or en) picks the hyphenation rules.
+ */
+@layer base {
+  h1,
+  h2,
+  h3,
+  .text-heading,
+  .text-title {
+    overflow-wrap: break-word;
+    -webkit-hyphens: auto;
+    hyphens: auto;
+  }
+}
+/* Library position navigation: the whole rail is one 44px touch target. */
+.video-position-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  gap: 12px;
+}
+.video-position-sticky {
+  position: sticky;
+  top: calc(var(--app-header-height, 0px) + 12px);
+  margin-top: 12px;
+}
+.video-position-rail {
+  width: 44px;
+  height: min(72dvh, 760px);
+  min-height: 160px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: space-around;
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-panel, 8px);
+  background: var(--color-raised);
+  box-shadow: var(--shadow-e1);
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+.video-position-rail:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.video-position-rail > span { text-align: center; border-radius: 5px; font-size: 0.6875rem; line-height: 1.15; padding: 1px 0; }
+.video-position-preview { position: absolute; right: 52px; top: 20px; padding: 8px 12px; border: 1px solid var(--color-rule); border-radius: 8px; background: var(--color-overlay); color: var(--color-ink); box-shadow: var(--shadow-e2); pointer-events: none; }
+[data-library-id] { scroll-margin-top: calc(var(--app-header-height, 0px) + 4rem); }
+@media (max-width: 639px) {
+  .video-position-layout { gap: 4px; }
+  .video-position-rail { height: min(60dvh, 560px); }
+}
+
+@media (min-width: 1024px) {
+  .video-library-filters details[open] > summary { float: left; width: 180px; }
+  .video-library-filters details[open] > div { margin-left: 190px; padding-left: 0; min-height: 44px; }
+  .video-library-filters details { display: flow-root; }
+}
+
+/*
+ * MA078: a phone held sideways gets its height back: the top bar slides away while scrolling
+ * down and returns on scroll up (lib/landscape-chrome.ts sets the attribute).
+ */
+@media (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
+  .app-topbar {
+    transition: transform 160ms ease-out;
+  }
+  :root[data-chrome-hidden] .app-topbar {
+    transform: translateY(-100%);
+  }
+  :root[data-chrome-hidden] .app-topbar:focus-within {
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-topbar {
+    transition: none;
+  }
+}
+
+/*
+ * VI099: true black for OLED phones at night (per-browser choice in the sidebar). Only the dark
+ * appearance changes; inks keep their colours and gain contrast on black. Artwork dims slightly.
+ */
+@media (prefers-color-scheme: dark) {
+  :root[data-night="black"] {
+    --color-canvas: #000000;
+    --color-deep: #000000;
+    --color-shell: #000000;
+    --color-raised: #0b0c0f;
+    --color-overlay: #131519;
+  }
+  :root[data-night="black"] img[src*="/artwork/"] {
+    filter: brightness(0.88);
+  }
+}
+
+/* AU-D01: library card menus appear on hover or keyboard focus where a mouse is used. */
+@media (hover: hover) and (pointer: fine) {
+  .card-actions {
+    opacity: 0;
+    transition: opacity 120ms ease-out;
+  }
+  *:hover > .card-actions,
+  .card-actions:focus-within,
+  .card-actions:has([aria-expanded="true"]) {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .card-actions {
+    transition: none;
+  }
+}
+
+/* AU-C06: a Start block that renders nothing also hides its block menu, so no lone ▾ buttons remain. */
+.home-block:not(:has(.home-block-content > *)),
+.home-block:has(.home-block-content > :only-child:empty) {
+  display: none;
+}
+
+/* VI036: neutral network marks follow the current hero ink; readable network text stays visible. */
+.series-network-logo {
+  filter: grayscale(1) brightness(0) invert(0.9);
+}
+@media (prefers-color-scheme: light) {
+  .series-network-logo {
+    filter: grayscale(1) brightness(0);
+  }
+}
+
+/* Secondary normal-weight years/labels inside a display title keep the regular UI face. */
+.font-display .font-normal { font-family: var(--font-sans); }

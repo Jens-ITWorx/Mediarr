@@ -1,0 +1,30 @@
+{
+  "$comment": "Single source of truth for repository/registry/release identifiers. Build and release scripts read this instead of hardcoding URLs. OCI target is an owner/infrastructure decision — overridable via the OCI_REGISTRY/OCI_NAMESPACE environment variables at build time.",
+  "product": {
+    "name": "Mediarr",
+    "internalId": "mediarr",
+    "vendor": "ITWorx",
+    "license": "AGPL-3.0-only"
+  },
+  "repository": {
+    "canonical": "https://github.com/Jens-ITWorx/Mediarr",
+    "ssh": "https://github.com/Jens-ITWorx/Mediarr.git",
+    "web": "https://github.com/Jens-ITWorx/Mediarr",
+    "issues": "https://github.com/Jens-ITWorx/Mediarr/issues",
+    "defaultBranch": "main",
+    "forge": "github"
+  },
+  "oci": {
+    "$comment": "Actual registry destination is an owner decision. Defaults below are used only when OCI_REGISTRY/OCI_NAMESPACE are unset; a build MUST NOT push to any public registry autonomously.",
+    "registryEnv": "OCI_REGISTRY",
+    "namespaceEnv": "OCI_NAMESPACE",
+    "defaultRegistry": "registry.local",
+    "defaultNamespace": "mediarr",
+    "image": "mediarr"
+  },
+  "branding": {
+    "status": "PLACEHOLDER — no approved final Mediarr mark yet",
+    "iconPath": "apps/web/public/icon.svg",
+    "iconApproved": false
+  }
+}

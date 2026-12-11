@@ -1,0 +1,24 @@
+{
+  "name": "@mediarr/release-engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mediarr/contracts": "workspace:*",
+    "@mediarr/database": "workspace:*",
+    "@mediarr/indexers": "workspace:*",
+    "@mediarr/jobs": "workspace:*"
+  },
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jens-ITWorx/Mediarr.git",
+    "directory": "packages/release-engine"
+  }
+}

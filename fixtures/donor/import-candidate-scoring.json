@@ -1,0 +1,35 @@
+{
+  "capturedAt": "2026-08-24",
+  "donorRef": "AoNarr reference behavior (captured during development)",
+  "harness": "fixtures/harness/capture.ts",
+  "source": "server/src/services/importer.ts normalizeTokens()/scoreByTokenOverlap() — verbatim copy of the pure score math",
+  "semantics": "score = |overlap(tokens(relativePath), tokens(releaseTitle))| / |tokens(releaseTitle)|; tokens lowercased alnum runs of length>=3; generic fallback accepts best candidate only when score >= 0.4; ties broken by larger file size; episodic target first narrows candidates by parsing the file's own relative path for the wanted episode",
+  "acceptanceThreshold": 0.4,
+  "cases": [
+    {
+      "relativePath": "The.Matrix.1999.1080p.BluRay.x264-RARBG/The.Matrix.1999.1080p.BluRay.x264-RARBG.mkv",
+      "releaseTitle": "The.Matrix.1999.1080p.BluRay.x264-RARBG",
+      "score": 1
+    },
+    {
+      "relativePath": "matrix.mkv",
+      "releaseTitle": "The.Matrix.1999.1080p.BluRay.x264-RARBG",
+      "score": 0.14285714285714285
+    },
+    {
+      "relativePath": "Some.Other.Movie.2020.720p.WEB-DL/movie.mkv",
+      "releaseTitle": "The.Matrix.1999.1080p.BluRay.x264-RARBG",
+      "score": 0
+    },
+    {
+      "relativePath": "Show.S01E05.720p.HDTV-GRP/Show.S01E05.720p.HDTV-GRP.mkv",
+      "releaseTitle": "Show S01E05 720p HDTV GRP",
+      "score": 1
+    },
+    {
+      "relativePath": "a-b-c.mkv",
+      "releaseTitle": "A B C",
+      "score": 0
+    }
+  ]
+}

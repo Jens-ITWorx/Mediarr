@@ -1,0 +1,37 @@
+services:
+  mediarr:
+    init: true
+    build:
+      context: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9494:9494"
+    environment:
+      MEDIARR_ENV: production
+      MEDIARR_HOST: 0.0.0.0
+      MEDIARR_DATA_DIR: /config
+      MEDIARR_MOVIE_ROOT: /data/media/movies
+      MEDIARR_SERIES_ROOT: /data/media/tv
+      MEDIARR_BOOTSTRAP_TOKEN: ${MEDIARR_BOOTSTRAP_TOKEN:-}
+      MEDIARR_SECURE_COOKIES: ${MEDIARR_SECURE_COOKIES:-0}
+      # Safe here only because the published port is loopback-only.
+      MEDIARR_ALLOW_INSECURE_HTTP: ${MEDIARR_ALLOW_INSECURE_HTTP:-1}
+      MEDIARR_TRUSTED_PROXIES: ${MEDIARR_TRUSTED_PROXIES:-}
+      MEDIARR_ALLOW_PRIVATE_HOSTS: ${MEDIARR_ALLOW_PRIVATE_HOSTS:-}
+    volumes:
+      - ./data:/config
+      # Add explicit media/download mounts matching the configured roots above.
+      # - /srv/media:/data/media
+      # - /srv/downloads:/data/downloads
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+    # The entrypoint prepares /config, then drops to PUID/PGID.
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID

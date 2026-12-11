@@ -1,0 +1,20 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { expect, it } from "vitest";
+import { BootstrapRestoreSetup } from "./BootstrapRestoreSetup.js";
+it("starts without any backup authority or automatic action and explains key, token and media boundaries", () => {
+  const qc = new QueryClient();
+  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: qc }, createElement(BootstrapRestoreSetup, { onLockAccount: () => undefined })));
+  expect(html).toContain("Restore before creating an account");
+  expect(html).toContain("Media files are not restored");
+  expect(html).toContain("configured local backup directory only");
+  expect(html).toContain("Enter the configured bootstrap token for each action");
+  expect(html).toContain('type="password"');
+  expect(html).not.toContain('type="file"');
+  expect(html).not.toContain("confirmationToken");
+  expect(html).not.toContain("Matching encryption-key evidence confirmed");
+  expect(html).not.toContain("Backup staged; restart required");
+  expect(html).not.toContain("<form");
+  qc.clear();
+});

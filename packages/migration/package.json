@@ -1,0 +1,31 @@
+{
+  "name": "@mediarr/migration",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mediarr/comics": "workspace:*",
+    "@mediarr/database": "workspace:*",
+    "@mediarr/domain": "workspace:*",
+    "@mediarr/donor-migration": "workspace:*",
+    "@mediarr/naming": "workspace:*",
+    "@mediarr/networking": "workspace:*",
+    "@mediarr/release-engine": "workspace:*"
+  },
+  "devDependencies": {
+    "better-sqlite3": "^13.0.0",
+    "@types/better-sqlite3": "^7.6.13"
+  },
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jens-ITWorx/Mediarr.git",
+    "directory": "packages/migration"
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "name": "@mediarr/comics",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mediarr/database": "workspace:*",
+    "@mediarr/domain": "workspace:*",
+    "@mediarr/effects": "workspace:*",
+    "@mediarr/metadata": "workspace:*",
+    "@mediarr/monitoring": "workspace:*",
+    "@mediarr/naming": "workspace:*",
+    "@mediarr/networking": "workspace:*",
+    "@mediarr/release-engine": "workspace:*",
+    "@mediarr/storage": "workspace:*",
+    "adm-zip": "^0.6.1",
+    "fast-xml-parser": "^5.11.0"
+  },
+  "devDependencies": {
+    "@types/adm-zip": "^0.5.7"
+  },
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jens-ITWorx/Mediarr.git",
+    "directory": "packages/comics"
+  }
+}

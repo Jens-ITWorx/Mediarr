@@ -1,0 +1,264 @@
+{
+  "capturedAt": "2026-08-24",
+  "donorRef": "AoNarr reference behavior (captured during development)",
+  "harness": "fixtures/harness/capture.ts",
+  "source": "server/src/services/mediaTypes.ts MEDIA_TYPES — executed directly",
+  "note": "Donor's complete domain model: 12 types forced into 3 shapes (single/episodic/collection). Mediarr replaces the shape model but must preserve the provider chains, indexer categories, extension sets and grouping concepts as behavioral evidence.",
+  "mediaTypes": {
+    "movie": {
+      "key": "movie",
+      "label": "Movies",
+      "shape": "single",
+      "extensions": [
+        ".mkv",
+        ".mp4",
+        ".avi",
+        ".mov",
+        ".wmv",
+        ".m4v"
+      ],
+      "indexerCategory": "2000",
+      "metadataProviders": [
+        "tmdb",
+        "omdb",
+        "trakt"
+      ],
+      "defaultProvider": "tmdb"
+    },
+    "series": {
+      "key": "series",
+      "label": "TV Shows",
+      "shape": "episodic",
+      "extensions": [
+        ".mkv",
+        ".mp4",
+        ".avi",
+        ".mov",
+        ".wmv",
+        ".m4v"
+      ],
+      "indexerCategory": "5000",
+      "metadataProviders": [
+        "tmdb",
+        "tvdb",
+        "tvmaze",
+        "trakt"
+      ],
+      "defaultProvider": "tmdb"
+    },
+    "anime": {
+      "key": "anime",
+      "label": "Anime",
+      "shape": "episodic",
+      "extensions": [
+        ".mkv",
+        ".mp4",
+        ".avi",
+        ".mov",
+        ".wmv",
+        ".m4v"
+      ],
+      "indexerCategory": "5070",
+      "metadataProviders": [
+        "anilist",
+        "tvdb",
+        "tmdb"
+      ],
+      "defaultProvider": "anilist"
+    },
+    "artist": {
+      "key": "artist",
+      "label": "Music",
+      "shape": "collection",
+      "childLabel": "Album",
+      "extensions": [
+        ".mp3",
+        ".flac",
+        ".m4a",
+        ".ogg",
+        ".wav"
+      ],
+      "indexerCategory": "3000",
+      "metadataProviders": [
+        "musicbrainz",
+        "deezer",
+        "discogs",
+        "lastfm"
+      ],
+      "defaultProvider": "musicbrainz",
+      "multiFilePerChild": true
+    },
+    "author": {
+      "key": "author",
+      "label": "Books",
+      "shape": "collection",
+      "childLabel": "Book",
+      "extensions": [
+        ".epub",
+        ".mobi",
+        ".pdf",
+        ".azw3",
+        ".m4b"
+      ],
+      "indexerCategory": "7000",
+      "metadataProviders": [
+        "openlibrary",
+        "googlebooks"
+      ],
+      "defaultProvider": "openlibrary"
+    },
+    "audiobook": {
+      "key": "audiobook",
+      "label": "Audiobooks",
+      "shape": "collection",
+      "childLabel": "Book",
+      "extensions": [
+        ".m4b",
+        ".mp3",
+        ".m4a"
+      ],
+      "indexerCategory": "3030",
+      "metadataProviders": [
+        "openlibrary",
+        "googlebooks"
+      ],
+      "defaultProvider": "openlibrary",
+      "multiFilePerChild": true
+    },
+    "comic": {
+      "key": "comic",
+      "label": "Comics",
+      "shape": "collection",
+      "childLabel": "Issue",
+      "extensions": [
+        ".cbz",
+        ".cbr",
+        ".pdf"
+      ],
+      "indexerCategory": "7030",
+      "metadataProviders": [
+        "comicvine"
+      ],
+      "defaultProvider": "comicvine"
+    },
+    "manga": {
+      "key": "manga",
+      "label": "Manga",
+      "shape": "collection",
+      "childLabel": "Chapter",
+      "extensions": [
+        ".cbz",
+        ".cbr",
+        ".pdf"
+      ],
+      "indexerCategory": "7020",
+      "metadataProviders": [
+        "anilist",
+        "mangadex"
+      ],
+      "defaultProvider": "anilist"
+    },
+    "rom": {
+      "key": "rom",
+      "label": "ROMs",
+      "shape": "single",
+      "extensions": [
+        ".zip",
+        ".7z",
+        ".nes",
+        ".sfc",
+        ".smc",
+        ".gba",
+        ".gbc",
+        ".gb",
+        ".n64",
+        ".z64",
+        ".nds",
+        ".3ds",
+        ".iso",
+        ".chd"
+      ],
+      "indexerCategory": "4050",
+      "metadataProviders": [
+        "rawg",
+        "igdb"
+      ],
+      "defaultProvider": "rawg",
+      "groupLevels": [
+        "system",
+        "maker"
+      ]
+    },
+    "video": {
+      "key": "video",
+      "label": "Online Videos",
+      "shape": "collection",
+      "childLabel": "Video",
+      "extensions": [
+        ".mkv",
+        ".mp4",
+        ".avi",
+        ".mov",
+        ".wmv",
+        ".m4v"
+      ],
+      "indexerCategory": "5000",
+      "metadataProviders": [
+        "youtube"
+      ],
+      "defaultProvider": "youtube",
+      "groupLevels": [
+        "site"
+      ]
+    },
+    "course": {
+      "key": "course",
+      "label": "Courses",
+      "shape": "collection",
+      "childLabel": "Lesson",
+      "extensions": [
+        ".mkv",
+        ".mp4",
+        ".avi",
+        ".mov",
+        ".wmv",
+        ".m4v",
+        ".epub",
+        ".mobi",
+        ".pdf",
+        ".azw3",
+        ".m4b"
+      ],
+      "indexerCategory": "5000",
+      "metadataProviders": [],
+      "defaultProvider": null,
+      "groupLevels": [
+        "site",
+        "creator"
+      ]
+    },
+    "adult": {
+      "key": "adult",
+      "label": "Adult",
+      "shape": "single",
+      "extensions": [
+        ".mkv",
+        ".mp4",
+        ".avi",
+        ".mov",
+        ".wmv",
+        ".m4v"
+      ],
+      "indexerCategory": "6000",
+      "metadataProviders": [
+        "theporndb"
+      ],
+      "defaultProvider": "theporndb",
+      "groupLevels": [
+        "site",
+        "maker",
+        "series"
+      ]
+    }
+  }
+}

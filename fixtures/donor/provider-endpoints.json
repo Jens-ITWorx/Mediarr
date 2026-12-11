@@ -1,0 +1,41 @@
+{
+  "capturedAt": "2026-08-24",
+  "donorRef": "AoNarr reference behavior (captured during development)",
+  "method": "URL-literal extraction from donor service sources (metadata.ts, subtitleClient.ts, mediaServer.ts, trashSync.ts, traktSync.ts, notifications.ts, starrImport.ts); provider list cross-checked against MEDIA_TYPES provider chains",
+  "note": "Endpoint evidence of which external APIs the donor actually calls. Mediarr adapters must re-verify current API versions from official docs at their implementing milestone (M02/M06/M09/M10/M13); this file records what worked in the donor.",
+  "metadataProviders": {
+    "tmdb": ["https://api.themoviedb.org/3/ (search/movie, search/tv, tv/, person/)", "https://image.tmdb.org/t/p/w342 (artwork)"],
+    "tvdb": ["https://api4.thetvdb.com (v4, JWT via /v4/login)"],
+    "tvmaze": ["https://api.tvmaze.com (search/shows, shows/)"],
+    "trakt": ["https://api.trakt.tv (search/movie, search/show, shows/, users/)"],
+    "anilist": ["https://graphql.anilist.co (GraphQL, anime + manga)"],
+    "musicbrainz": ["https://musicbrainz.org/ws/2/ (artist, release-group, release)"],
+    "deezer": ["https://api.deezer.com (search/artist, artist/, album/)"],
+    "discogs": ["https://api.discogs.com (database/search, artists/)"],
+    "lastfm": ["https://ws.audioscrobbler.com/2.0/"],
+    "openlibrary": ["https://openlibrary.org (search/authors.json, authors/)", "https://covers.openlibrary.org/a/olid/ (covers)"],
+    "googlebooks": ["wired per MEDIA_TYPES for author/audiobook; endpoint constructed in metadata.ts"],
+    "comicvine": ["https://comicvine.gamespot.com/api/ (search/, issues/)"],
+    "mangadex": ["https://api.mangadex.org/manga", "https://uploads.mangadex.org/covers/"],
+    "rawg": ["https://api.rawg.io/api/games"],
+    "igdb": ["https://api.igdb.com/v4/games (Twitch OAuth: https://id.twitch.tv/oauth2/token)"],
+    "youtube": ["wired per MEDIA_TYPES for online video; endpoint constructed in metadata.ts"],
+    "theporndb": ["https://api.metadataapi.net/scenes"],
+    "fanarttv": ["https://webservice.fanart.tv/v3/ (artwork)"],
+    "omdb": ["wired per MEDIA_TYPES for movies; endpoint constructed in metadata.ts"]
+  },
+  "subtitles": {
+    "opensubtitles": ["https://api.opensubtitles.com/api/v1/subtitles (search)", "https://api.opensubtitles.com/api/v1/download"]
+  },
+  "listsAndPresets": {
+    "trakt": ["https://trakt.tv/users/{user}/watchlist and lists (sync)"],
+    "trash-guides": ["https://api.github.com/repos/TRaSH-Guides/Guides/contents/ (custom-format sync)"]
+  },
+  "notifications": {
+    "channels": ["discord (webhook embed)", "slack (webhook)", "telegram (https://api.telegram.org/bot)", "pushover (https://api.pushover.net/1/messages.json)", "generic webhook (JSON POST)", "smtp email", "web push (VAPID)", "custom local script (env-var contract AONARR_*)", "twilio sms (https://api.twilio.com/2010-04-01/Accounts/)"]
+  },
+  "starrImport": {
+    "apps": ["Radarr", "Sonarr", "Lidarr", "Readarr"],
+    "scope": "one-time library-content import via each app's API; no Prowlarr/Bazarr import; not a configuration migration"
+  }
+}

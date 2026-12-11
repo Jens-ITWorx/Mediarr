@@ -1,0 +1,27 @@
+{
+  "name": "@mediarr/integrations",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mediarr/effects": "workspace:*",
+    "@mediarr/networking": "workspace:*",
+    "mqtt": "5.16.1",
+    "nodemailer": "^10.1.4"
+  },
+  "devDependencies": {
+    "@types/nodemailer": "^7.0.2"
+  },
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jens-ITWorx/Mediarr.git",
+    "directory": "packages/integrations"
+  }
+}

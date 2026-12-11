@@ -1,0 +1,36 @@
+node_modules/
+dist/
+coverage/
+*.db
+*.db-shm
+*.db-wal
+*.log
+logs/
+.cache/
+.tmp/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+/data/
+*.local
+.DS_Store
+
+# rendered/generated release artifacts (templates and inventories are the source of truth)
+/unraid/mediarr.xml
+/sbom/mediarr.cyclonedx.json
+/dist-release/
+*.sha256
+
+# local AI assistant / editor tooling — never commit
+.claude/
+.codex/
+.cursor/
+.aider*
+.continue/
+.windsurf/
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+GEMINI.md
+.github/copilot-instructions.md

@@ -1,0 +1,30 @@
+{
+  "name": "@mediarr/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./core": "./src/core.ts",
+    "./api-messages": "./src/api-messages.ts",
+    "./success-messages": "./src/success-messages.ts",
+    "./list-responses": "./src/list-responses.ts",
+    "./role-actions": "./src/role-actions.ts",
+    "./video-root-policy": "./src/video-root-policy.ts",
+    "./storage-topology": "./src/storage-topology.ts",
+    "./torrent-retirement": "./src/torrent-retirement.ts",
+    "./requests/*": "./src/requests/*.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "zod": "^4.6.6"
+  },
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jens-ITWorx/Mediarr.git",
+    "directory": "packages/contracts"
+  }
+}

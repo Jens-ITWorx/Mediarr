@@ -1,0 +1,87 @@
+{
+  "capturedAt": "2026-08-24",
+  "donorRef": "AoNarr reference behavior (captured during development)",
+  "harness": "fixtures/harness/capture.ts",
+  "source": "server/src/services/naming.ts renderTemplate()/DEFAULT_SHAPE_TEMPLATES — executed directly",
+  "defaultShapeTemplates": {
+    "single": "{title} ({year})/{title} ({year})",
+    "episodic": "{parentTitle}/Season {season:00}/{parentTitle} - S{season:00}E{episode:00}",
+    "collection": "{parentTitle}/{childTitle}"
+  },
+  "cases": [
+    {
+      "template": "{title} ({year})/{title} ({year})",
+      "vars": {
+        "title": "The Matrix",
+        "year": 1999
+      },
+      "rendered": "The Matrix (1999)/The Matrix (1999)"
+    },
+    {
+      "template": "{parentTitle}/Season {season:00}/{parentTitle} - S{season:00}E{episode:00}",
+      "vars": {
+        "parentTitle": "Breaking Bad",
+        "season": 1,
+        "episode": 5
+      },
+      "rendered": "Breaking Bad/Season 01/Breaking Bad - S01E05"
+    },
+    {
+      "template": "{parentTitle}/{childTitle}",
+      "vars": {
+        "parentTitle": "Radiohead",
+        "childTitle": "OK Computer"
+      },
+      "rendered": "Radiohead/OK Computer"
+    },
+    {
+      "template": "{title} ({year})/{title} ({year})",
+      "vars": {
+        "title": "Mission: Impossible",
+        "year": 1996
+      },
+      "rendered": "Mission: Impossible (1996)/Mission: Impossible (1996)"
+    },
+    {
+      "template": "{title} ({year})/{title} ({year})",
+      "vars": {
+        "title": "Who? What. Where:",
+        "year": 2000
+      },
+      "rendered": "Who? What. Where: (2000)/Who? What. Where: (2000)"
+    },
+    {
+      "template": "{title} ({year})",
+      "vars": {
+        "title": "Trailing dot movie."
+      },
+      "rendered": "Trailing dot movie. ()"
+    },
+    {
+      "template": "{episode:000}",
+      "vars": {
+        "episode": 5
+      },
+      "rendered": "005"
+    },
+    {
+      "template": "{episode:00}",
+      "vars": {
+        "episode": 123
+      },
+      "rendered": "123"
+    },
+    {
+      "template": "{season:00}",
+      "vars": {
+        "season": "X"
+      },
+      "rendered": "X"
+    },
+    {
+      "template": "{unknown}",
+      "vars": {},
+      "rendered": ""
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "dist",
+    "rootDir": "../..",
+    "types": ["node"],
+    "declaration": false
+  },
+  "include": ["src", "../../packages/config/src", "../../packages/contracts/src", "../../packages/database/src", "../../packages/networking/src", "../../packages/jobs/src", "../../packages/domain/src", "../../packages/storage/src", "../../packages/download-clients/src", "../../packages/indexers/src", "../../packages/release-engine/src"],
+  "exclude": ["**/*.test.ts"]
+}

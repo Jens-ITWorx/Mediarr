@@ -1,0 +1,88 @@
+{
+  "capturedAt": "2026-08-24",
+  "donorRef": "AoNarr reference behavior (captured during development)",
+  "harness": "fixtures/harness/capture.ts",
+  "source": "server/src/services/quality.ts DEFAULT_QUALITY_ORDER + pickBestAllowedQuality() — verbatim copy with rank=seed index (db/postgresSeed.ts)",
+  "defaultQualityOrder": [
+    "SD",
+    "DVD",
+    "HDTV-720p",
+    "WEBRip-720p",
+    "WEBDL-720p",
+    "HDTV-1080p",
+    "WEBRip-1080p",
+    "WEBDL-1080p",
+    "Bluray-1080p",
+    "Remux-1080p",
+    "HDTV-2160p",
+    "WEBRip-2160p",
+    "WEBDL-2160p",
+    "Bluray-2160p",
+    "Remux-2160p"
+  ],
+  "rankSemantics": "rank = index in default order (higher = better); unknown/missing quality rank = -1",
+  "sizeBoundSemantics": "min/max size MB per quality optional; unset bounds or unknown size always pass; preferred size distance is a tiebreaker only, never a rejection",
+  "pickCases": [
+    {
+      "candidates": [
+        "WEBDL-1080p",
+        "Bluray-2160p"
+      ],
+      "allowed": [
+        "WEBDL-1080p",
+        "Bluray-2160p"
+      ],
+      "cutoff": "WEBDL-1080p",
+      "picked": "WEBDL-1080p"
+    },
+    {
+      "candidates": [
+        "Bluray-2160p",
+        "Remux-2160p"
+      ],
+      "allowed": [
+        "Bluray-2160p",
+        "Remux-2160p"
+      ],
+      "cutoff": "WEBDL-1080p",
+      "picked": "Remux-2160p"
+    },
+    {
+      "candidates": [
+        "SD",
+        "DVD"
+      ],
+      "allowed": [
+        "WEBDL-1080p"
+      ],
+      "cutoff": "WEBDL-1080p",
+      "picked": null
+    },
+    {
+      "candidates": [
+        "HDTV-720p",
+        "WEBDL-720p",
+        "WEBDL-1080p"
+      ],
+      "allowed": [
+        "HDTV-720p",
+        "WEBDL-720p",
+        "WEBDL-1080p"
+      ],
+      "cutoff": "WEBDL-720p",
+      "picked": "WEBDL-720p"
+    },
+    {
+      "candidates": [
+        "Unknown",
+        "WEBDL-1080p"
+      ],
+      "allowed": [
+        "Unknown",
+        "WEBDL-1080p"
+      ],
+      "cutoff": "WEBDL-1080p",
+      "picked": "WEBDL-1080p"
+    }
+  ]
+}

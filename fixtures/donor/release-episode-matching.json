@@ -1,0 +1,68 @@
+{
+  "capturedAt": "2026-08-24",
+  "donorRef": "AoNarr reference behavior (captured during development)",
+  "harness": "fixtures/harness/capture.ts",
+  "source": "server/src/services/releaseParser.ts releaseMatchesEpisode() — executed directly",
+  "cases": [
+    {
+      "title": "Breaking.Bad.S01E01.720p.HDTV.x264-CTU",
+      "season": 1,
+      "episode": 1,
+      "matches": true
+    },
+    {
+      "title": "Breaking.Bad.S01E01.720p.HDTV.x264-CTU",
+      "season": 1,
+      "episode": 2,
+      "matches": false
+    },
+    {
+      "title": "The.Office.S05E12E13.1080p.WEB-DL.DD5.1.H.264-LAZY",
+      "season": 5,
+      "episode": 13,
+      "matches": true
+    },
+    {
+      "title": "Show.Name.S01E01-03.1080p.WEBRip-GRP",
+      "season": 1,
+      "episode": 2,
+      "matches": true
+    },
+    {
+      "title": "Show.Name.S01E01-03.1080p.WEBRip-GRP",
+      "season": 1,
+      "episode": 4,
+      "matches": false
+    },
+    {
+      "title": "Series.S02.COMPLETE.1080p.BluRay.x264-DEMAND",
+      "season": 2,
+      "episode": 7,
+      "matches": true
+    },
+    {
+      "title": "Series.S02.COMPLETE.1080p.BluRay.x264-DEMAND",
+      "season": 3,
+      "episode": 1,
+      "matches": false
+    },
+    {
+      "title": "Full.Season.Pack.Complete.720p.WEBRip-GRP",
+      "season": 1,
+      "episode": 1,
+      "matches": false
+    },
+    {
+      "title": "The.Matrix.1999.1080p.BluRay.x264-RARBG",
+      "season": 1,
+      "episode": 1,
+      "matches": false
+    },
+    {
+      "title": "Show.1x05.HDTV.x264-LOL",
+      "season": 1,
+      "episode": 5,
+      "matches": true
+    }
+  ]
+}

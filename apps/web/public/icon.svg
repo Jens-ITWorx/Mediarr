@@ -1,0 +1,14 @@
+<!-- TEMPORARY PLACEHOLDER Mediarr mark — NOT final branding. See docs/branding/BRANDING_TASK.md -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Mediarr (placeholder)">
+  <rect width="512" height="512" rx="96" fill="#14110c"/>
+  <!-- reel motif: concentric ring + segmented meter, in projector gold -->
+  <circle cx="256" cy="256" r="150" fill="none" stroke="#e0b568" stroke-width="20"/>
+  <g fill="#e0b568">
+    <rect x="246" y="66" width="20" height="52" rx="4"/>
+    <rect x="246" y="394" width="20" height="52" rx="4"/>
+    <rect x="66" y="246" width="52" height="20" rx="4"/>
+    <rect x="394" y="246" width="52" height="20" rx="4"/>
+  </g>
+  <!-- "M" ledger stroke -->
+  <path d="M196 320 V196 L256 268 L316 196 V320" fill="none" stroke="#f4e9d2" stroke-width="22" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

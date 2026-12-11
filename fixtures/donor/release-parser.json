@@ -1,0 +1,653 @@
+{
+  "capturedAt": "2026-08-24",
+  "donorRef": "AoNarr reference behavior (captured during development)",
+  "harness": "fixtures/harness/capture.ts",
+  "source": "server/src/services/releaseParser.ts parseReleaseTitle() — executed directly",
+  "cases": [
+    {
+      "title": "The.Matrix.1999.1080p.BluRay.x264-RARBG",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 1999,
+        "quality": "Bluray-1080p",
+        "source": "Bluray",
+        "resolution": "1080p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "RARBG"
+      }
+    },
+    {
+      "title": "Dune.Part.Two.2024.2160p.WEB-DL.DV.HDR10.H.265-FLUX",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 2024,
+        "quality": "WEBDL-2160p",
+        "source": "WEBDL",
+        "resolution": "2160p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "FLUX"
+      }
+    },
+    {
+      "title": "Oppenheimer.2023.IMAX.2160p.UHD.BluRay.REMUX.HDR.HEVC-FraMeSToR",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 2023,
+        "quality": "Remux-2160p",
+        "source": "Remux",
+        "resolution": "2160p",
+        "flags": [
+          "imax"
+        ],
+        "languages": [],
+        "releaseGroup": "FraMeSToR"
+      }
+    },
+    {
+      "title": "Blade.Runner.2049.2017.1080p.BluRay.DTS-HD.MA.5.1.x264-SPARKS",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 2049,
+        "quality": "Bluray-1080p",
+        "source": "Bluray",
+        "resolution": "1080p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "SPARKS"
+      }
+    },
+    {
+      "title": "2012.2009.1080p.BluRay.x264-METIS",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 2012,
+        "quality": "Bluray-1080p",
+        "source": "Bluray",
+        "resolution": "1080p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "METIS"
+      }
+    },
+    {
+      "title": "Blade.Runner.Directors.Cut.1982.1080p.BluRay-GRP",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 1982,
+        "quality": "Bluray-1080p",
+        "source": "Bluray",
+        "resolution": "1080p",
+        "flags": [
+          "directorscut"
+        ],
+        "languages": [],
+        "releaseGroup": "GRP"
+      }
+    },
+    {
+      "title": "Inception.2010.PROPER.720p.BluRay.x264-SPARKS",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 2010,
+        "quality": "Bluray-720p",
+        "source": "Bluray",
+        "resolution": "720p",
+        "flags": [
+          "proper"
+        ],
+        "languages": [],
+        "releaseGroup": "SPARKS"
+      }
+    },
+    {
+      "title": "Parasite.2019.REPACK.1080p.WEBRip.x265-RARBG",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 2019,
+        "quality": "WEBRip-1080p",
+        "source": "WEBRip",
+        "resolution": "1080p",
+        "flags": [
+          "repack"
+        ],
+        "languages": [],
+        "releaseGroup": "RARBG"
+      }
+    },
+    {
+      "title": "Amelie.2001.FRENCH.1080p.BluRay.x264-LOST",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 2001,
+        "quality": "Bluray-1080p",
+        "source": "Bluray",
+        "resolution": "1080p",
+        "flags": [],
+        "languages": [
+          "french"
+        ],
+        "releaseGroup": "LOST"
+      }
+    },
+    {
+      "title": "Le.Fabuleux.Destin.2001.TRUEFRENCH.DVDRip.XviD-OldGroup",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 2001,
+        "quality": "DVD",
+        "source": "DVD",
+        "resolution": null,
+        "flags": [],
+        "languages": [
+          "french"
+        ],
+        "releaseGroup": "OldGroup"
+      }
+    },
+    {
+      "title": "Twelve.Angry.Men.1957.DVD.XviD-CLASSIC",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 1957,
+        "quality": "DVD",
+        "source": "DVD",
+        "resolution": null,
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "CLASSIC"
+      }
+    },
+    {
+      "title": "Some.Movie.2020.x264-NOGRP",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 2020,
+        "quality": "Unknown",
+        "source": null,
+        "resolution": null,
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "NOGRP"
+      }
+    },
+    {
+      "title": "Space.Documentary.2021.4K.HDR-DOCS",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 2021,
+        "quality": "WEBDL-2160p",
+        "source": null,
+        "resolution": "2160p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "DOCS"
+      }
+    },
+    {
+      "title": "Multi.Language.Film.2022.MULTI.VFF.1080p.WEB-DL-FRGRP",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 2022,
+        "quality": "WEBDL-1080p",
+        "source": "WEBDL",
+        "resolution": "1080p",
+        "flags": [],
+        "languages": [
+          "multi",
+          "vff"
+        ],
+        "releaseGroup": "FRGRP"
+      }
+    },
+    {
+      "title": "Unrated.Comedy.2005.UNRATED.720p.HDTV.x264-TVGRP",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 2005,
+        "quality": "HDTV-720p",
+        "source": "HDTV",
+        "resolution": "720p",
+        "flags": [
+          "unrated"
+        ],
+        "languages": [],
+        "releaseGroup": "TVGRP"
+      }
+    },
+    {
+      "title": "Extended.Cut.Movie.2015.EXTENDED.1080p.BluRay-GRP",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 2015,
+        "quality": "Bluray-1080p",
+        "source": "Bluray",
+        "resolution": "1080p",
+        "flags": [
+          "extended"
+        ],
+        "languages": [],
+        "releaseGroup": "GRP"
+      }
+    },
+    {
+      "title": "Rally.Movie.4x4.2015.1080p.BluRay-GRP",
+      "parsed": {
+        "seasonNumber": 4,
+        "episodeNumbers": [
+          4
+        ],
+        "isFullSeason": false,
+        "year": 2015,
+        "quality": "Bluray-1080p",
+        "source": "Bluray",
+        "resolution": "1080p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "GRP"
+      }
+    },
+    {
+      "title": "Mission.Impossible.Dead.Reckoning.Part.One.2023.2160p.WEB-DL-GRP",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 2023,
+        "quality": "WEBDL-2160p",
+        "source": "WEBDL",
+        "resolution": "2160p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "GRP"
+      }
+    },
+    {
+      "title": "Breaking.Bad.S01E01.720p.HDTV.x264-CTU",
+      "parsed": {
+        "seasonNumber": 1,
+        "episodeNumbers": [
+          1
+        ],
+        "isFullSeason": false,
+        "year": null,
+        "quality": "HDTV-720p",
+        "source": "HDTV",
+        "resolution": "720p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "CTU"
+      }
+    },
+    {
+      "title": "The.Office.S05E12E13.1080p.WEB-DL.DD5.1.H.264-LAZY",
+      "parsed": {
+        "seasonNumber": 5,
+        "episodeNumbers": [
+          12,
+          13
+        ],
+        "isFullSeason": false,
+        "year": null,
+        "quality": "WEBDL-1080p",
+        "source": "WEBDL",
+        "resolution": "1080p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "LAZY"
+      }
+    },
+    {
+      "title": "Show.Name.S01E01-E03.1080p.WEBRip-GRP",
+      "parsed": {
+        "seasonNumber": 1,
+        "episodeNumbers": [
+          1,
+          2,
+          3
+        ],
+        "isFullSeason": false,
+        "year": null,
+        "quality": "WEBRip-1080p",
+        "source": "WEBRip",
+        "resolution": "1080p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "GRP"
+      }
+    },
+    {
+      "title": "Show.Name.S01E01-03.1080p.WEBRip-GRP",
+      "parsed": {
+        "seasonNumber": 1,
+        "episodeNumbers": [
+          1,
+          2,
+          3
+        ],
+        "isFullSeason": false,
+        "year": null,
+        "quality": "WEBRip-1080p",
+        "source": "WEBRip",
+        "resolution": "1080p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "GRP"
+      }
+    },
+    {
+      "title": "Series.S02.COMPLETE.1080p.BluRay.x264-DEMAND",
+      "parsed": {
+        "seasonNumber": 2,
+        "episodeNumbers": null,
+        "isFullSeason": true,
+        "year": null,
+        "quality": "Bluray-1080p",
+        "source": "Bluray",
+        "resolution": "1080p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "DEMAND"
+      }
+    },
+    {
+      "title": "Series.Season.3.1080p.WEB-DL-GRP",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": null,
+        "quality": "WEBDL-1080p",
+        "source": "WEBDL",
+        "resolution": "1080p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "GRP"
+      }
+    },
+    {
+      "title": "Series.Season 4.1080p.WEB-DL-GRP",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": true,
+        "year": null,
+        "quality": "WEBDL-1080p",
+        "source": "WEBDL",
+        "resolution": "1080p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "GRP"
+      }
+    },
+    {
+      "title": "Show.1x05.HDTV.x264-LOL",
+      "parsed": {
+        "seasonNumber": 1,
+        "episodeNumbers": [
+          5
+        ],
+        "isFullSeason": false,
+        "year": null,
+        "quality": "Unknown",
+        "source": "HDTV",
+        "resolution": null,
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "LOL"
+      }
+    },
+    {
+      "title": "Daily.Show.2024.03.15.720p.HDTV.x264-TVGRP",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 2024,
+        "quality": "HDTV-720p",
+        "source": "HDTV",
+        "resolution": "720p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "TVGRP"
+      }
+    },
+    {
+      "title": "Show.S00E01.Special.1080p.WEB-DL-GRP",
+      "parsed": {
+        "seasonNumber": 0,
+        "episodeNumbers": [
+          1
+        ],
+        "isFullSeason": false,
+        "year": null,
+        "quality": "WEBDL-1080p",
+        "source": "WEBDL",
+        "resolution": "1080p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "GRP"
+      }
+    },
+    {
+      "title": "Full.Season.Pack.Complete.720p.WEBRip-GRP",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": true,
+        "year": null,
+        "quality": "WEBRip-720p",
+        "source": "WEBRip",
+        "resolution": "720p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "GRP"
+      }
+    },
+    {
+      "title": "Show.S1E5.720p.HDTV-GRP",
+      "parsed": {
+        "seasonNumber": 1,
+        "episodeNumbers": [
+          5
+        ],
+        "isFullSeason": false,
+        "year": null,
+        "quality": "HDTV-720p",
+        "source": "HDTV",
+        "resolution": "720p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "GRP"
+      }
+    },
+    {
+      "title": "One.Piece.1071.1080p.WEB.x264-ANiME",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": null,
+        "quality": "WEBDL-1080p",
+        "source": null,
+        "resolution": "1080p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "ANiME"
+      }
+    },
+    {
+      "title": "[SubsPlease] Jujutsu Kaisen - 24 (1080p) [1A2B3C4D]",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": null,
+        "quality": "WEBDL-1080p",
+        "source": null,
+        "resolution": "1080p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": null
+      }
+    },
+    {
+      "title": "Anime.Show.S01E12v2.1080p.WEBRip-GRP",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": null,
+        "quality": "WEBRip-1080p",
+        "source": "WEBRip",
+        "resolution": "1080p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "GRP"
+      }
+    },
+    {
+      "title": "Anime.Movie.Dual.Audio.JAPANESE.ENGLISH.1080p.BluRay-SUBS",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": null,
+        "quality": "Bluray-1080p",
+        "source": "Bluray",
+        "resolution": "1080p",
+        "flags": [],
+        "languages": [
+          "japanese",
+          "english"
+        ],
+        "releaseGroup": "SUBS"
+      }
+    },
+    {
+      "title": "Artist.Name-Album.Title-2023-FLAC-GRP",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 2023,
+        "quality": "Unknown",
+        "source": null,
+        "resolution": null,
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "GRP"
+      }
+    },
+    {
+      "title": "VA-Compilation.Hits.2021-MP3-320-VOiCE",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 2021,
+        "quality": "Unknown",
+        "source": null,
+        "resolution": null,
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "VOiCE"
+      }
+    },
+    {
+      "title": "Author.Name.Book.Title.2019.EPUB-BOOKGRP",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 2019,
+        "quality": "Unknown",
+        "source": null,
+        "resolution": null,
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "BOOKGRP"
+      }
+    },
+    {
+      "title": "Movie.Title.1920x1080.2018.WEB-DL-GRP",
+      "parsed": {
+        "seasonNumber": null,
+        "episodeNumbers": null,
+        "isFullSeason": false,
+        "year": 2018,
+        "quality": "Unknown",
+        "source": "WEBDL",
+        "resolution": null,
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "GRP"
+      }
+    },
+    {
+      "title": "S.W.A.T.2017.S06E10.720p.HDTV.x264-SYNCOPY",
+      "parsed": {
+        "seasonNumber": 6,
+        "episodeNumbers": [
+          10
+        ],
+        "isFullSeason": false,
+        "year": 2017,
+        "quality": "HDTV-720p",
+        "source": "HDTV",
+        "resolution": "720p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "SYNCOPY"
+      }
+    },
+    {
+      "title": "Top.Gear.S24.1080p.WEB-DL.x264-QPEL",
+      "parsed": {
+        "seasonNumber": 24,
+        "episodeNumbers": null,
+        "isFullSeason": true,
+        "year": null,
+        "quality": "WEBDL-1080p",
+        "source": "WEBDL",
+        "resolution": "1080p",
+        "flags": [],
+        "languages": [],
+        "releaseGroup": "QPEL"
+      }
+    }
+  ]
+}
