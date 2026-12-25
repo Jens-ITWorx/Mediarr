@@ -12,15 +12,15 @@ describe("suggestPathMapping (SN069)", () => {
   });
 
   it("prefers the longest shared run across several roots", () => {
-    const suggestion = suggestPathMapping("/media/downloads/complete", [
-      "/mnt/user/ExampleMedia/movies",
-      "/srv/nas/media/downloads",
+    const suggestion = suggestPathMapping("/examplemedia/downloads/complete", [
+      "/mnt/user/examplemedia/movies",
+      "/srv/nas/examplemedia/downloads",
     ]);
-    expect(suggestion).toMatchObject({ remotePrefix: "/media/downloads", localPrefix: "/srv/nas/media/downloads", matchedSegments: 2 });
+    expect(suggestion).toMatchObject({ remotePrefix: "/examplemedia/downloads", localPrefix: "/srv/nas/examplemedia/downloads", matchedSegments: 2 });
   });
 
   it("returns nothing when the paths share no leading segment", () => {
-    expect(suggestPathMapping("/downloads/complete", ["/mnt/user/ExampleMedia/movies"])).toBeNull();
+    expect(suggestPathMapping("/downloads/complete", ["/mnt/user/examplemedia/movies"])).toBeNull();
   });
 
   it("returns nothing when both sides already use the same path", () => {
@@ -36,9 +36,9 @@ describe("suggestPathMapping (SN069)", () => {
   });
 
   it("handles a Windows client against a POSIX root, ignoring case on the Windows side", () => {
-    expect(suggestPathMapping("D:\\Media\\Downloads", ["/mnt/user/ExampleMedia/movies"])).toMatchObject({
-      remotePrefix: "D:\\Media",
-      localPrefix: "/mnt/user/ExampleMedia",
+    expect(suggestPathMapping("D:\\ExampleMEDIA\\Downloads", ["/mnt/user/examplemedia/movies"])).toMatchObject({
+      remotePrefix: "D:\\ExampleMEDIA",
+      localPrefix: "/mnt/user/examplemedia",
     });
   });
 

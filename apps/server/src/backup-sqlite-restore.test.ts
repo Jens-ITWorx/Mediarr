@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -94,7 +93,8 @@ it("isolates simultaneous real SQLite restores even when Date.now is identical",
     held = db;
     await settled;
   };
-  const now = 10_000_000_000_000 + Number.parseInt(randomUUID().slice(0, 8), 16);
+  // A realistic clock: with a far-future one each drill sees the other's copy as stale and removes it.
+  const now = Date.now();
   expect(existsSync(path.join(tmpdir(), `mediarr-restore-${now}`))).toBe(false);
   vi.spyOn(Date, "now").mockReturnValue(now);
   controls.active = true;

@@ -12,8 +12,8 @@ describe("media server path mapping suggestions", () => {
       { path: "/mnt/user/Other", domain: "music", label: null },
     ];
     const libraries = [
-      library("1", "Films", "movie", ["/data/Media/Films"]),
-      library("2", "TV", "show", ["/data/Media/Series"]),
+      library("1", "Films", "movie", ["/data/ExampleMedia/Films"]),
+      library("2", "TV", "show", ["/data/ExampleMedia/Series"]),
     ];
     const report = mediaServerRootCoverage(roots, libraries, []);
     expect(report.noOverlap).toBe(true);
@@ -22,7 +22,7 @@ describe("media server path mapping suggestions", () => {
         serverPath: "/data",
         mediarrPath: "/mnt/user",
         roots: ["/mnt/user/ExampleMedia/Films", "/mnt/user/ExampleMedia/Series"],
-        sharedTail: "Media/Films",
+        sharedTail: "ExampleMedia/Films",
       },
     ]);
   });
