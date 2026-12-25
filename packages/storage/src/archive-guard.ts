@@ -204,9 +204,10 @@ export function planArchiveExtraction(
       );
     }
     caseFolded.set(folded, normalized.path);
-    const foldedSegments = normalized.segments.map((segment) => segment.toLocaleLowerCase("en-US"));
-    for (let prefixLength = 1; prefixLength < foldedSegments.length; prefixLength++) {
-      const prefix = foldedSegments.slice(0, prefixLength).join("/");
+    // Normalized segments are separated by a literal slash, which also
+    // separates case contexts. Reuse the folded path for ancestor checks.
+    for (let slash = folded.indexOf("/"); slash !== -1; slash = folded.indexOf("/", slash + 1)) {
+      const prefix = folded.slice(0, slash);
       if (filePaths.has(prefix)) {
         return rejected("PATH_COLLISION", `file entry is an ancestor of ${normalized.path}`, {
           entryIndex: index,

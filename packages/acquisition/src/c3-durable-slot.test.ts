@@ -1760,6 +1760,54 @@ describe("local import into a representation slot (TODO 49/140)", () => {
   });
 });
 
+describe("RSS video title identity", () => {
+  it("uses a unique year to distinguish a remake from the original film", async () => {
+    const movies = new MovieRepository(dbCtx.handle.db);
+    await movies.create({ title: "Dune", year: 1984, status: "released" });
+    const id = await movies.create({ title: "Dune", year: 2021, status: "released" });
+    releases = [release("Dune.2021.1080p.WEB-DL.x264-GRP")];
+    expect((await makeOrchestrator().rssSyncOnce(POLICY)).grabbed).toBe(1);
+    const grab = await dbCtx.handle.db.selectFrom("grabs").select("resource_ref").executeTakeFirstOrThrow();
+    expect(grab.resource_ref).toBe(`movie:${id}`);
+  });
+
+  it("does not choose the first of two films with the same title and year", async () => {
+    const movies = new MovieRepository(dbCtx.handle.db);
+    for (const title of ["Cross Road", "Cross-Road"])
+      await movies.create({ title, year: 2020, status: "released" });
+    releases = [release("Cross.Road.2020.1080p.WEB-DL.x264-GRP")];
+    const report = await makeOrchestrator().rssSyncOnce(POLICY);
+    expect(report.skipped.some((s) => /ambiguous movie title/.test(s.reason))).toBe(true);
+    expect(report.grabbed).toBe(0);
+    expect(fake.jobs.size).toBe(0);
+  });
+
+  it("does not choose the first of two shows with the same title and year", async () => {
+    const series = new SeriesRepository(dbCtx.handle.db);
+    for (const title of ["Cross Road", "Cross-Road"]) {
+      const id = await series.create({ title, year: 2020 });
+      await series.addSeason(id, 1);
+      await series.addEpisode(id, { seasonNumber: 1, episodeNumber: 1 });
+    }
+    releases = [release("Cross.Road.2020.S01E01.1080p.WEB-DL.x264-GRP", { categories: [5000] })];
+    const report = await makeOrchestrator().rssSyncOnce(POLICY);
+    expect(report.skipped.some((s) => /ambiguous series title/.test(s.reason))).toBe(true);
+    expect(report.grabbed).toBe(0);
+    expect(fake.jobs.size).toBe(0);
+  });
+
+  it("keeps non-Latin titles separate when a year alone cannot identify the film", async () => {
+    const movies = new MovieRepository(dbCtx.handle.db);
+    await movies.create({ title: "東京", year: 2020, status: "released" });
+    const id = await movies.create({ title: "雪国", year: 2020, status: "released" });
+    releases = [release("雪国.2020.1080p.WEB-DL.x264-GRP")];
+    const report = await makeOrchestrator().rssSyncOnce(POLICY);
+    expect(report.grabbed).toBe(1);
+    const grab = await dbCtx.handle.db.selectFrom("grabs").select("resource_ref").executeTakeFirstOrThrow();
+    expect(grab.resource_ref).toBe(`movie:${id}`);
+  });
+});
+
 describe("A15 RSS series matching", () => {
   async function twoOffices() {
     const series = new SeriesRepository(dbCtx.handle.db);

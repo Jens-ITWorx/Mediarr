@@ -1,6 +1,7 @@
 import { createServer, type Server } from "node:http";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { SafeHttpClient } from "@mediarr/networking";
+import { ComicRepository } from "@mediarr/comics";
 import { createSqliteTestDb, type TestDbContext } from "@mediarr/database/testing";
 import { applyPlan } from "./apply.js";
 import { issueMonitored, planFromMylar, readMylarSnapshot, seriesStatus } from "./mylar.js";
@@ -123,6 +124,7 @@ beforeAll(async () => {
     if (cmd === "getVersion")
       return res.end(JSON.stringify({ success: true, data: { version: "v0.8.2" } }));
     if (cmd === "getIndex") return res.end(JSON.stringify({ success: true, data: INDEX }));
+    if (cmd === "getHistory" && history) return res.end(JSON.stringify({ success: true, data: history }));
     if (cmd === "getComic") {
       const id = url.searchParams.get("id")!;
       if (id === "9999")
@@ -142,7 +144,10 @@ let dbCtx: TestDbContext;
 beforeEach(async () => {
   dbCtx = await createSqliteTestDb();
   calls = [];
+  history = null;
 });
+
+let history: Record<string, unknown>[] | null = null;
 
 describe("readMylarSnapshot", () => {
   it("reads the index and one getComic per series, tolerating a failing series", async () => {
@@ -176,6 +181,43 @@ describe("readMylarSnapshot", () => {
 });
 
 describe("planFromMylar + applyPlan", () => {
+  it("fills holes in a cvinfo-linked series once and preserves the user's edits", async () => {
+    const db = dbCtx.handle.db;
+    const repo = new ComicRepository(db);
+    const series = await repo.createSeries({ title: "My title", monitored: false });
+    await repo.addSeriesAlias(series, "comicvine", "comic", "4050-6306");
+    const id = await repo.upsertIssue(series, { issueIdentifier: "099", title: "My issue", monitored: false });
+    const snap = await readMylarSnapshot(http, { url: baseUrl, apiKey: "mylar-key" });
+    snap.series = snap.series.slice(0, 1);
+    const plan = await planFromMylar(db, snap);
+    expect(plan.items[0]).toMatchObject({ action: "merge", existingIdentityId: series,
+      payload: { missingIdentifiers: ["100", "98", "97.5", "Annual 1"] } });
+    expect(await applyPlan(db, plan)).toMatchObject({ created: 0, merged: 1, failed: [] });
+    expect(await applyPlan(db, plan)).toMatchObject({ created: 0, merged: 0, skipped: 1 });
+    expect(await repo.listSeries()).toMatchObject([{ title: "My title", monitored: 0 }]);
+    expect(await repo.getIssue(id)).toMatchObject({ title: "My issue", monitored: false });
+    expect(await repo.listIssues(series)).toHaveLength(5);
+    expect((await planFromMylar(db, snap)).items[0]?.action).toBe("skip-exists");
+  });
+
+  it("rolls back the full series on alias conflict and refuses an ambiguous volume", async () => {
+    const db = dbCtx.handle.db;
+    const repo = new ComicRepository(db);
+    const snap = await readMylarSnapshot(http, { url: baseUrl, apiKey: "mylar-key" });
+    snap.series = snap.series.slice(0, 1);
+    snap.series[0]!.issues[1]!.comicVineId = snap.series[0]!.issues[0]!.comicVineId;
+    expect((await applyPlan(db, await planFromMylar(db, snap))).failed).toHaveLength(1);
+    expect(await repo.listSeries()).toHaveLength(0);
+    expect(await db.selectFrom("acquisition_exclusions").select("id").execute()).toHaveLength(0);
+    for (const namespace of ["comic", "comic-series"]) {
+      const id = await repo.createSeries({ title: namespace });
+      await repo.addSeriesAlias(id, "comicvine", namespace, "6306");
+    }
+    const plan = await planFromMylar(db, snap);
+    expect(plan.conflicts).toHaveLength(1);
+    expect(plan.items[0]?.action).toBe("skip-exists");
+  });
+
   it("maps status to monitoring, keeps donor counts as evidence, and applies idempotently", async () => {
     expect(issueMonitored("Downloaded")).toBe(true);
     expect(issueMonitored("Wanted")).toBe(true);
@@ -256,5 +298,42 @@ describe("planFromMylar + applyPlan", () => {
     expect(result2).toMatchObject({ created: 0, skipped: 3 });
     expect(await db.selectFrom("comic_series").select("identity_id").execute()).toHaveLength(3);
     expect(await db.selectFrom("comic_issues").select("identity_id").execute()).toHaveLength(8);
+  });
+});
+
+describe("Mylar GetComics provider", () => {
+  it("proposes a GetComics indexer when Mylar's history shows GetComics downloads", async () => {
+    history = [
+      { IssueID: "1", ComicName: "100 Bullets", Provider: "DDL(GetComics)", Status: "Post-Processed" },
+      { IssueID: "2", ComicName: "100 Bullets", Provider: "DDL(GetComics)", Status: "Snatched" },
+      { IssueID: "3", ComicName: "Ended Book", Provider: "ExtraTorrent.st (Prowlarr)", Status: "Snatched" },
+    ];
+    const snap = await readMylarSnapshot(http, { url: baseUrl, apiKey: "mylar-key" });
+    expect(snap.getComicsSnatches).toBe(2);
+    const plan = await planFromMylar(dbCtx.handle.db, snap);
+    const indexer = plan.items.find((item) => item.kind === "indexer");
+    expect(indexer).toMatchObject({
+      name: "GetComics",
+      action: "create",
+      detail: expect.stringContaining("2 issues"),
+      payload: { protocol: "getcomics", url: "https://getcomics.org", categories: [7030], apiKey: null },
+    });
+    expect(plan.unsupported.filter((note) => note.area === "download-client")).toEqual([]);
+
+    await applyPlan(dbCtx.handle.db, plan);
+    const rows = await dbCtx.handle.db.selectFrom("indexers").select(["name", "protocol", "url", "categories"]).execute();
+    expect(rows).toEqual([{ name: "GetComics", protocol: "getcomics", url: "https://getcomics.org", categories: "[7030]" }]);
+    const again = await planFromMylar(dbCtx.handle.db, snap);
+    expect(again.items.find((item) => item.kind === "indexer")?.action).toBe("skip-exists");
+  });
+
+  it("proposes nothing when history is unreadable or has no GetComics snatches", async () => {
+    const unreadable = await readMylarSnapshot(http, { url: baseUrl, apiKey: "mylar-key" });
+    expect(unreadable.getComicsSnatches).toBeNull();
+    expect((await planFromMylar(dbCtx.handle.db, unreadable)).items.some((item) => item.kind === "indexer")).toBe(false);
+    history = [{ IssueID: "3", Provider: "ExtraTorrent.st (Prowlarr)" }];
+    const torrentsOnly = await readMylarSnapshot(http, { url: baseUrl, apiKey: "mylar-key" });
+    expect(torrentsOnly.getComicsSnatches).toBe(0);
+    expect((await planFromMylar(dbCtx.handle.db, torrentsOnly)).items.some((item) => item.kind === "indexer")).toBe(false);
   });
 });

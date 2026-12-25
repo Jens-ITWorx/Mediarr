@@ -1,14 +1,12 @@
-<!-- TEMPORARY PLACEHOLDER Mediarr mark — NOT final branding. See docs/branding/BRANDING_TASK.md -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Mediarr (placeholder)">
-  <rect width="512" height="512" rx="96" fill="#14110c"/>
-  <!-- reel motif: concentric ring + segmented meter, in projector gold -->
-  <circle cx="256" cy="256" r="150" fill="none" stroke="#e0b568" stroke-width="20"/>
-  <g fill="#e0b568">
-    <rect x="246" y="66" width="20" height="52" rx="4"/>
-    <rect x="246" y="394" width="20" height="52" rx="4"/>
-    <rect x="66" y="246" width="52" height="20" rx="4"/>
-    <rect x="394" y="246" width="52" height="20" rx="4"/>
+<!-- The Mediarr mark: an M drawn by the five stations of the chain (apps/web/src/components/BrandMark.tsx). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Mediarr">
+  <path d="M0 0H432L512 80V512H0Z" fill="#071315"/>
+  <polyline points="96,352 176,160 256,256 336,160 416,352" fill="none" stroke="#eef1ec" stroke-width="18"/>
+  <g fill="#f0bd66">
+    <path d="M96 310L138 352L96 394L54 352Z"/>
+    <path d="M176 118L218 160L176 202L134 160Z"/>
+    <path d="M256 214L298 256L256 298L214 256Z"/>
+    <path d="M336 118L378 160L336 202L294 160Z"/>
+    <path d="M416 310L458 352L416 394L374 352Z"/>
   </g>
-  <!-- "M" ledger stroke -->
-  <path d="M196 320 V196 L256 268 L316 196 V320" fill="none" stroke="#f4e9d2" stroke-width="22" stroke-linejoin="round" stroke-linecap="round"/>
 </svg>

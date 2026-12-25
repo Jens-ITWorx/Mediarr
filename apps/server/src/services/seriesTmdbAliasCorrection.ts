@@ -112,11 +112,23 @@ async function describeCorrection(
     return !episode || episode.episode_number > (providerCounts.get(episode.season_number) ?? 0)
       ? [link.episode_identity_id] : [];
   })).size;
-  const evidenceRevision = episodeOrderDigest({ seriesId, actor, local, provider, episodes, fileLinks, pending });
-  return { local, receipt: { seriesId, currentTmdbId: local.tmdb.value, proposedTmdbId: provider.tmdbId,
+  // Episodes an earlier sync took from the wrong entry: no file, unknown to the replacement and
+  // without a TheTVDB id. One that has such an id came from the source app and stays as it is.
+  const known = new Set(fileLinks.map((link) => link.episode_identity_id));
+  for (const alias of await db.selectFrom("external_aliases as alias")
+    .innerJoin("episodes as episode", "episode.identity_id", "alias.identity_id")
+    .select("alias.identity_id").where("episode.series_identity_id", "=", seriesId)
+    .where("alias.provider", "=", "tvdb").where("alias.namespace", "=", "episode").execute())
+    known.add(alias.identity_id);
+  const strayEpisodeIds = episodes.filter((episode) => !known.has(episode.identity_id) &&
+    episode.episode_number > (providerCounts.get(episode.season_number) ?? 0)).map((episode) => episode.identity_id);
+  const evidenceRevision = episodeOrderDigest(
+    { seriesId, actor, local, provider, episodes, fileLinks, pending, strayEpisodeIds });
+  return { local, strayEpisodeIds, receipt: { seriesId, currentTmdbId: local.tmdb.value, proposedTmdbId: provider.tmdbId,
     tvdbId: local.tvdb.value, localTitle: local.series.title, localYear: local.series.year,
     providerTitle: provider.title, providerYear: provider.year, seasonDifferences, fileLinkCount: fileLinks.length,
-    linkedOutsideProviderCount: linkedOutsideProvider, queuedJobCount: pending.length, canApply: linkedOutsideProvider === 0,
+    linkedOutsideProviderCount: linkedOutsideProvider, strayEpisodeCount: strayEpisodeIds.length,
+    queuedJobCount: pending.length, canApply: linkedOutsideProvider === 0,
     blockedReason: linkedOutsideProvider ? "file-linked-episode-review-required" : null, evidenceRevision } };
 }
 
@@ -168,6 +180,11 @@ export async function applySeriesTmdbAliasCorrection(
       .where("value", "=", previous.value).where("confidence", "=", previous.confidence)
       .where("verified_at", "=", previous.verified_at).executeTakeFirst();
     if (updated.numUpdatedRows !== 1n) return conflict("Alias evidence changed. Review again.");
+    // They stay listed, but nothing searches for episodes this series never had.
+    for (let offset = 0; offset < current.strayEpisodeIds.length; offset += 500)
+      await trx.updateTable("episodes").set({ monitored: 0, updated_at: nowIso() })
+        .where("identity_id", "in", current.strayEpisodeIds.slice(offset, offset + 500))
+        .where("monitored", "=", 1).execute();
     await new EventLog(trx).append("series.tmdb-alias.corrected", {
       resourceRef: "series:" + seriesId, payload: { actor, ...current.receipt },
     });

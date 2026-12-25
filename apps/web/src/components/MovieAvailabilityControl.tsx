@@ -90,7 +90,7 @@ export function MovieAvailabilityControl({
       <Link to="/policy" hash="movie-search-window" className="mt-1 inline-flex min-h-8 items-center text-meta text-accent underline">{t("movieWindow.policyLink")}</Link>
       {legacy ? (
         // AU-E05: every migrated film carries this setting, so it reads as a quiet note, not a warning on each page
-        <div className="mt-3 grid max-w-3xl gap-2 rounded-panel border border-rule bg-raised p-3 text-ui">
+        <div className="mt-3 grid max-w-3xl gap-2 border-t border-rule py-4 text-ui">
           <p>{t("availability.legacy.hint")}</p>
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="primary" disabled={disabled} onClick={() => save.mutate("released")}>

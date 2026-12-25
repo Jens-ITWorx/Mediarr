@@ -37,7 +37,7 @@ export function LibraryMilestone({
   const key = milestoneKey(domain, milestone.count);
   const text = t(domain === "movie" ? "milestone.movie" : "milestone.series", { count: formatNumber(milestone.count) });
   return (
-    <section aria-label={text} className="mt-3 flex flex-wrap items-center gap-3 rounded-panel border border-rule bg-raised px-3 py-2.5">
+    <section aria-label={text} className="mt-3 flex flex-wrap items-center gap-3 border-t border-rule py-4">
       <UiIcon name="celebration" className="text-title text-accent" />
       <p className="min-w-0 flex-1 text-ui text-ink-2">
         <span className="font-medium text-ink">{text}</span>{" "}

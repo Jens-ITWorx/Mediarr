@@ -66,6 +66,7 @@ import { MovieFileAssignments } from "../components/MovieFileAssignments.js";
 import { PreviewRename } from "../components/PreviewRename.js";
 import { RenameDriftSection } from "../components/RenameDriftSection.js";
 import { HeldGrabs } from "../components/HeldGrabs.js";
+import { HeroPath, useTitleTransfers, type TransferActivity } from "../components/HeroPath.js";
 import { readHeldAcquisitions } from "../lib/held-grabs.js";
 import { MoveRootFolder } from "../components/MoveRootFolder.js";
 import { ArtworkSelectionAction } from "../components/ArtworkSelectionAction.js";
@@ -75,11 +76,13 @@ import {
   type DecisionReplayability,
 } from "../components/DecisionAudit.js";
 import { LibraryDeletion } from "../components/LibraryDeletion.js";
+import { TitleRefreshButton } from "../components/TitleRefreshButton.js";
+import { MovieFollowSwitch } from "../components/MovieFollowSwitch.js";
 import { WhyPanel } from "../components/WhyPanel.js";
 import { RelatedMedia, RelatedMediaLinkAction } from "../components/RelatedMedia.js";
 import { MovieAvailabilityControl } from "../components/MovieAvailabilityControl.js";
 import { heroReleaseDates, type MovieAvailability } from "../lib/movie-availability.js";
-import { hasActiveDownload, hasActiveRepresentation, pollWhileActive } from "../lib/polling.js";
+import { hasActiveRepresentation, pollWhileActive } from "../lib/polling.js";
 import { useObserveMode } from "../lib/observe-mode.js";
 import { movieStatusSentence } from "../lib/status-sentence.js";
 
@@ -382,16 +385,6 @@ interface SoulseekCandidate {
   capturedAt: string;
 }
 
-interface TransferActivity {
-  id: string;
-  title: string;
-  status: string;
-  progress: number | null;
-  failureReason: string | null;
-  grabbedAt: string;
-  completedAt: string | null;
-}
-
 const CLIENT_ACCEPTED_STATUSES = new Set(["sent", "downloading", "completed", "imported"]);
 
 export function isClientAcceptedStatus(status: string): boolean {
@@ -467,18 +460,6 @@ export function TransferActivitySection({
   );
 }
 
-/** One title's grabs; the hero and the evidence section share this query (one request). */
-export function useTitleTransfers(resourceRef: string) {
-  return useQuery({
-    queryKey: ["downloads", resourceRef],
-    queryFn: () =>
-      api<{ downloads: TransferActivity[] }>(
-        `/downloads?resourceRef=${encodeURIComponent(resourceRef)}&limit=20`
-      ),
-    refetchInterval: pollWhileActive(hasActiveDownload, 15_000),
-  });
-}
-
 /** FS026 — a title that is on its way says so in its hero, with a way to the transfer. */
 function HeroTransfer({ resourceRef }: { resourceRef: string }) {
   const transfers = useTitleTransfers(resourceRef);
@@ -487,7 +468,7 @@ function HeroTransfer({ resourceRef }: { resourceRef: string }) {
   if (stuck)
     // FS027: the file is already here but stuck before import; the title only looks missing
     return (
-      <div className="mt-2 flex max-w-xl flex-wrap items-center gap-x-3 gap-y-1 rounded-panel border border-warning/50 bg-warning/10 px-3 py-2 text-meta">
+      <div className="mt-2 flex max-w-2xl flex-wrap items-center gap-x-3 gap-y-1 border-l-2 border-warning py-1 pl-3 text-meta">
         <UiIcon name="inventory_2" className="text-ui text-warning" />
         <span className="min-w-0 flex-1 text-ink">
           {t(stuck.kind === "import" ? "transfer.stuckImport" : "transfer.stuckReconcile", {
@@ -794,6 +775,9 @@ export function MovieDetailPage() {
     queryKey: ["movie", id],
     queryFn: () => api<MovieAggregate>(`/movies/${id}`),
   });
+  const transfers = useTitleTransfers(`movie:${id}`).data?.downloads ?? [];
+  // what is on its way says more than "missing": then the transfer line is the one state shown
+  const underWay = activeTransfer(transfers) !== null || stuckTransfer(transfers) !== null;
   if (movie.isPending) return <DetailSkeleton known={knownListRow(qc, "movies", id)} />;
   if (movie.isError && !movie.data) {
     if (isApiNotFoundError(movie.error))
@@ -821,6 +805,14 @@ export function MovieDetailPage() {
             {m.title} {m.year ? <span className="font-normal text-ink-3">({m.year})</span> : null}
           </>
         }
+        path={
+          <HeroPath
+            resourceRef={`movie:${m.identityId}`}
+            complete={files.length > 0}
+            monitored={m.monitored}
+            held={readHeldAcquisitions(m.heldAcquisitions).length > 0}
+          />
+        }
         posterUrl={m.posterUrl}
         backdropUrl={m.backdropUrl}
         overview={summary.text}
@@ -839,7 +831,7 @@ export function MovieDetailPage() {
         state={
           <>
           <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-            {files.length > 0 ? (
+            {files.length === 0 && underWay ? null : files.length > 0 ? (
               <StateChip tone="success">{t("library.state.available")}</StateChip>
             ) : m.monitored && m.availability?.available === false ? (
               <StateChip tone="neutral">{t("detailPage.notAvailableYet")}</StateChip>
@@ -848,7 +840,7 @@ export function MovieDetailPage() {
             ) : (
               <StateChip tone="neutral">{t("library.state.unmonitored")}</StateChip>
             )}
-            <MovieStateLine m={m} fileTimes={files.map((file) => file.discovered_at)} />
+            {(files.length > 0 || !underWay) && <MovieStateLine m={m} fileTimes={files.map((file) => file.discovered_at)} />}
             <WatchChip watch={watchBadge(m)} lastPlayedAt={m.lastPlayedAt} />
           </span>
             <HeroTransfer resourceRef={`movie:${m.identityId}`} />
@@ -857,7 +849,8 @@ export function MovieDetailPage() {
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <MediaSearchActions resourceRef={`movie:${m.identityId}`} label={m.title} />
+            <MovieFollowSwitch movieId={m.identityId} monitored={m.monitored} />
+            <MediaSearchActions quiet={underWay || files.length > 0} resourceRef={`movie:${m.identityId}`} label={m.title} />
             <RememberObserveAction action={{ kind: "search-item", resourceRef: `movie:${m.identityId}` }} />
             <RememberObserveAction action={{ kind: "movie-monitor", id: m.identityId, monitored: !m.monitored }} />
             <MovieFileAssignments movieId={m.identityId} movieTitle={m.title} />
@@ -877,9 +870,10 @@ export function MovieDetailPage() {
               <ActionMenuSection label={t("mav.menu.files")}>
                 <PreviewRename resourceRef={`movie:${m.identityId}`} title={m.title} />
                 <MoveRootFolder resourceRef={`movie:${m.identityId}`} domain="movie" title={m.title} />
+                <TitleRefreshButton kind="movie" identityId={m.identityId} pageKey={["movie", id]} />
               </ActionMenuSection>
               <ActionMenuSection label={t("mav.menu.danger")} danger>
-                <LibraryDeletion kind="movie" identityId={m.identityId} title={m.title} />
+                <LibraryDeletion kind="movie" identityId={m.identityId} title={m.title} invalidateKey={["movie", id]} />
               </ActionMenuSection>
             </ActionMenu>
           </div>

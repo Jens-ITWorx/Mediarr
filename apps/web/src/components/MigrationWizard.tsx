@@ -110,7 +110,7 @@ export function MigrationWizard({
           {MIGRATION_APPS.map((app) => {
             const ticked = !!selection?.apps[app];
             return (
-              <li key={app} className="flex min-w-0 flex-wrap items-center gap-2 rounded-panel border border-rule bg-raised px-3 py-1">
+              <li key={app} className="flex min-w-0 flex-wrap items-center gap-2 border-t border-rule py-1">
                 <div className="flex min-h-11 flex-1 items-center">
                   <Toggle
                     id={`migration-app-${app}`}
@@ -155,7 +155,7 @@ export function MigrationWizard({
         ) : (
           <ul className="mt-3 grid gap-3 lg:grid-cols-2">
             {apps.map((entry) => (
-              <li key={entry.app} className="min-w-0 rounded-panel border border-rule bg-raised p-4">
+              <li key={entry.app} className="min-w-0 border-t border-rule py-4">
                 <h4 className="text-ui font-semibold text-ink">{appName(entry.app)}</h4>
                 {entry.includedByApply && (
                   <p className="mt-1 text-meta text-ink-2">{t("migrationWizard.includedByApply")}</p>

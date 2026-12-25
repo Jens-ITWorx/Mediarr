@@ -16,3 +16,4 @@ export * from "./mylar.js";
 export * from "./prowlarr.js";
 export * from "./format-repair.js";
 export * from "./bazarr-subtitle-defaults.js";
+export * from "./bazarr-item-assignments.js";

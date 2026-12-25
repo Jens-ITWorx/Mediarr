@@ -1,3 +1,4 @@
+import path from "node:path";
 import { parseGameName } from "@mediarr/domain";
 import { AppError, ErrorCode } from "@mediarr/contracts";
 import { applicationMessage } from "@mediarr/contracts/api-messages";
@@ -9,7 +10,7 @@ import {
   postGamesByIdArtworkBodySchema,
   requestSchema_ec29ef3386,
 } from "@mediarr/contracts/requests/games";
-import { nowIso, sql, type Db } from "@mediarr/database";
+import { nowIso, type Db } from "@mediarr/database";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { requireAdmin } from "../plugins/auth.js";
@@ -22,9 +23,21 @@ import { gamePlaytimeForCanonicalGame } from "../services/gamePlaytime.js";
 import { groupFranchises } from "../services/gameFranchises.js";
 import { libraryDiskSizeSql } from "../services/library-disk-size.js";
 import type { Runtime } from "../services/runtime.js";
+import { switchPart } from "../services/switchGames.js";
 import { searchArtworkUrl } from "./artwork.js";
 import { gameScreenshotSources } from "../services/gameScreenshots.js";
 import { currentVideoComparisonScope } from "../services/videoComparisonAccess.js";
+
+/** A Switch file as a part of its game: the base game, an update or a named DLC. */
+function partOf(filePath: string | null) {
+  const content = switchPart(filePath);
+  if (!content || !filePath) return null;
+  return {
+    kind: content.kind,
+    version: content.version,
+    name: parseGameName(path.basename(filePath, path.extname(filePath))).title,
+  };
+}
 
 export function registerGamesRoutes(app: FastifyInstance, db: Db, runtime: Runtime): void {
   // OM095 (owner decision 2026-11-11): opt-in libretro box art for games without any image.
@@ -305,7 +318,7 @@ export function registerGamesRoutes(app: FastifyInstance, db: Db, runtime: Runti
     return groupFranchises(
       rows.map((row) => ({
         id: row.id,
-        title: row.title,
+        title: parseGameName(row.title).title,
         platform: row.platform,
         info: parseIgdbGameInfo(row.info),
       }))
@@ -329,40 +342,68 @@ export function registerGamesRoutes(app: FastifyInstance, db: Db, runtime: Runti
         sort?: "size";
         order?: "asc" | "desc";
       };
-      let base = db
-        .selectFrom("games as g")
-        .innerJoin("game_platforms as p", "p.id", "g.platform_id");
-      if (query)
-        base = base.where(
-          sql<boolean>`lower(g.title) like ${`%${query.toLowerCase().replace(/[\\%_]/g, "\\$&")}%`} escape ${"\\"}`
-        );
-      // OM093 — per-platform counts for the tabs (title filter applied, platform filter not)
-      const platformCounts = await base
-        .select(["p.id as id", sql<number>`count(*)`.as("n")])
-        .groupBy("p.id")
-        .execute();
-      if (platform) base = base.where("p.id", "=", platform);
-      const count = await base.select(sql<number>`count(*)`.as("total")).executeTakeFirstOrThrow();
       const size = libraryDiskSizeSql("game", "g.identity_id");
-      if (sort === "size") {
-        base = base
-          .orderBy(sql<number>`case when ${size} is null then 1 else 0 end`)
-          .orderBy(size, order ?? "asc");
-      }
-      const rows = await base
-        .select(["g.identity_id as id", "g.title", "p.id as platformId", "p.name as platform"])
-        .select(size.as("sizeBytes"))
-        .orderBy("g.title")
-        .orderBy("g.identity_id")
-        .offset(offset)
-        .limit(limit)
-        .execute();
+      const rowsQuery = db
+        .selectFrom("games as g")
+        .innerJoin("game_platforms as p", "p.id", "g.platform_id")
+        .select(["g.identity_id as id", "g.title", "p.id as platformId", "p.name as platform"]);
+      const all = (
+        sort === "size"
+          ? await rowsQuery.select(size.as("sizeBytes")).execute()
+          : (await rowsQuery.execute()).map((row) => ({ ...row, sizeBytes: null }))
+      ).map((row) => ({
+        ...row,
+        sizeBytes: row.sizeBytes === null ? null : Number(row.sizeBytes),
+        parsed: parseGameName(row.title),
+      }));
+      // People search and browse by the title on the card, not by the file name behind it
+      // ("0022 - Super Mario 64 DS", "Legend of Zelda, The"); the file name still matches too.
+      const needle = query?.toLowerCase();
+      const found = needle
+        ? all.filter(
+            (row) =>
+              row.parsed.title.toLowerCase().includes(needle) || row.title.toLowerCase().includes(needle)
+          )
+        : all;
+      // OM093 — per-platform counts for the tabs (title filter applied, platform filter not)
+      const platformCounts = new Map<string, number>();
+      for (const row of found)
+        platformCounts.set(row.platformId, (platformCounts.get(row.platformId) ?? 0) + 1);
+      const selected = platform ? found.filter((row) => row.platformId === platform) : found;
+      const collator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
+      const direction = order === "desc" ? -1 : 1;
+      selected.sort(
+        (a, b) =>
+          (sort === "size" && a.sizeBytes !== b.sizeBytes
+            ? a.sizeBytes === null
+              ? 1
+              : b.sizeBytes === null
+                ? -1
+                : (a.sizeBytes - b.sizeBytes) * direction
+            : 0) ||
+          collator.compare(a.parsed.title, b.parsed.title) ||
+          a.id.localeCompare(b.id)
+      );
+      const page = selected.slice(offset, offset + limit);
+      const pageSizes = new Map(
+        page.length
+          ? (
+              await db
+                .selectFrom("games as g")
+                .select("g.identity_id as id")
+                .select(size.as("sizeBytes"))
+                .where("g.identity_id", "in", page.map((row) => row.id))
+                .execute()
+            ).map((row) => [row.id, row.sizeBytes] as const)
+          : []
+      );
+      const rows = page.map((row) => ({ ...row, sizeBytes: pageSizes.get(row.id) ?? null }));
       const covers = await gameCoverUrls(
         db,
         rows.map((game) => game.id)
       );
       const games = await Promise.all(
-        rows.map(async (game) => {
+        rows.map(async ({ parsed, ...game }) => {
           const editions = await db
             .selectFrom("game_editions as e")
             .leftJoin("file_assets as f", "f.id", "e.file_asset_id")
@@ -373,12 +414,12 @@ export function registerGamesRoutes(app: FastifyInstance, db: Db, runtime: Runti
               "e.directory_size_bytes",
               "e.region",
               "f.size_bytes",
+              "f.path",
             ])
             .where("e.game_identity_id", "=", game.id)
             .execute();
           // AU-J01: the stored title is the file name; the card reads the cleaned title, and a region
           // packed into the name counts as one when no edition records its own.
-          const parsed = parseGameName(game.title);
           const editionRegions = editions
             .map((e) => e.region?.trim())
             .filter((r): r is string => Boolean(r));
@@ -391,6 +432,9 @@ export function registerGamesRoutes(app: FastifyInstance, db: Db, runtime: Runti
             sizeBytes: game.sizeBytes === null ? null : Number(game.sizeBytes),
             posterUrl: covers.get(game.id) ?? null,
             editionCount: editions.length,
+            // Files that extend the game rather than being another copy of it (Switch)
+            updateCount: editions.filter((e) => switchPart(e.path)?.kind === "update").length,
+            dlcCount: editions.filter((e) => switchPart(e.path)?.kind === "dlc").length,
             fileCount: editions.filter((e) => e.file_asset_id !== null).length,
             locationCount: editions.filter(
               (e) => e.file_asset_id !== null || e.directory_path !== null
@@ -404,12 +448,12 @@ export function registerGamesRoutes(app: FastifyInstance, db: Db, runtime: Runti
       );
       return {
         games,
-        total: Number(count.total),
+        total: selected.length,
         platforms: (
           await db.selectFrom("game_platforms").select(["id", "name"]).orderBy("name").execute()
         ).map((p) => ({
           ...p,
-          count: Number(platformCounts.find((c) => c.id === p.id)?.n ?? 0),
+          count: platformCounts.get(p.id) ?? 0,
         })),
         offset,
         limit,
@@ -490,6 +534,7 @@ export function registerGamesRoutes(app: FastifyInstance, db: Db, runtime: Runti
           region: e.region,
           revision: e.revision,
           discNumber: e.disc_number,
+          part: partOf(e.path ?? null),
           path: e.path ?? e.directory_path,
           kind: e.directory_path ? "directory" : "file",
           sizeBytes:

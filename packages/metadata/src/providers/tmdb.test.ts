@@ -83,12 +83,16 @@ describe("TmdbProvider (mock)", () => {
     new TmdbProvider(http(), { getApiKey: async () => "v3key", endpoint: base });
   const http = () => new SafeHttpClient({ allowPrivateHosts: ["127.0.0.1"] });
 
+  let paths: string[];
+  let lastSearch: string | null;
   beforeEach(async () => {
     rateLimit = false;
     malformedPayload = undefined;
     externalEpisodePayload = { tv_episode_results: [EXTERNAL_EPISODE] };
     externalEpisodeLookups = 0;
     lastAuth = null;
+    paths = [];
+    lastSearch = null;
     server = createServer((req: IncomingMessage, res) => {
       const url = new URL(req.url ?? "", base);
       lastAuth = {
@@ -102,6 +106,10 @@ describe("TmdbProvider (mock)", () => {
       const send = (body: unknown) =>
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
       const p = url.pathname;
+      paths.push(p);
+      if (p.startsWith("/search/")) lastSearch = url.searchParams.get("query");
+      if (p === "/find/121361") return send({ tv_results: [{ id: 1399 }] });
+      if (p === "/find/999") return send({ tv_results: [] });
       if (p === "/find/1492031" && url.searchParams.get("external_source") === "tvdb_id") {
         externalEpisodeLookups++;
         return send(externalEpisodePayload);
@@ -243,6 +251,27 @@ describe("TmdbProvider (mock)", () => {
     ]);
   });
 
+  it("finds a series through its TheTVDB id, without a title search", async () => {
+    const result = await withKey().fetch({ domain: "series", tvdbId: "121361", title: "No such title (2011)", year: 2011 });
+    expect(result.fields.title).toBe("Game of Thrones");
+    expect(result.confidence).toBe(0.95);
+    expect(paths.filter((p) => p.startsWith("/search/"))).toEqual([]);
+  });
+
+  it("falls back to the title for an unknown TheTVDB id, but refuses a hit that names another one", async () => {
+    await expect(
+      withKey().fetch({ domain: "series", tvdbId: "999", title: "Game of Thrones" })
+    ).rejects.toBeInstanceOf(MetadataNoMatchError);
+    expect(paths).toContain("/search/tv");
+  });
+
+  it("drops the year a library title repeats before searching", async () => {
+    await withKey().fetch({ domain: "series", title: "Game of Thrones (2011)", year: 2011 });
+    expect(lastSearch).toBe("Game of Thrones");
+    await withKey().fetch({ domain: "movie", title: "Blade Runner (2049)", year: 2017 });
+    expect(lastSearch).toBe("Blade Runner (2049)");
+  });
+
   it("maps collection membership with stable provider ids and add-ready titles/years", async () => {
     const result = await withKey().fetch({ domain: "collection", aliasValue: "2344" });
     expect(result.fields.parts).toEqual(["603", "604"]);
@@ -273,6 +302,11 @@ describe("TmdbProvider (mock)", () => {
     await expect(
       withKey().fetch({ domain: "series", aliasValue: "335211" })
     ).rejects.toBeInstanceOf(MetadataNoMatchError);
+  });
+
+  it("treats a removed series as a no-match in the episode sync reads too", async () => {
+    await expect(withKey().seriesStructure("335211")).rejects.toBeInstanceOf(MetadataNoMatchError);
+    await expect(withKey().seasonEpisodes("335211", 1)).rejects.toBeInstanceOf(MetadataNoMatchError);
   });
 
   it("raises RateLimitError on HTTP 429 so the governor backs off", async () => {

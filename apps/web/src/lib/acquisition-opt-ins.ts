@@ -102,6 +102,9 @@ export interface UpgradeStopRule {
 }
 export interface AcquisitionOptIns {
   holdGrabs: boolean;
+  subtitleTags: { id: number; label: string }[];
+  tagSubtitleProfile: { tagId: number; profileId: string; missing: boolean } | null;
+  tagSubtitleProfileInvalid: boolean;
   foreignAudioSubtitleProfile: { id: string; name: string | null; missing: boolean } | null;
   familyDutchAudioScore: number | null;
   upgradeStop: Record<string, UpgradeStopRule>;
@@ -176,21 +179,39 @@ export function readAcquisitionOptIns(value: unknown): AcquisitionOptIns {
     if (rule && typeof rule.watched === "boolean" && (rule.afterYears === null || (Number.isInteger(rule.afterYears) && rule.afterYears >= 1 && rule.afterYears <= 50)))
       rules[id] = { watched: rule.watched, afterYears: rule.afterYears };
   const score = raw.familyDutchAudioScore;
+  const languageProfiles = raw.languageProfiles.filter((row) => row && isText(row.id, 128) && typeof row.name === "string");
+  const subtitleTags = Array.isArray(raw.subtitleTags)
+    ? raw.subtitleTags.filter((tag) => tag && isCount(tag.id) && tag.id > 0 && isText(tag.label) && tag.label.trim())
+    : [];
+  const tagRule = raw.tagSubtitleProfile;
+  const tagSubtitleProfile = tagRule && isCount(tagRule.tagId) && tagRule.tagId > 0 &&
+      isText(tagRule.profileId, 128) && typeof tagRule.missing === "boolean"
+    ? {
+        tagId: tagRule.tagId,
+        profileId: tagRule.profileId,
+        missing: tagRule.missing || !subtitleTags.some((tag) => tag.id === tagRule.tagId) ||
+          !languageProfiles.some((profile) => profile.id === tagRule.profileId),
+      }
+    : null;
   return {
     holdGrabs: raw.holdGrabs,
+    subtitleTags,
+    tagSubtitleProfile,
+    tagSubtitleProfileInvalid: raw.tagSubtitleProfileInvalid === true || (tagRule != null && !tagSubtitleProfile) || tagSubtitleProfile?.missing === true,
     foreignAudioSubtitleProfile: raw.foreignAudioSubtitleProfile && isText(raw.foreignAudioSubtitleProfile.id, 128) ? raw.foreignAudioSubtitleProfile : null,
     familyDutchAudioScore: typeof score === "number" && Number.isInteger(score) && score >= 1 && score <= 10_000 ? score : null,
     upgradeStop: rules,
     importMinFreeSpace: readImportMinFreeSpace((raw as { importMinFreeSpace?: unknown }).importMinFreeSpace),
     revisionPreference: readRevisionPreference((raw as { revisionPreference?: unknown }).revisionPreference),
-    languageProfiles: raw.languageProfiles.filter((row) => row && isText(row.id, 128) && typeof row.name === "string"),
+    languageProfiles,
     qualityProfiles: raw.qualityProfiles.filter((row) => row && isText(row.id, 128) && typeof row.name === "string"),
   };
 }
 
 /** How many opt-in rules are switched on (for the panel heading). */
 export function activeOptInCount(optIns: AcquisitionOptIns): number {
-  return [optIns.holdGrabs, optIns.foreignAudioSubtitleProfile !== null, optIns.familyDutchAudioScore !== null].filter(Boolean).length +
+  return [optIns.holdGrabs, optIns.foreignAudioSubtitleProfile !== null, optIns.familyDutchAudioScore !== null,
+    optIns.tagSubtitleProfile !== null && !optIns.tagSubtitleProfileInvalid].filter(Boolean).length +
     Object.keys(optIns.upgradeStop).length;
 }
 

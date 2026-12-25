@@ -106,7 +106,7 @@ export function ScheduleTimeline() {
   const target = TASK_TARGET.slice(TASK_TARGET.indexOf("#"));
   const [open, setOpen] = useState(() => typeof window !== "undefined" && window.location.hash === target);
   return (
-    <details id={target.slice(1)} open={open} className="mt-3 scroll-mt-24 rounded-panel border border-rule bg-raised p-4" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details id={target.slice(1)} open={open} className="mt-3 scroll-mt-24 border-t border-rule py-4" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary className="cursor-pointer text-ui font-medium text-ink">{t("scheduleTimeline.title")}</summary>
       <p className="mt-1 text-meta text-ink-3">{t("scheduleTimeline.hint")}</p>
       {open && <Timeline />}

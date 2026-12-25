@@ -59,6 +59,16 @@ describe.each(await testDialects())("read-only owned video language targets [$na
     expect(await db().selectFrom("app_settings").selectAll().orderBy("key").execute()).toEqual(before);
     expect(await db().selectFrom("jobs").select("id").execute()).toEqual([]);expect(await db().selectFrom("grabs").select("id").execute()).toEqual([]);
   });
+  it("puts the title's own subtitle profile assignment before the slot profile",async()=>{
+    const nl=await language("nl"),en=await language("en"),version=await profile([slot("default",nl),slot("disabled",nl,false)]),m=await movie(version),asset=await file();
+    for(const key of ["default","disabled"])await attach(m.edition,key,asset);
+    await db().insertInto("subtitle_profile_assignments").values({resource_ref:`movie:${m.id}`,language_profile_id:en,source:"bazarr",updated_at:nowIso()}).execute();
+    const result=await readVideoLanguageEvidence(db(),"movie",m.id);
+    expect(result.groups.find(group=>group.slot==="default")).toMatchObject({subtitlePolicy:{state:"configured",profile:{id:en}},requirements:[{language:"en"}]});
+    expect(result.groups.find(group=>group.slot==="disabled")?.subtitlePolicy.state).toBe("disabled");
+    await db().deleteFrom("subtitle_profile_assignments").execute();
+    expect((await readVideoLanguageEvidence(db(),"movie",m.id)).groups.find(group=>group.slot==="default")?.subtitlePolicy.profile?.id).toBe(nl);
+  });
   it("rejects configured coverage without its actual profile and requirements outside configured policy",async()=>{
     const nl=await language("nl"),version=await profile([slot("default",nl)]),m=await movie(version),asset=await file();await attach(m.edition,"default",asset);
     const page=await readVideoLanguageEvidence(db(),"movie",m.id),group=page.groups[0]!;

@@ -7,6 +7,7 @@ import { isPostgresDb, sql, type Db } from "@mediarr/database";
 import { caseFoldKey, DEFAULT_TEMPLATES } from "@mediarr/naming";
 import { musicRenameBindingSchema } from "@mediarr/storage";
 import { musicOrganizationTarget } from "./musicRename.js";
+import { MUSIC_NAMING_SETTING_KEYS, musicDiscNaming, type MusicNamingTemplateKey } from "./musicDiscFolders.js";
 import type { Runtime } from "./runtime.js";
 import type { RenamePreviewRow } from "./renamePreview.js";
 
@@ -112,15 +113,16 @@ export async function readMusicOrganizationScope(
   if (members.length > MAX_MEMBERS || members.some((row) => !id.safeParse(row.id).success))
     throw held();
   const ids = members.map((row) => row.id!);
-  const templates: Record<"artistFolder" | "albumFolder" | "trackFile", string> = {
+  const templates: Record<MusicNamingTemplateKey, string> = {
     artistFolder: DEFAULT_TEMPLATES.artistFolder,
     albumFolder: DEFAULT_TEMPLATES.albumFolder,
     trackFile: DEFAULT_TEMPLATES.trackFile,
+    multiDiscTrackFile: DEFAULT_TEMPLATES.multiDiscTrackFile,
   };
   for (const row of await db
     .selectFrom("app_settings")
     .select(["key", text(db, "value", 4000).as("value")])
-    .where("key", "in", ["naming.artistFolder", "naming.albumFolder", "naming.trackFile"])
+    .where("key", "in", MUSIC_NAMING_SETTING_KEYS)
     .execute()) {
     const value = display.safeParse(row.value);
     if (!value.success) throw held();
@@ -175,6 +177,8 @@ export async function readMusicOrganizationScope(
         number("a.release_year").as("year"),
         sql<number>`case when a.release_year is null then 1 else 0 end`.as("yearNull"),
         number("t.disc_number").as("disc"),
+        number("e.disc_count").as("discCount"),
+        text(db, "e.media_formats", 64000).as("mediaFormats"),
         number("t.track_number").as("track"),
         text(db, "t.title", 4000).as("title"),
         sql<
@@ -216,6 +220,7 @@ export async function readMusicOrganizationScope(
       if (!track.success) throw held();
       const relative = musicOrganizationTarget(root.path, templates, {
         ...track.data,
+        ...musicDiscNaming(row.discCount, row.mediaFormats, track.data.disc),
         extension: path.extname(row.path!),
       });
       const target = path.resolve(root.path, relative);

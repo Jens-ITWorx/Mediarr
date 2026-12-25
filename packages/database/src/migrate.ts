@@ -1,3 +1,4 @@
+import { sql, ValueListNode, ValueNode, ValuesNode, type KyselyPlugin } from "kysely";
 import { Migrator, type Migration, type MigrationProvider } from "kysely/migration";
 import type { Db } from "./connect.js";
 import * as m0067 from "./migrations/0067_acquisition_delays.js";
@@ -144,6 +145,19 @@ import * as m0319 from "./migrations/0319_observe_authority_default.js";
 import * as m0320 from "./migrations/0320_domain_import_completions.js";
 import * as m0321 from "./migrations/0321_sonarr_report_holds.js";
 import * as m0322 from "./migrations/0322_delay_bypass_highest_quality.js";
+import * as m0323 from "./migrations/0323_music_artist_follows.js";
+import * as m0324 from "./migrations/0324_music_edition_media_formats.js";
+import * as m0325 from "./migrations/0325_comic_reading_list_volume.js";
+import * as m0326 from "./migrations/0326_source_links.js";
+import * as m0327 from "./migrations/0327_source_item_states.js";
+import * as m0328 from "./migrations/0328_subtitle_profile_assignments.js";
+import * as m0329 from "./migrations/0329_course_progress.js";
+import * as m0330 from "./migrations/0330_bigint_progress_and_derivation_sizes.js";
+import * as m0331 from "./migrations/0331_retention_lookup_indexes.js";
+import * as m0335 from "./migrations/0335_music_album_acquisitions.js";
+import * as m0340 from "./migrations/0340_subtitle_search_state.js";
+import * as m0345 from "./migrations/0345_activity_attention_dismissals.js";
+import * as m0350 from "./migrations/0350_source_link_decisions.js";
 import * as m0317 from "./migrations/0317_media_server_collections.js";
 import * as m0316 from "./migrations/0316_telegram_download_actions.js";
 import * as m0315 from "./migrations/0315_trakt_watchlist.js";
@@ -444,6 +458,19 @@ export const migrations: Record<string, Migration> = {
   "0320_domain_import_completions": m0320,
   "0321_sonarr_report_holds": m0321,
   "0322_delay_bypass_highest_quality": m0322,
+  "0323_music_artist_follows": m0323,
+  "0324_music_edition_media_formats": m0324,
+  "0325_comic_reading_list_volume": m0325,
+  "0326_source_links": m0326,
+  "0327_source_item_states": m0327,
+  "0328_subtitle_profile_assignments": m0328,
+  "0329_course_progress": m0329,
+  "0330_bigint_progress_and_derivation_sizes": m0330,
+  "0331_retention_lookup_indexes": m0331,
+  "0335_music_album_acquisitions": m0335,
+  "0340_subtitle_search_state": m0340,
+  "0345_activity_attention_dismissals": m0345,
+  "0350_source_link_decisions": m0350,
 };
 
 class StaticMigrationProvider implements MigrationProvider {
@@ -452,9 +479,36 @@ class StaticMigrationProvider implements MigrationProvider {
   }
 }
 
+// Kysely orders the ledger by ISO timestamp, then by migration name. A backwards
+// clock correction during setup can otherwise make a valid backup fail its next
+// migration check. Clamp only the new record, under the migrator's own lock.
+// The strict order and missing-migration checks on existing history stay intact.
+const monotonicLedger: KyselyPlugin = {
+  transformQuery({ node }) {
+    if (node.kind !== "InsertQueryNode" || node.into?.table.identifier.name !== "kysely_migration")
+      return node;
+    const index = node.columns?.findIndex((column) => column.column.name === "timestamp") ?? -1;
+    const rows = node.values && ValuesNode.is(node.values) ? node.values.values : [];
+    const row = rows[0];
+    if (index < 0 || rows.length !== 1 || row?.kind !== "PrimitiveValueListNode")
+      throw new Error("Unexpected migration ledger insert");
+    const stamp = row.values[index];
+    if (typeof stamp !== "string") throw new Error("Missing migration timestamp");
+    const values = row.values.map((value, i) =>
+      i === index
+        ? sql`coalesce((select max("timestamp") from kysely_migration where "timestamp" > ${stamp}), ${stamp})`.toOperationNode()
+        : ValueNode.create(value)
+    );
+    return { ...node, values: ValuesNode.create([ValueListNode.create(values)]) };
+  },
+  async transformResult({ result }) {
+    return result;
+  },
+};
+
 export async function migrateToLatest(db: Db): Promise<void> {
   const migrator = new Migrator({
-    db,
+    db: db.withPlugin(monotonicLedger),
     provider: new StaticMigrationProvider(),
   });
   const { error, results } = await migrator.migrateToLatest();

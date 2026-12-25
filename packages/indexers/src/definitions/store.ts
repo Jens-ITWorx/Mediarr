@@ -20,21 +20,34 @@ export class DefinitionStore {
   constructor(private readonly db: Db) {}
 
   async import(yamlText: string, sourceUrl: string | null): Promise<IndexerDefinitionsTable> {
-    let parsed: unknown;
+    let parsed: unknown = null;
     let validation: ReturnType<typeof validateDefinition>;
     try {
       parsed = parseYaml(yamlText);
       validation = validateDefinition(parsed);
     } catch (err) {
-      validation = { valid: false, errors: [`YAML parse error: ${(err as Error).message}`], definition: null };
+      validation = {
+        valid: false,
+        errors: [`YAML parse error: ${(err as Error).message}`],
+        unsupported: [],
+        status: "invalid",
+        definition: null,
+      };
     }
 
+    // a well-formed definition that uses an unsupported feature keeps its own id and name, so the
+    // operator recognises it and a later re-import (or a runtime that gained the feature) updates it
+    const declared =
+      validation.status === "unsupported" ? (parsed as { id?: unknown; name?: unknown } | null) : null;
     const id =
       validation.definition?.id ??
+      (typeof declared?.id === "string" ? declared.id : null) ??
       `invalid-${createHash("sha256").update(yamlText).digest("hex").slice(0, 8)}`;
+    const name =
+      validation.definition?.name ?? (typeof declared?.name === "string" ? declared.name : null) ?? id;
     const row: IndexerDefinitionsTable = {
       id,
-      name: validation.definition?.name ?? id,
+      name,
       yaml: yamlText,
       source_url: sourceUrl,
       sha256: createHash("sha256").update(yamlText).digest("hex"),
@@ -49,7 +62,15 @@ export class DefinitionStore {
       .where("id", "=", id)
       .executeTakeFirst();
     if (existing) {
-      if (existing.sha256 === row.sha256) return row; // unchanged re-import
+      if (existing.sha256 === row.sha256) {
+        // unchanged re-import: only refresh the verdict when the runtime's support has changed
+        await this.db
+          .updateTable("indexer_definitions")
+          .set({ schema_valid: row.schema_valid, validation_errors: row.validation_errors })
+          .where("id", "=", id)
+          .execute();
+        return row;
+      }
       await this.db
         .updateTable("indexer_definitions")
         .set({ ...row })
@@ -67,10 +88,28 @@ export class DefinitionStore {
       .selectAll()
       .where("id", "=", id)
       .executeTakeFirst();
-    if (!row || row.schema_valid !== 1) return null;
-    const validation = validateDefinition(parseYaml(row.yaml));
+    if (!row) return null;
+    // validated against the current runtime, so an import stored before a feature was supported
+    // becomes usable and a stored verdict can never let an unsupported definition run
+    // stored-valid YAML that no longer parses throws, so callers report corrupt data instead of
+    // "missing"; a row stored as invalid that does not parse simply stays unusable
+    let parsed: unknown;
+    try {
+      parsed = parseYaml(row.yaml);
+    } catch (error) {
+      if (row.schema_valid === 1) throw error;
+      return null;
+    }
+    const validation = validateDefinition(parsed);
     if (!validation.definition) return null;
     return { row, definition: validation.definition };
+  }
+
+  /** The stored row whatever its validity (compatibility reports, "test this definition"). */
+  async row(id: string): Promise<IndexerDefinitionsTable | null> {
+    return (
+      (await this.db.selectFrom("indexer_definitions").selectAll().where("id", "=", id).executeTakeFirst()) ?? null
+    );
   }
 
   async list(): Promise<IndexerDefinitionsTable[]> {

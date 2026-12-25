@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { AppError, ErrorCode, type DownloadPauseControlRead, type DownloadPauseControlRequest } from "@mediarr/contracts";
+import { AppError, ErrorCode, type DownloadPauseControlRead, type DownloadPauseControlRequest, type SessionUser } from "@mediarr/contracts";
 import type { Db } from "@mediarr/database";
 import { toClientConfig, type ClientJob, type DownloadClientAdapter } from "@mediarr/download-clients";
 import type { FastifyRequest } from "fastify";
@@ -16,6 +16,16 @@ export const contentHashAdapters = new Set(["qbittorrent", "transmission", "delu
 const identity = (job: ClientJob) => ({ externalId: job.externalId, name: job.name, sizeBytes: job.sizeBytes,
   category: job.category, tags: [...(job.tags ?? [])].sort(), savePath: job.savePath, contentPath: job.contentPath });
 
+/**
+ * Requests authorized by an action token (FE101 webhooks) instead of a session cookie. The value
+ * re-reads the token and its owner, so a revoked token or demoted owner stops the batch midway,
+ * exactly like an expired session does for the "Pause all" button.
+ */
+const actionTokenAuthority = new WeakMap<FastifyRequest, () => Promise<SessionUser | null>>();
+export function authorizeByActionToken(req: FastifyRequest, revalidate: () => Promise<SessionUser | null>): void {
+  actionTokenAuthority.set(req, revalidate);
+}
+
 /** Read-check-dispatch-check; every network call occurs outside a database transaction. */
 export class DownloadPauseControl {
   constructor(private readonly db: Db, private readonly runtime: Pick<Runtime, "clientRegistry" | "secretBox" | "effectBroker">) {
@@ -24,9 +34,12 @@ export class DownloadPauseControl {
 
   private async actor(req: FastifyRequest, actorId: string) {
     const signed = req.cookies[SESSION_COOKIE], token = signed ? req.unsignCookie(signed) : null;
-    const current = token?.valid ? await validateSession(this.db, token.value) : null;
-    if (!current || current.user.id !== actorId || current.user.role !== "admin") fail(403, "Current administrator authority is required");
-    req.sessionUser = current.user;
+    const viaToken = actionTokenAuthority.get(req);
+    const current = token?.valid
+      ? (await validateSession(this.db, token.value))?.user ?? null
+      : viaToken ? await viaToken() : null;
+    if (!current || current.id !== actorId || current.role !== "admin") fail(403, "Current administrator authority is required");
+    req.sessionUser = current;
   }
   private async binding(req: FastifyRequest, grabId: string, actorId: string, liveCategory?: string | null) {
     await this.actor(req, actorId);

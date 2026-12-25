@@ -6,11 +6,12 @@ import AdmZip from "adm-zip";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSqliteTestDb, type TestDbContext } from "@mediarr/database/testing";
 import { testWriteAuthorizer, testDomainImportAuthority } from "@mediarr/storage/testing";
-import { SimulatedCrashError } from "@mediarr/storage";
+import { GeneralUnpackError, SimulatedCrashError } from "@mediarr/storage";
 import * as mounts from "../../storage/src/mount-boundary.js";
 import * as fsops from "../../storage/src/fsops.js";
 import { comicInfoPatch, importComicGrabFiles } from "./import.js";
 import { parseComicInfo } from "./comicinfo.js";
+import type { RarExtractor } from "./archive.js";
 import { ComicRepository } from "./repository.js";
 
 /** Master TODO 303 — ComicInfo tagging of the library copy on import; failures fail closed. */
@@ -70,6 +71,38 @@ const options = (
   preserveSource: true,
   writeComicInfo,
   stageDir: tmp,
+});
+
+const RAR_HEADER = Buffer.from([0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00, 0x00]);
+const rarTool = (over: Partial<RarExtractor> = {}): RarExtractor => ({
+  available: async () => true,
+  inspect: async () => [{ path: "page001.jpg", uncompressedSize: 5, compressedSize: 5, kind: "file" }],
+  extract: async (_archive, destination) => writeFileSync(path.join(destination, "page001.jpg"), "img-1"),
+  ...over,
+});
+
+it("imports a downloaded CBR with the RAR tool, and without one waits for review", async () => {
+  const { issueId } = await seed();
+  const downloads = path.join(tmp, "downloads"), library = path.join(tmp, "library");
+  mkdirSync(downloads);
+  writeFileSync(path.join(downloads, "Saga 7.cbr"), RAR_HEADER);
+  const run = (rar?: RarExtractor) =>
+    importComicGrabFiles(ctx.handle.db, {
+      ...options(downloads, library, `comic-issue:${issueId}`, false),
+      ...(rar ? { rar } : {}),
+    });
+  expect((await run()).status).toBe("review");
+  expect((await run(rarTool({ available: async () => false }))).status).toBe("review");
+  const unsupported = await run(rarTool({
+    inspect: async () => { throw new GeneralUnpackError("solid compression", "EXTRACTOR_UNAVAILABLE"); },
+  }));
+  expect(unsupported).toMatchObject({ status: "review", reason: "solid compression" });
+  const damaged = await run(rarTool({ extract: async () => { throw new Error("File CRC error"); } }));
+  expect(damaged).toMatchObject({ status: "failed", reason: expect.stringContaining("File CRC error") });
+  const imported = await run(rarTool());
+  expect(imported.status, imported.reason ?? "").toBe("imported");
+  expect(imported.importedFiles[0]).toMatch(/\.cbr$/);
+  expect(await new ComicRepository(ctx.handle.db).getIssue(issueId)).toMatchObject({ detectedArchiveFormat: "cbr" });
 });
 
 it("recovers the original tagged library copy after domain-link failure without restaging or changing the seed archive", async () => {

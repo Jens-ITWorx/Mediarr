@@ -60,7 +60,7 @@ export function StoragePage() {
       <div className="mt-3 grid items-start gap-3 xl:grid-cols-2">
         <section
           id="root-folders"
-          className="min-w-0 scroll-mt-6 rounded-panel border border-rule bg-raised p-3"
+          className="min-w-0 scroll-mt-6 border-t border-rule py-4"
         >
           <SectionLabel>{t("storage.probe")}</SectionLabel>
           <form
@@ -175,7 +175,7 @@ export function StoragePage() {
           )}
         </section>
 
-        <section className="min-w-0 rounded-panel border border-rule bg-raised p-3">
+        <section className="min-w-0 border-t border-rule py-4">
           <SectionLabel>{t("storage.pair")}</SectionLabel>
           <p className="py-1 text-ui text-ink-3">{t("storage.pair.hint")}</p>
           <form

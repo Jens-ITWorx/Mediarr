@@ -519,9 +519,32 @@ describe("unified Activity projection", () => {
       attentionRef: expect.any(String),
       error: { code: "RECONCILIATION_REQUIRED", userActionRequired: true },
     });
-    expect(page.items[0]!.actions.some((action) => action.kind === "OPEN_ATTENTION")).toBe(true);
+    const openAttention = page.items[0]!.actions.find((action) => action.kind === "OPEN_ATTENTION");
+    expect(openAttention?.href).toBe(`/operations#attention-${page.items[0]!.attentionRef}`);
     expect(page.items[0]!.actions.some((action) => action.kind === "RETRY")).toBe(false);
     expect(page.items[0]!.cancellation).toBe("ALREADY_TERMINAL");
+  });
+
+  it("lets a failed grab leave Attention once a later grab imported, or once it is dismissed", async () => {
+    await insertGrab({ id: "grab-failed", status: "failed", failure_reason: "client_reported_failure", grabbed_at: "2026-08-29T10:00:00.000Z", correlation_id: "corr-a", idempotency_key: "a" });
+    await insertGrab({ id: "grab-other", status: "failed", resource_ref: "movie:movie-2", failure_reason: "stalled", grabbed_at: "2026-08-29T10:00:00.000Z", correlation_id: "corr-b", idempotency_key: "b" });
+    await insertGrab({ id: "grab-reconcile", status: "reconciliation_required", resource_ref: "movie:movie-3", grabbed_at: "2026-08-29T10:00:00.000Z", correlation_id: "corr-c", idempotency_key: "c" });
+    const attentionIds = async () => (await activity.list("ATTENTION", query())).items.map((item) => item.id).sort();
+    expect(await attentionIds()).toEqual(["grab:grab-failed", "grab:grab-other", "grab:grab-reconcile"]);
+    // A later import of another version does not settle it; one of the same version does.
+    await insertGrab({ id: "grab-other-version", status: "imported", representation_slot_key: "hd", grabbed_at: "2026-08-30T10:00:00.000Z", correlation_id: "corr-d", idempotency_key: "d" });
+    expect(await attentionIds()).toContain("grab:grab-failed");
+    await insertGrab({ id: "grab-imported", status: "imported", grabbed_at: "2026-08-30T10:00:00.000Z", correlation_id: "corr-e", idempotency_key: "e" });
+    expect(await attentionIds()).toEqual(["grab:grab-other", "grab:grab-reconcile"]);
+    // History keeps the superseded failure.
+    expect((await activity.list("HISTORY", query())).items.map((item) => item.id)).toContain("grab:grab-failed");
+    // Only a finished failure can be dismissed; a reconciliation still needs an action.
+    expect(await activity.dismiss("grab:grab-reconcile", { adult: false }, "admin")).toBe("not_dismissable");
+    expect(await activity.dismiss("grab:missing", { adult: false }, "admin")).toBe("not_found");
+    expect(await activity.dismiss("grab:grab-other", { adult: false }, "admin")).toBe("dismissed");
+    expect(await activity.dismiss("grab:grab-other", { adult: false }, "admin")).toBe("dismissed");
+    expect(await attentionIds()).toEqual(["grab:grab-reconcile"]);
+    expect((await activity.count("ATTENTION", query(), { adult: false })).count).toBe(1);
   });
 
   it("disables effectful controls in SHADOW_OBSERVE while keeping read navigation available", async () => {

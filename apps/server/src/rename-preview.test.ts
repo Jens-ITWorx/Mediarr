@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { nowIso } from "@mediarr/database";
 import type { Db, FileAssetsTable, SubtitleArtifactsTable } from "@mediarr/database";
 import { testDialects } from "@mediarr/database/testing";
-import { MovieRepository, SeriesRepository } from "@mediarr/domain";
+import { IdentityRepository, MovieRepository, SeriesRepository } from "@mediarr/domain";
 import { isWithin, statIdentity } from "@mediarr/storage";
 import type { Runtime } from "./services/runtime.js";
 import { findNamingDrift } from "./services/namingDrift.js";
@@ -213,6 +213,23 @@ for (const dialect of await testDialects()) {
         expect(page).toMatchObject({ itemsScanned: 1, filesScanned: 1, drifted: 1, nextCursor: null });
         expect(page.sample[0]).toMatchObject({ resourceRef: `movie:${fixture.movieId}` });
         expect(await db.selectFrom("file_assets").selectAll().execute()).toEqual(before);
+      } finally {
+        await ctx.cleanup();
+      }
+    });
+
+    it("names a film with its TMDB film id, not its collection's", async () => {
+      const ctx = await dialect.create();
+      try {
+        const db = ctx.handle.db;
+        const fixture = await fixtureMovie(db);
+        await db.updateTable("app_settings").set({ value: "{MovieTitle} [{TmdbId}]" }).where("key", "=", "naming.movieFile").execute();
+        const identities = new IdentityRepository(db);
+        for (const [namespace, value] of [["movie", "584"], ["collection", "9485"], ["imdb", "tt0322259"]] as const)
+          await identities.setExternalAlias(fixture.movieId, { provider: "tmdb", namespace, value });
+        const preview = await new RenamePreviewService(db, runtimeRoots(fixture.roots)).preview(`movie:${fixture.movieId}`);
+        expect(JSON.stringify(preview)).toContain("584");
+        expect(JSON.stringify(preview)).not.toContain("9485");
       } finally {
         await ctx.cleanup();
       }

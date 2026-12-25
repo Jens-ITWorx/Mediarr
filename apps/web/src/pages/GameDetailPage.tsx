@@ -26,6 +26,7 @@ import { useObserveMode } from "../lib/observe-mode.js";
 import { t } from "../i18n/messages.js";
 import { discSets } from "../lib/game-discs.js";
 import { gameInfoFacts, readGameInfo } from "../lib/game-info.js";
+import { baseGameMissing, orderByPart, type GamePart } from "../lib/game-parts.js";
 import { editionsInRegion, gameRegionGroups } from "../lib/game-regions.js";
 
 interface GameDetail {
@@ -50,6 +51,8 @@ interface GameDetail {
     region: string | null;
     revision: string | null;
     discNumber: number | null;
+    /** Switch: what this file is for the game; absent or null for other platforms */
+    part?: GamePart | null;
     path: string | null;
     kind: "directory" | "file";
     sizeBytes: number | null;
@@ -135,8 +138,19 @@ export function GameDetailPage() {
   ).length;
   const totalSizeLabel = diskSizeLabel(game.sizeBytes);
   const regionGroups = gameRegionGroups(detail.data.editions);
+  const withoutBase = baseGameMissing(detail.data.editions);
+  const partLabel = (edition: GameDetail["editions"][number]) =>
+    edition.part
+      ? edition.part.kind === "dlc"
+        ? t("gameDetailPage.partDlc", { name: edition.part.name })
+        : edition.part.kind === "update"
+          ? edition.part.version
+            ? t("gameDetailPage.partUpdateVersion", { version: edition.part.version })
+            : t("gameDetailPage.partUpdate")
+          : t("gameDetailPage.partBase")
+      : t("gameDetailPage.edition2", { get: editionNumbers.get(edition.id) });
   const editions = sortBySize(
-    editionsInRegion(detail.data.editions, regionFilter),
+    orderByPart(editionsInRegion(detail.data.editions, regionFilter)),
     sizeOrder,
     (edition) => edition.sizeBytes,
     (edition) => edition.id
@@ -164,6 +178,8 @@ export function GameDetailPage() {
         state={
           missing > 0 ? (
             <StateChip tone="warning">{t("gameDetailPage.missing", { missing })}</StateChip>
+          ) : withoutBase ? (
+            <StateChip tone="warning">{t("gameDetailPage.baseMissing")}</StateChip>
           ) : detail.data.editions.length > 0 ? (
             <StateChip tone="success">{t("gameDetailPage.available")}</StateChip>
           ) : (
@@ -181,7 +197,7 @@ export function GameDetailPage() {
               hash="igdb-credentials"
               className="flex min-h-11 items-center rounded-control border border-rule px-3 py-2 text-meta text-ink-2 hover:bg-interactive hover:text-ink md:min-h-8 md:py-1.5"
             >{t("gameDetailPage.igdbSettings")}</Link>
-            <LibraryDeletion kind="game" identityId={id} title={game.title} label={t("gameDetailPage.delete")} />
+            <LibraryDeletion kind="game" identityId={id} title={game.displayTitle ?? game.title} label={t("gameDetailPage.delete")} />
           </div>
         }
       />
@@ -221,7 +237,7 @@ export function GameDetailPage() {
       <GamePlaytimeFallback value={detail.data.playtime} gameId={game.id} />
       <GameScreenshots key={id} value={detail.data.screenshots} title={game.displayTitle ?? game.title} />
 
-      <details className="mt-5 border-t border-rule pt-2" open={missing > 0 || discs.some((set) => set.missing.length > 0) || detail.data.editions.length === 0}>
+      <details className="mt-5 border-t border-rule pt-2" open={missing > 0 || withoutBase || discs.some((set) => set.missing.length > 0) || detail.data.editions.length === 0}>
         <summary className="cursor-pointer py-1 text-title font-semibold">
           {t("gameDetailPage.localEditionsLocations")}{" "}
           <span className="text-meta font-normal text-ink-3">
@@ -264,6 +280,12 @@ export function GameDetailPage() {
                 ))}
               </div>
             )}
+            {withoutBase && (
+              <p className="mb-2 flex items-center gap-2 rounded-panel border border-warning/50 bg-warning/10 px-3 py-2 text-meta text-ink">
+                <StateChip tone="warning">{t("gameDetailPage.baseMissing")}</StateChip>
+                {t("gameDetailPage.baseMissingHelp")}
+              </p>
+            )}
             {/* OM094: a missing disc makes the game unplayable, so it is named up front */}
             {discs
               .filter((set) => set.missing.length > 0)
@@ -304,8 +326,7 @@ export function GameDetailPage() {
                       key={edition.id}
                       className="border-b border-rule align-middle hover:bg-interactive/30"
                     >
-                      <td className="py-2 pr-3 font-medium">{t("gameDetailPage.edition2", { get: editionNumbers.get(edition.id) })}
-                      </td>
+                      <td className="py-2 pr-3 font-medium">{partLabel(edition)}</td>
                       <td className="py-2 pr-3 text-ink-2">{edition.region ?? "—"}</td>
                       <td className="py-2 pr-3 text-ink-2">{edition.revision ?? "—"}</td>
                       <td className="py-2 pr-3 text-right text-meta text-ink-2">
@@ -359,7 +380,7 @@ export function GameDetailPage() {
                           edition.discNumber != null ? t("residual.disc_value0_10a8f3", { value0: edition.discNumber }) : null,
                         ]
                           .filter(Boolean)
-                          .join(" · ") || t("gameDetailPage.edition2", { get: editionNumbers.get(edition.id) })}
+                          .join(" · ") || partLabel(edition)}
                       </p>
                       <p className="mt-0.5 break-all font-mono text-meta text-ink-3">
                         {edition.path ?? t("gameDetailPage.noLocationRecorded")} ·{" "}
@@ -395,12 +416,12 @@ export function GameDetailPage() {
               onSubmit={(event) => {
                 event.preventDefault();
                 apply.reset();
-                if (!artworkDisabled) search.mutate(query.trim() || game.title);
+                if (!artworkDisabled) search.mutate(query.trim() || (game.displayTitle ?? game.title));
               }}
             >
               <TextInput
                 aria-label={t("gameDetailPage.igdbGameTitle")}
-                placeholder={game.title}
+                placeholder={game.displayTitle ?? game.title}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 maxLength={200}

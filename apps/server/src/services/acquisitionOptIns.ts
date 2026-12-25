@@ -1,8 +1,10 @@
 import { AppError, ErrorCode } from "@mediarr/contracts";
+import { applicationMessage } from "@mediarr/contracts/api-messages";
 import { nowIso, type Db } from "@mediarr/database";
 import { HOLD_GRABS_SETTING } from "@mediarr/acquisition";
 import { FAMILY_AUDIO_SETTING, parseFamilyAudioScore } from "@mediarr/release-engine";
-import { FOREIGN_AUDIO_SETTING } from "@mediarr/subtitles";
+import { FOREIGN_AUDIO_SETTING, TAG_PROFILE_SETTING, parseTagProfileSetting } from "@mediarr/subtitles";
+import { getLibraryTagCatalog } from "./library-tags.js";
 import { z } from "zod";
 import { REVISION_PREFERENCES, type RevisionPreference } from "@mediarr/release-engine";
 import { parseRevisionPreference, REVISION_PREFERENCE_SETTING } from "./policy.js";
@@ -29,6 +31,13 @@ export type UpgradeStopRule = z.infer<typeof upgradeStopRuleSchema>;
 const upgradeStopRulesSchema = z.record(z.string().min(1).max(128), upgradeStopRuleSchema);
 
 export const optInUpdateSchema = z.discriminatedUnion("key", [
+  z.object({
+    key: z.literal("tagSubtitleProfile"),
+    rule: z.object({
+      tagId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+      profileId: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/),
+    }).strict().nullable(),
+  }).strict(),
   z.object({ key: z.literal("holdGrabs"), enabled: z.boolean() }).strict(),
   z.object({ key: z.literal("foreignAudioSubtitleProfile"), profileId: z.string().min(1).max(128).regex(/^[A-Za-z0-9._:-]+$/).nullable() }).strict(),
   z.object({ key: z.literal("familyDutchAudioScore"), score: z.number().int().min(1).max(10_000).nullable() }).strict(),
@@ -62,21 +71,40 @@ export async function readUpgradeStopRules(db: Db): Promise<Record<string, Upgra
 }
 
 export async function readAcquisitionOptIns(db: Db) {
-  const [hold, foreign, family, stop, floor, revision] = await Promise.all([
+  const [hold, foreign, family, stop, floor, revision, rawRule, catalog] = await Promise.all([
     setting(db, HOLD_GRABS_SETTING),
     setting(db, FOREIGN_AUDIO_SUBTITLE_SETTING),
     setting(db, FAMILY_AUDIO_SETTING),
     setting(db, UPGRADE_STOP_SETTING),
     setting(db, IMPORT_MIN_FREE_SETTING),
     setting(db, REVISION_PREFERENCE_SETTING),
+    setting(db, TAG_PROFILE_SETTING),
+    getLibraryTagCatalog(db).catch((error: unknown) => {
+      // An unusable tag catalogue must not lock the administrator out of unrelated opt-ins.
+      if (error instanceof AppError && error.code === ErrorCode.CONFLICT) return null;
+      throw error;
+    }),
   ]);
+  const rule = rawRule === null ? null : parseTagProfileSetting(rawRule);
+  const subtitleTags = catalog?.catalog ?? [];
+  const taggedProfile = rule
+    ? await db.selectFrom("language_profiles").select(["id", "name"]).where("id", "=", rule.profileId).executeTakeFirst()
+    : undefined;
+  const missing = rule !== null && (!subtitleTags.some(tag => tag.id === rule.tagId) || !taggedProfile);
   const profile = foreign
     ? await db.selectFrom("language_profiles").select(["id", "name"]).where("id", "=", foreign).executeTakeFirst()
     : undefined;
   const languageProfiles = await db.selectFrom("language_profiles").select(["id", "name"]).orderBy("name").limit(200).execute();
+  // Keep active rules visible even if the bounded picker no longer includes their profiles.
+  for (const active of [profile, taggedProfile]) {
+    if (active && !languageProfiles.some(row => row.id === active.id)) languageProfiles.push(active);
+  }
   const qualityProfiles = await db.selectFrom("quality_profiles").select(["id", "name"]).orderBy("name").limit(200).execute();
   return {
     holdGrabs: hold === "1",
+    subtitleTags,
+    tagSubtitleProfile: rule ? { ...rule, missing } : null,
+    tagSubtitleProfileInvalid: rawRule !== null && (!rule || missing),
     foreignAudioSubtitleProfile: foreign
       ? { id: foreign, name: profile?.name ?? null, missing: !profile }
       : null,
@@ -123,6 +151,17 @@ export async function writeAcquisitionOptIn(
       return put(REVISION_PREFERENCE_SETTING, Object.keys(current).length ? JSON.stringify(current) : null);
     }
     if (update.key === "familyDutchAudioScore") return put(FAMILY_AUDIO_SETTING, update.score === null ? null : String(update.score));
+    if (update.key === "tagSubtitleProfile") {
+      const { rule } = update;
+      if (!rule) return put(TAG_PROFILE_SETTING, null);
+      const { catalog } = await getLibraryTagCatalog(trx);
+      if (!catalog.some(tag => tag.id === rule.tagId))
+        throw new AppError(ErrorCode.NOT_FOUND, applicationMessage("apiMessage.tag_not_found_ae7d1afaba"), 404);
+      const profile = await trx.selectFrom("language_profiles").select("id").where("id", "=", rule.profileId).executeTakeFirst();
+      if (!profile)
+        throw new AppError(ErrorCode.NOT_FOUND, applicationMessage("apiMessage.subtitle_language_profile_not_found_f06905201f"), 404);
+      return put(TAG_PROFILE_SETTING, JSON.stringify(rule));
+    }
     if (update.key === "foreignAudioSubtitleProfile") {
       if (update.profileId !== null) {
         const exists = await trx.selectFrom("language_profiles").select("id").where("id", "=", update.profileId).executeTakeFirst();

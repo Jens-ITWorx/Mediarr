@@ -456,7 +456,9 @@ function AddAudiobookDialog({
   onAdded: (id: string) => void;
 }) {
   const [typed, setTyped] = useState("");
-  const q = useDebouncedValue(typed.trim(), 350);
+  const typedQuery = typed.trim();
+  const q = useDebouncedValue(typedQuery, 350);
+  const searchSettling = typedQuery !== q;
   const [picked, setPicked] = useState<WorkHit | null>(null);
   const [manual, setManual] = useState(false);
   const [author, setAuthor] = useState("");
@@ -469,11 +471,11 @@ function AddAudiobookDialog({
   const [error, setError] = useState<string | null>(null);
   const search = useQuery({
     queryKey: ["audiobook-search", q],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       api<{ configured: boolean; results: WorkHit[] }>(
-        `/audiobooks/search?q=${encodeURIComponent(q)}&limit=10`
+        `/audiobooks/search?q=${encodeURIComponent(q)}&limit=10`, { signal }
       ),
-    enabled: open && q.length >= 2 && !picked && !manual,
+    enabled: open && !searchSettling && q.length >= 2 && !picked && !manual,
   });
   const create = useMutation({
     mutationFn: () => {
@@ -540,14 +542,17 @@ function AddAudiobookDialog({
               {t("audiobooksLib.dialog.manual")}
             </Button>
           </div>
-          {q.length >= 2 && (
+          {typedQuery.length >= 2 && (
             <div className="overflow-hidden border-y border-rule">
-              {search.isPending ? (
-                <p className="px-3 py-3 text-ui text-ink-3">{t("audiobooksLib.dialog.searching")}</p>
+              {searchSettling || search.isPending || (search.isError && search.isFetching) ? (
+                <p role="status" className="px-3 py-3 text-ui text-ink-3">{t("audiobooksLib.dialog.searching")}</p>
               ) : search.isError ? (
-                <p className="px-3 py-3 text-ui text-danger">
-                  {t("audiobooksLib.dialog.unreachable")}
-                </p>
+                <div className="flex flex-wrap items-center gap-2 px-3 py-3">
+                  <p role="alert" className="text-ui text-danger">{t("audiobooksLib.dialog.unreachable")}</p>
+                  <Button variant="secondary" onClick={() => void search.refetch()}>{t("common.retry")}</Button>
+                </div>
+              ) : search.data?.configured === false ? (
+                <p role="status" className="px-3 py-3 text-ui text-ink-3">{t("audiobooksLib.dialog.notConfigured")}</p>
               ) : (search.data?.results ?? []).length === 0 ? (
                 <p className="px-3 py-3 text-ui text-ink-3">{t("audiobooksLib.dialog.noMatches")}</p>
               ) : (

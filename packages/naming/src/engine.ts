@@ -73,12 +73,31 @@ export const EPISODE_TOKENS: TokenDefinition[] = [
   { name: "ReleaseGroup", description: "Release group", example: "CTU" },
 ];
 
+/** A disc's medium as Lidarr names its folders: MusicBrainz's '12" Vinyl' reads "Vinyl". */
+export function musicMediumName(medium: string | null | undefined): string {
+  const name = (medium ?? "").replace(/^\d{1,2}(?:\.\d)?"\s*/, "").trim();
+  return name || "Disc";
+}
+
+/** One disc's medium from an edition's stored JSON list (index = disc - 1); null when unknown. */
+export function musicMediumForDisc(mediaFormats: string | null | undefined, disc: number): string | null {
+  if (!mediaFormats || mediaFormats.length > 64000) return null;
+  try {
+    const parsed: unknown = JSON.parse(mediaFormats);
+    const value = Array.isArray(parsed) ? parsed[disc - 1] : null;
+    return typeof value === "string" && value.trim() && value.length <= 100 ? value.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 export const MUSIC_TOKENS: TokenDefinition[] = [
   { name: "Artist", description: "Artist name", example: "Radiohead" },
   { name: "Album", description: "Album title", example: "OK Computer" },
   { name: "Edition", description: "Album edition", example: "Deluxe" },
   { name: "Year", description: "Release year", example: "1997" },
   { name: "Disc", description: "Disc number", example: "1" },
+  { name: "Medium", description: "Medium of the disc (CD, Digital Media, Vinyl); Disc when unknown", example: "CD" },
   { name: "Track", description: "Track number", example: "3" },
   { name: "Title", description: "Track title", example: "Paranoid Android" },
 ];
@@ -181,6 +200,9 @@ export const DEFAULT_TEMPLATES = {
   artistFolder: "{Artist}",
   albumFolder: "{Album} ({Year}) - {Edition}",
   trackFile: "{Disc:0}-{Track:00} - {Title}",
+  // Albums with several discs (Lidarr "Multi Disc Track Format"). Empty: they use trackFile. A "/"
+  // makes a disc folder inside the album folder, e.g. "{Medium} {Disc:00}/{Track:00} - {Title}".
+  multiDiscTrackFile: "",
   authorFolder: "{Author}",
   bookFile: "{Series} {SeriesPosition:0} - {Title} - {Edition}",
   // Audiobookshelf groups book library items by FOLDER: the folder template may contain "/" to
@@ -498,6 +520,10 @@ export class NamingEngine {
     edition?: string | null;
     year?: number | null;
     disc: number;
+    /** discs of the edition; above 1 the multi-disc template applies when one is set */
+    discCount?: number | null;
+    /** the medium of this disc, e.g. "CD" or MusicBrainz's '12" Vinyl' */
+    medium?: string | null;
     track: number;
     title: string;
     extension: string;
@@ -508,14 +534,27 @@ export class NamingEngine {
       Edition: context.edition ?? null,
       Year: context.year ?? null,
       Disc: context.disc,
+      Medium: musicMediumName(context.medium),
       Track: context.track,
       Title: context.title,
     };
+    const folders = [
+      this.#component(compileTemplate(this.#templates.artistFolder, MUSIC_TOKENS).render(values)),
+      this.#component(compileTemplate(this.#templates.albumFolder, MUSIC_TOKENS).render(values)),
+    ];
+    const multiDisc = this.#templates.multiDiscTrackFile.trim();
+    if (multiDisc && (context.discCount ?? 1) > 1) {
+      // Split first, so a "/" inside a value stays in one name.
+      const parts = multiDisc
+        .split("/")
+        .map((segment) => compileTemplate(segment, MUSIC_TOKENS).render(values).trim())
+        .filter((segment) => segment.length > 0)
+        .map((segment) => this.#component(segment));
+      const file = parts.pop();
+      if (file) return this.#named([...folders, ...parts], `${file}${context.extension}`);
+    }
     return this.#named(
-      [
-        this.#component(compileTemplate(this.#templates.artistFolder, MUSIC_TOKENS).render(values)),
-        this.#component(compileTemplate(this.#templates.albumFolder, MUSIC_TOKENS).render(values)),
-      ],
+      folders,
       `${this.#component(compileTemplate(this.#templates.trackFile, MUSIC_TOKENS).render(values))}${context.extension}`
     );
   }

@@ -52,6 +52,7 @@ import { lockWriteAuthority } from "../services/writeAuthority.js";
 import { artworkPresence, searchArtworkUrl } from "./artwork.js";
 import { CalendarService, validateRange } from "../services/calendar.js";
 import { setComicIssueMonitoring } from "../services/comicMonitoring.js";
+import { syncComicSeriesMonitorSources } from "../services/comicAdoption.js";
 import { comicVineVolumeLocator, diffKnownIssues } from "../services/comicKnownIssues.js";
 import { currentAdminDatabaseWrite } from "../services/currentAdminDatabaseWrite.js";
 import { CredentialMissingError, RateLimitError } from "@mediarr/metadata";
@@ -637,6 +638,8 @@ export function registerComicsRoutes(app: FastifyInstance, db: Db, runtime: Runt
         await authorize(trx);
         await new ComicRepository(trx).setSeriesMonitored(id, monitored);
       });
+      // A followed ComicVine-linked series gets (or resumes) its monitor source; unfollowing pauses it.
+      await syncComicSeriesMonitorSources(db, runtime.monitor, { seriesId: id });
       return { ok: true as const };
     }
   );
@@ -706,14 +709,15 @@ export function registerComicsRoutes(app: FastifyInstance, db: Db, runtime: Runt
           applicationMessage("apiMessage.series_not_found_9b346d2de9"),
           404
         );
-      const alias = await db
+      const aliases = await db
         .selectFrom("external_aliases")
         .select("value")
         .where("identity_id", "=", id)
         .where("provider", "=", "comicvine")
-        .where("namespace", "=", "comic")
-        .executeTakeFirst();
-      const volume = comicVineVolumeLocator(alias?.value);
+        .where("namespace", "in", ["comic", "comic-series"])
+        .execute();
+      const volumes = new Set(aliases.map(row => comicVineVolumeLocator(row.value)));
+      const volume = volumes.size === 1 ? [...volumes][0] : null;
       if (!volume) return { status: "no-volume" as const, missing: [], knownTotal: 0, inLibrary: 0, unnumbered: 0 };
       let provider: Awaited<ReturnType<typeof runtime.comicIssueSource.listIssues>>;
       try {

@@ -51,7 +51,7 @@ export function DownloadScorecardPanel() {
     retry: false,
   });
   return (
-    <section aria-labelledby="download-scorecard-title" className="mt-5 rounded-panel border border-rule bg-raised p-3">
+    <section aria-labelledby="download-scorecard-title" className="mt-5 border-t border-rule py-4">
       <div id="download-scorecard-title">
         <SectionLabel>{t("downloadScorecard.title")}</SectionLabel>
       </div>

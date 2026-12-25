@@ -16,3 +16,4 @@ export type {
   AudiobookIntentContext,
   AudiobookIntentWitness,
 } from "./audiobook-intent-admission.js";
+export * from "./music-album.js";

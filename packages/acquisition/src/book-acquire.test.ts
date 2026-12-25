@@ -780,6 +780,19 @@ describe("Book Hunt exact wanted intent", () => {
     expect(grab.representation_slot).toBe("epub");
     expect(grab.representation_slot_key).toBe("epub");
   });
+  it("does not dispatch a PDF filename for an EPUB hunt even when both formats are wanted", async () => {
+    const { resourceRef, target } = await huntSetup();
+    releases = [release("Hunt Author - Hunt Book.PDF")];
+    const result = await orchestrator.acquireItem(resourceRef, POLICY, {
+      trigger: "campaign",
+      representationSlot: "epub",
+      bookTargetId: target.id,
+    });
+    expect(result.perSlot[0]?.slot).toBe("epub");
+    expect(result.perSlot[0]?.result.grabbed).toBe(false);
+    expect(fake.jobs.size).toBe(0);
+    expect(await dbCtx.handle.db.selectFrom("grabs").select("id").execute()).toEqual([]);
+  });
   it.each(["search", "dispatch"])("refuses a parent unmonitored during %s", async (stage) => {
     const { resourceRef, target, authorId } = await huntSetup();
     const change = async () => {

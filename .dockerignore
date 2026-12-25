@@ -1,3 +1,6 @@
+.tmp
+.claude
+.playwright-mcp
 node_modules
 **/node_modules
 **/dist
@@ -11,9 +14,19 @@ scripts
 !scripts/install-yt-dlp.sh
 !scripts/install-reviewed-flac.sh
 !scripts/native-node-headers.mjs
+!scripts/pack-compiled-server.mjs
 !scripts/verify-web-bundle-budget.mjs
 !scripts/generate-pwa-assets.mjs
 data
 .git
 *.log
 .env*
+# Only the native helper inputs belong in the release build context.
+tools/scanner/**
+!tools/scanner/Cargo.toml
+!tools/scanner/Cargo.lock
+!tools/scanner/groups.rs
+!tools/scanner/walk.rs
+!tools/scanner/index.rs
+!tools/scanner/media.rs
+!tools/scanner/bridge.rs

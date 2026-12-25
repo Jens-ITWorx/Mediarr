@@ -18,6 +18,12 @@ const SAMPLE: Record<NotificationKind, Record<string, string>> = {
   gotify: { url: "https://gotify.example", appToken: "a" },
   ntfy: { url: "https://ntfy.example", topic: "m" },
   smtp: { host: "smtp.example", from: "a@example.org", to: "b@example.org" },
+  "arr-webhook": { url: "https://receiver.example/hook" },
+  notifiarr: { apiKey: "fixture" },
+  apprise: { url: "https://apprise.example/notify/mediarr" },
+  pushbullet: { accessToken: "fixture" },
+  join: { apiKey: "fixture" },
+  signal: { url: "http://signal.example:8080", senderNumber: "+3200000000", recipients: "+3211111111" },
 };
 const message = { event: "test", title: "T", body: "B", occurredAt: "2026-10-23T00:00:00.000Z" };
 const http = {
@@ -106,5 +112,58 @@ describe("ST088 severity onto provider priority", () => {
     } as unknown as HttpRequester;
     await NOTIFICATION_PROVIDERS.pushover.send(recorder, SAMPLE.pushover, { ...message, severity: "critical" });
     expect(JSON.parse(bodies[0]!)).toMatchObject({ priority: 1 });
+  });
+});
+
+describe("Pushbullet, Join and Signal", () => {
+  type Call = { url: string; method: string | undefined; headers: Record<string, string>; body: string | undefined };
+  function recorder(reply: unknown = null) {
+    const calls: Call[] = [];
+    const http = {
+      request: async (url: string, init: { method?: string; headers?: Record<string, string>; body?: string }) => {
+        calls.push({ url: String(url), method: init.method, headers: init.headers ?? {}, body: init.body });
+        return { statusCode: 200, headers: {}, body: Buffer.alloc(0), json: () => reply };
+      },
+    } as unknown as HttpRequester;
+    return { calls, http };
+  }
+  const linked = { ...message, link: "https://mediarr.example/movies/1", severity: "critical" as const };
+
+  it("pushes a Pushbullet link with the token in its header, to one device when set", async () => {
+    const { calls, http: rec } = recorder();
+    await NOTIFICATION_PROVIDERS.pushbullet.send(rec, { accessToken: "tok", deviceIden: "dev1", channelTag: "ignored" }, linked);
+    await NOTIFICATION_PROVIDERS.pushbullet.send(rec, { accessToken: "tok" }, message);
+    expect(calls[0]!.url).toBe("https://api.pushbullet.com/v2/pushes");
+    expect(calls[0]!.headers["access-token"]).toBe("tok");
+    expect(JSON.parse(calls[0]!.body!)).toEqual({ type: "link", title: "T", body: "B", url: linked.link, device_iden: "dev1" });
+    expect(JSON.parse(calls[1]!.body!)).toEqual({ type: "note", title: "T", body: "B" });
+  });
+
+  it("sends Join to every device by default, maps priority and surfaces a refusal", async () => {
+    const { calls, http: rec } = recorder({ success: true });
+    await NOTIFICATION_PROVIDERS.join.send(rec, { apiKey: "k" }, linked);
+    const url = new URL(calls[0]!.url);
+    expect(url.origin + url.pathname).toBe("https://joinjoaomgcd.appspot.com/_ah/api/messaging/v1/sendPush");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      apikey: "k", deviceIds: "group.all", title: "T", text: "B", priority: "2", url: linked.link,
+    });
+    const refused = recorder({ success: false, errorMessage: "No device to send message to" });
+    await expect(NOTIFICATION_PROVIDERS.join.send(refused.http, { apiKey: "k", deviceIds: "abc" }, message))
+      .rejects.toThrow(/Join refused the notification: No device/);
+  });
+
+  it("sends Signal from the registered number to every listed recipient", async () => {
+    const { calls, http: rec } = recorder();
+    await NOTIFICATION_PROVIDERS.signal.send(rec, {
+      url: "http://signal.example:8080/", senderNumber: "+3200000000",
+      recipients: "+3211111111, group.abc;+3222222222", authorizationHeader: "Basic eA==",
+    }, linked);
+    expect(calls[0]!.url).toBe("http://signal.example:8080/v2/send");
+    expect(calls[0]!.headers.authorization).toBe("Basic eA==");
+    expect(JSON.parse(calls[0]!.body!)).toEqual({
+      message: `T\nB\n${linked.link}`, number: "+3200000000", recipients: ["+3211111111", "group.abc", "+3222222222"],
+    });
+    await expect(NOTIFICATION_PROVIDERS.signal.send(rec, { url: "http://s", senderNumber: "+1", recipients: " , " }, message))
+      .rejects.toThrow(/at least one recipient/);
   });
 });

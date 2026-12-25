@@ -7,6 +7,7 @@ import { useSession, canOperate } from "../auth.js";
 import { api } from "../lib/api.js";
 import { Button, QueryErrorState } from "./ui/index.js";
 import { SearchArtwork } from "./SearchArtwork.js";
+import { ArtistFollowSetting } from "./ArtistFollowSetting.js";
 import { t } from "../i18n/messages.js";
 
 type Generation = {
@@ -114,6 +115,7 @@ export function ArtistCatalogPanel({
         </Button>
       </div>
       <p className="mt-2 text-meta text-ink-3">{t("artistCatalogPanel.discoverReleaseGroupsFromMusicbrainz")}</p>
+      <ArtistFollowSetting key={artistId} artistId={artistId} linked={!!musicbrainzId} />
       {!musicbrainzId && (
         <p className="mt-2 text-meta text-ink-2">{t("artistCatalogPanel.aLinkedMusicbrainzArtistIs")}</p>
       )}

@@ -21,13 +21,14 @@ export const requestSchema_13d221558c = z.object({ sqlitePath: z.string().min(1)
 
 export const postMigrationProwlarrReconcileBodySchema = z.object({
   url: z.string().url(),
-  apiKey: z.string().min(1),
+  apiKey: z.string().min(1).optional(),
 });
 
 export const postMigrationArrFilesReconcileBodySchema = z.object({
   app: z.enum(["radarr", "sonarr", "lidarr"]),
   url: z.string().url(),
-  apiKey: z.string().min(1),
+  /** left out: the key kept with this source, or prepared on the server */
+  apiKey: z.string().min(1).optional(),
   mode: z.enum(["preview", "apply"]).default("preview"),
   pathMappings: z
     .array(z.object({ from: z.string().min(1).max(1024), to: z.string().min(1).max(1024) }))
@@ -36,7 +37,7 @@ export const postMigrationArrFilesReconcileBodySchema = z.object({
 });
 
 export const postMigrationArrApplyBodySchema = z
-  .object({ reportId: z.string().min(1), apiKey: z.string().min(1) })
+  .object({ reportId: z.string().min(1), apiKey: z.string().min(1).optional() })
   .strict();
 
 export const requestSchema_de560187af = z

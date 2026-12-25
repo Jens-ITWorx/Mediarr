@@ -5,6 +5,7 @@ import {
   decodePgsRle,
   isPgsCodec,
   parsePgs,
+  streamPgs,
   PgsParseError,
   tesseractLanguage,
 } from "./pgs.js";
@@ -45,6 +46,52 @@ describe("PGS decoding for OCR (TODO 184)", () => {
     const pgm = captionToPgm(first);
     expect(pgm.subarray(0, 13).toString("ascii")).toBe("P5\n64 28\n255\n");
     expect(pgm.length).toBe(13 + 64 * 28);
+  });
+
+  it("paints implicit zeros, clipped runs and overlapping partial alpha without extra rows", () => {
+    const object = (id: number, bytes: number[]) =>
+      segment(0x15, 0, Buffer.concat([ods(id, 4, 2).subarray(0, 11), Buffer.from(bytes)]));
+    const [frame] = parsePgs(
+      Buffer.concat([
+        segment(
+          0x16,
+          0,
+          pcs([
+            { id: 0, x: 0, y: 0 },
+            { id: 1, x: 1, y: 0 },
+          ])
+        ),
+        segment(0x14, 0, Buffer.from([0, 0, 0, 235, 0, 0, 255, 1, 235, 0, 0, 64])),
+        object(0, [1, 0, 0]),
+        object(1, [0, 0x89, 1, 0, 0, 2]),
+        segment(0x80, 0, END),
+      ])
+    );
+    const start = frame!.width * 12 + 12;
+    expect([...frame!.gray.slice(start, start + 6)]).toEqual([191, 0, 0, 0, 191, 255]);
+    expect(frame!.gray[start + frame!.width]).toBe(0);
+    expect(captionToPgm(frame!).subarray(-frame!.gray.length)).toEqual(Buffer.from(frame!.gray));
+  });
+
+  it("streams across header and object boundaries and enforces the byte budget", async () => {
+    const input = Buffer.concat([
+      segment(0x16, 0, pcs([{ id: 0, x: 1, y: 1 }])),
+      segment(0x14, 0, pds),
+      segment(0x15, 0, ods(0, 40, 4)),
+      segment(0x80, 0, END),
+      segment(0x16, 500, pcs([])),
+    ]);
+    async function* split(bytes: Buffer) {
+      for (const byte of bytes) yield Buffer.from([byte]);
+    }
+    async function collect(bytes: Buffer, limit: number) {
+      const frames = [];
+      for await (const frame of streamPgs(split(bytes), limit)) frames.push(frame);
+      return frames;
+    }
+    expect(await collect(input, input.length)).toEqual(parsePgs(input));
+    await expect(collect(input, input.length - 1)).rejects.toThrow(/limit/);
+    await expect(collect(input.subarray(0, -1), input.length)).rejects.toThrow(/truncated/);
   });
 
   it("rejects malformed streams instead of guessing", () => {

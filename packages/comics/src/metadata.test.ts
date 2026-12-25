@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createSqliteTestDb, type TestDbContext } from "@mediarr/database/testing";
-import { MetadataRepository } from "@mediarr/domain";
+import { IdentityRepository, MetadataRepository } from "@mediarr/domain";
 import {
   MetadataOrchestrator,
   CredentialMissingError,
@@ -54,6 +54,19 @@ describe("ComicMetadataService", () => {
     expect(series?.description).toBe("Dream of the Endless.");
     expect(series?.total_issues).toBe(75);
     expect(series?.cover_url).toBe("http://cv/cover.jpg");
+  });
+
+  it("refreshes an issue by its issue number, not by the volume stored beside it", async () => {
+    const orch = new MetadataOrchestrator(ctx.handle.db);
+    const seen: (string | undefined)[] = [];
+    orch.register({ key: "comicvine", domains: ["comic"], fetch: async (lookup) => (seen.push(lookup.aliasValue), { fields: {} }) });
+    const seriesId = await repo.createSeries({ title: "The Sandman", startYear: 1989 });
+    const issueId = await repo.upsertIssue(seriesId, { issueIdentifier: "1" });
+    const identities = new IdentityRepository(ctx.handle.db);
+    await identities.setExternalAlias(issueId, { provider: "comicvine", namespace: "comic", value: "4050-18166" });
+    await identities.setExternalAlias(issueId, { provider: "comicvine", namespace: "comic-issue", value: "4000-1" });
+    await new ComicMetadataService(ctx.handle.db, orch).enrichIssue(issueId);
+    expect(seen).toEqual(["4000-1"]);
   });
 
   it("is a clean no-op when ComicVine is unconfigured — series stays usable, unchanged", async () => {

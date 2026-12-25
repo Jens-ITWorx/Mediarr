@@ -15,6 +15,9 @@ export interface JobContext {
   payload: unknown;
   /** aborts on cancellation request or timeout — long handlers must observe it */
   signal: AbortSignal;
+  /** This execution's 1-based attempt and the job's attempt budget (absent in synthetic contexts). */
+  attempt?: number;
+  maxAttempts?: number;
   /** Fresh execution fence; a supplied transaction retains the job/resource locks through its commit. */
   assertActive?(transaction?: Db): Promise<void>;
   /** Persist an intent/continuation under a locked, current execution-generation fence. */
@@ -56,6 +59,12 @@ export interface JobEngineOptions {
   pollMs?: number;
   /** lease duration; heartbeats extend it */
   leaseMs?: number;
+  /**
+   * How often the poll loop looks for expired leases. Defaults to a quarter of the lease, at most
+   * 5 s and never faster than the poll: a lease is 60 s, so checking every 500 ms poll found nothing
+   * almost every time while costing two queries per tick.
+   */
+  recoveryIntervalMs?: number;
   /** total simultaneous running jobs */
   maxConcurrent?: number;
   /** M31 resource-governance admission layer (optional) */
@@ -162,6 +171,8 @@ export class JobEngine {
   readonly #workerId: string;
   readonly #pollMs: number;
   readonly #leaseMs: number;
+  readonly #recoveryIntervalMs: number;
+  #lastRecoveryAt = 0;
   readonly #maxConcurrent: number;
   readonly #governor: ResourceAdmission | undefined;
   #privacyClassifier: PrivacyClassifier | null = null;
@@ -181,6 +192,9 @@ export class JobEngine {
     this.#workerId = options.workerId ?? `worker-${randomUUID().slice(0, 8)}`;
     this.#pollMs = options.pollMs ?? 500;
     this.#leaseMs = options.leaseMs ?? 60_000;
+    this.#recoveryIntervalMs =
+      options.recoveryIntervalMs ??
+      Math.max(this.#pollMs, Math.min(5_000, Math.floor(this.#leaseMs / 4)));
     this.#maxConcurrent = options.maxConcurrent ?? 5;
     this.#governor = options.governor;
   }
@@ -338,7 +352,7 @@ export class JobEngine {
   async requestCancel(jobId: string): Promise<void> {
     const cancelledQueued = await this.#db
       .updateTable("jobs")
-      .set({ status: "cancelled", finished_at: nowIso(), cancel_requested: 1 })
+      .set({ status: "cancelled", finished_at: nowIso(), cancel_requested: 1, waiting_reason: null })
       .where("id", "=", jobId)
       .where("status", "=", "queued")
       .executeTakeFirst();
@@ -446,6 +460,8 @@ export class JobEngine {
               }
             : {
                 status: "queued",
+                // The claim spent an attempt; an abandonment hands it back (not a handler failure).
+                attempt: sql<number>`case when attempt > 0 then attempt - 1 else 0 end`,
                 worker_id: null,
                 lease_expires_at: null,
                 started_at: null,
@@ -472,9 +488,17 @@ export class JobEngine {
     return recovered;
   }
 
+  /** Lease recovery from the poll loop, throttled to #recoveryIntervalMs. */
+  async #recoverWhenDue(): Promise<void> {
+    const now = Date.now();
+    if (now - this.#lastRecoveryAt < this.#recoveryIntervalMs) return;
+    this.#lastRecoveryAt = now;
+    await this.recoverAbandoned();
+  }
+
   async #watchRunning(): Promise<void> {
     if (this.#running.size === 0) {
-      await this.recoverAbandoned();
+      await this.#recoverWhenDue();
       return;
     }
     const ids = [...this.#running.keys()];
@@ -497,7 +521,7 @@ export class JobEngine {
         local.abort.abort(new TimeoutError(row.timeout_ms));
       }
     }
-    await this.recoverAbandoned();
+    await this.#recoverWhenDue();
   }
 
   async #claimLoop(): Promise<void> {
@@ -526,25 +550,24 @@ export class JobEngine {
    */
   /** Handler types whose per-type concurrency is already saturated by running jobs (A7). */
   async #saturatedTypes(): Promise<Set<string>> {
-    const limited = [...this.#handlers].filter(([, reg]) => reg.options.concurrency != null);
-    if (limited.length === 0) return new Set();
+    const limited: string[] = [];
+    for (const [type, reg] of this.#handlers)
+      if (reg.options.concurrency != null) limited.push(type);
+    const saturated = new Set<string>();
+    if (!limited.length) return saturated;
     const rows = await this.#db
       .selectFrom("jobs")
       .select((eb) => ["type", eb.fn.countAll<number>().as("n")])
       .where("status", "=", "running")
-      .where(
-        "type",
-        "in",
-        limited.map(([type]) => type)
-      )
+      .where("type", "in", limited)
       .groupBy("type")
       .execute();
-    const running = new Map(rows.map((row) => [row.type, Number(row.n)]));
-    return new Set(
-      limited
-        .filter(([type, reg]) => (running.get(type) ?? 0) >= reg.options.concurrency!)
-        .map(([type]) => type)
-    );
+    // Missing groups have zero running jobs. Preserve explicitly disabled types.
+    for (const type of limited)
+      if (this.#handlers.get(type)!.options.concurrency! <= 0) saturated.add(type);
+    for (const row of rows)
+      if (Number(row.n) >= this.#handlers.get(row.type)!.options.concurrency!) saturated.add(row.type);
+    return saturated;
   }
 
   /**
@@ -608,7 +631,8 @@ export class JobEngine {
     // not fetched at all, so it neither churns admission transactions nor rewrites its waiting
     // reason every poll. Admission inside the claim transaction remains authoritative.
     const saturated = await this.#saturatedTypes();
-    const types = [...this.#handlers.keys()].filter((type) => !saturated.has(type));
+    const types: string[] = [];
+    for (const type of this.#handlers.keys()) if (!saturated.has(type)) types.push(type);
     if (types.length === 0) return null;
     const governorFilter = (await this.#governor?.claimFilter?.(new Date())) ?? null;
     if (governorFilter) await this.#recordRefusals(types, now, governorFilter.refusals);
@@ -956,6 +980,8 @@ export class JobEngine {
       correlationId: job.correlation_id,
       payload: JSON.parse(job.payload),
       signal: abort.signal,
+      attempt: job.attempt,
+      maxAttempts: job.max_attempts,
       assertActive: (transaction) => assertOwnership(true, transaction),
       withActiveTransaction: async (work) => {
         abort.signal.throwIfAborted();

@@ -1,5 +1,5 @@
 import { HttpRequestError, type HttpRequester, type SafeRequestOptions } from "@mediarr/networking";
-import { CredentialMissingError, MetadataNoMatchError, RateLimitError } from "../governance.js";
+import { CredentialMissingError, CredentialRejectedError, MetadataNoMatchError, ProviderIdentityConflictError, RateLimitError } from "../governance.js";
 import type { ProviderEpisodeOrder, ProviderEpisodeOrderOption } from "@mediarr/domain";
 import type { ExternalTitleRef } from "../external-title-ref.js";
 import {
@@ -34,6 +34,11 @@ import type {
 const ENDPOINT = "https://api.themoviedb.org/3";
 const IMG = "https://image.tmdb.org/t/p";
 
+function noMatchOn404(err: unknown): never {
+  if (err instanceof HttpRequestError && err.statusCode === 404) throw new MetadataNoMatchError("tmdb");
+  throw err;
+}
+
 export class TmdbProvider implements MetadataProvider {
   readonly key = "tmdb";
   // "anime" is served through TMDB's TV endpoints (TMDB catalogs anime as TV series).
@@ -61,6 +66,8 @@ export class TmdbProvider implements MetadataProvider {
       // TMDB removed or merged this title: the catalog answered, it simply has no entry. That is a
       // negative lookup, not a provider outage (it must not count as a failure or open the circuit).
       if (err instanceof HttpRequestError && err.statusCode === 404) throw new MetadataNoMatchError("tmdb");
+      // TMDB answers an invalid or revoked API key with 401: retrying cannot help.
+      if (err instanceof HttpRequestError && err.statusCode === 401) throw new CredentialRejectedError("tmdb");
       throw err;
     }
   }
@@ -144,13 +151,19 @@ export class TmdbProvider implements MetadataProvider {
     apiKey: string,
     signal?: AbortSignal
   ): Promise<ProviderFieldValues> {
-    const id = lookup.aliasValue ?? (await this.#searchId("tv", lookup, apiKey, signal));
+    const id =
+      lookup.aliasValue ??
+      (lookup.tvdbId ? await this.#findSeriesByTvdb(lookup.tvdbId, apiKey, signal) : null) ??
+      (await this.#searchId("tv", lookup, apiKey, signal));
     const s = await this.#get<TmdbSeries>(
       `/tv/${id}`,
       apiKey,
       { append_to_response: "external_ids,alternative_titles,images,translations,credits" },
       signal
     );
+    const tvdbId = s.external_ids?.tvdb_id ? String(s.external_ids.tvdb_id) : null;
+    // TMDB itself says this is another TheTVDB series: only the title looked alike.
+    if (lookup.tvdbId && tvdbId && tvdbId !== lookup.tvdbId) throw new MetadataNoMatchError("tmdb");
     const fields: Record<string, unknown> = {};
     put(fields, "title", s.name);
     const creators = creatorCreditCards(s.credits);
@@ -200,7 +213,7 @@ export class TmdbProvider implements MetadataProvider {
       fields,
       ...(artwork.length > 0 ? { artwork } : {}),
       aliases,
-      confidence: lookup.aliasValue ? 0.95 : 0.8,
+      confidence: lookup.aliasValue || (lookup.tvdbId && tvdbId === lookup.tvdbId) ? 0.95 : 0.8,
     };
   }
 
@@ -688,7 +701,7 @@ export class TmdbProvider implements MetadataProvider {
     );
     if (!Array.isArray(found.tv_results)) throw new Error("tmdb: invalid external lookup response");
     if (found.tv_results.length === 0) throw new MetadataNoMatchError("tmdb");
-    if (found.tv_results.length !== 1) throw new Error("tmdb: ambiguous external series identity");
+    if (found.tv_results.length !== 1) throw new ProviderIdentityConflictError("tmdb", "ambiguous external series identity");
     const id = found.tv_results[0]?.id;
     if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0)
       throw new Error("tmdb: invalid external series identity");
@@ -704,7 +717,7 @@ export class TmdbProvider implements MetadataProvider {
       typeof s.name !== "string" ||
       !s.name.trim()
     )
-      throw new Error("tmdb: external series identity mismatch");
+      throw new ProviderIdentityConflictError("tmdb", "external series identity mismatch");
     if (
       !Array.isArray(s.seasons) ||
       s.seasons.length > 1000 ||
@@ -725,7 +738,8 @@ export class TmdbProvider implements MetadataProvider {
   async seriesStructure(tmdbId: string, signal?: AbortSignal): Promise<TmdbSeriesStructure> {
     const apiKey = await this.#getApiKey();
     if (!apiKey) throw new CredentialMissingError("tmdb");
-    const s = await this.#get<TmdbSeriesDetail>(`/tv/${tmdbId}`, apiKey, {}, signal);
+    // A removed or merged TMDB series is a negative lookup, like fetch(): not a provider error.
+    const s = await this.#get<TmdbSeriesDetail>(`/tv/${tmdbId}`, apiKey, {}, signal).catch(noMatchOn404);
     return this.#seriesStructureResult(s);
   }
 
@@ -820,7 +834,7 @@ export class TmdbProvider implements MetadataProvider {
       apiKey,
       {},
       signal
-    );
+    ).catch(noMatchOn404);
     return (s.episodes ?? [])
       .filter((e) => typeof e.episode_number === "number")
       .map((e) => ({
@@ -836,6 +850,24 @@ export class TmdbProvider implements MetadataProvider {
 
   // -- HTTP + search ---------------------------------------------------------
 
+  /** TMDB's id for a TheTVDB series; null when TMDB does not know it or names more than one. */
+  async #findSeriesByTvdb(
+    tvdbId: string,
+    apiKey: string,
+    signal?: AbortSignal
+  ): Promise<string | null> {
+    if (!/^[1-9]\d*$/.test(tvdbId)) return null;
+    const found = await this.#get<{ tv_results?: { id?: number }[] } | null>(
+      `/find/${tvdbId}`,
+      apiKey,
+      { external_source: "tvdb_id" },
+      signal
+    );
+    if (!Array.isArray(found?.tv_results)) throw new Error("tmdb: invalid external lookup response");
+    const id = found.tv_results.length === 1 ? found.tv_results[0]?.id : undefined;
+    return typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? String(id) : null;
+  }
+
   async #searchId(
     kind: "movie" | "tv" | "person" | "collection",
     lookup: MetadataLookup,
@@ -843,7 +875,13 @@ export class TmdbProvider implements MetadataProvider {
     signal?: AbortSignal
   ): Promise<string> {
     if (!lookup.title) throw new Error(`tmdb: need a TMDB id or a title for ${kind}`);
-    const query: Record<string, string> = { query: lookup.title };
+    // Sonarr and Radarr libraries write "Castle (2009)"; TMDB knows "Castle" and takes the year apart.
+    const suffix = lookup.year != null ? ` (${lookup.year})` : null;
+    const title =
+      suffix && lookup.title.endsWith(suffix) && lookup.title.length > suffix.length
+        ? lookup.title.slice(0, -suffix.length)
+        : lookup.title;
+    const query: Record<string, string> = { query: title };
     if (lookup.year != null && kind === "movie") query.year = String(lookup.year);
     if (lookup.year != null && kind === "tv") query.first_air_date_year = String(lookup.year);
     const res = await this.#get<unknown>(`/search/${kind}`, apiKey, query, signal);

@@ -1,4 +1,5 @@
 import { blackholeProtocol } from "../lib/blackhole-settings.js";
+import { importedCategorySetting } from "../lib/imported-category-setting.js";
 import { deviationCounts, onlyChangedSections, type DeviationsResponse } from "../lib/settings-deviations.js";
 import { suggestClient } from "../lib/client-address-hint.js";
 import { SettingsPanelProtection, SettingsPanelProtectionNotice, useSettingsReadiness, useSettingsPanelState, useSettingsWrite, useSettingsFamilyBusy, useSettingsDeleteConfirmation, useSettingsPanelProtected, isSettingsOk } from "../components/SettingsPanelProtection.js";
@@ -139,6 +140,7 @@ interface ClientFormState {
   password: string;
   apiKey: string;
   category: string;
+  importedCategory: string;
   tags: string;
   createMissingCategories: boolean;
   watchDirectory: string;
@@ -161,7 +163,10 @@ const KIND_LABELS: Record<string, string> = {
   get flood() { return tr("settingsPage.floodRtorrent"); },
   rtorrent: "rTorrent (XML-RPC)",
   realdebrid: "Real-Debrid",
+  getcomics: "GetComics",
 };
+/** Mediarr itself fetches these clients' files into a local folder: no host, port or mapping. */
+const LOCAL_FETCH_KINDS = new Set(["realdebrid", "getcomics"]);
 const DEFAULT_PORTS: Record<string, number> = {
   qbittorrent: 8080,
   transmission: 9091,
@@ -224,7 +229,7 @@ function initialForm(client: DownloadClient | undefined, kinds: SupportedKind[])
     kind,
     enabled: client?.enabled ?? true,
     priority: String(client?.priority ?? 10),
-    host: client?.host ?? (kind === "blackhole" || kind === "realdebrid" ? "" : "localhost"),
+    host: client?.host ?? (kind === "blackhole" || LOCAL_FETCH_KINDS.has(kind) ? "" : "localhost"),
     port: client?.port != null ? String(client.port) : String(DEFAULT_PORTS[kind] ?? ""),
     useSsl: client?.useSsl ?? false,
     urlBase: client?.urlBase ?? "",
@@ -232,6 +237,7 @@ function initialForm(client: DownloadClient | undefined, kinds: SupportedKind[])
     password: "",
     apiKey: "",
     category: client?.category ?? "mediarr",
+    importedCategory: client ? settingText(client.settings, "importedCategory") : "",
     tags: client ? settingText(client.settings, "tags") : "",
     createMissingCategories: client?.settings.createMissingCategories === true,
     watchDirectory: client ? settingText(client.settings, "watchDir") : "",
@@ -239,7 +245,7 @@ function initialForm(client: DownloadClient | undefined, kinds: SupportedKind[])
     outputDirectory: client
       ? settingText(
           client.settings,
-          kind === "aria2" || kind === "flood" || kind === "rtorrent" || kind === "realdebrid"
+          kind === "aria2" || kind === "flood" || kind === "rtorrent" || LOCAL_FETCH_KINDS.has(kind)
             ? "downloadDir"
             : "outputDir"
         )
@@ -249,6 +255,9 @@ function initialForm(client: DownloadClient | undefined, kinds: SupportedKind[])
     additionalPathMappings: client ? pathMappings(client.settings).slice(1) : [],
   };
 }
+
+/** Clients whose adapter can relabel a finished torrent (post-import category). */
+const IMPORTED_CATEGORY_KINDS = new Set(["qbittorrent", "deluge", "rtorrent"]);
 
 function nullable(value: string): string | null {
   const trimmed = value.trim();
@@ -268,7 +277,7 @@ function messageFor(error: unknown): string {
 function validate(form: ClientFormState): string | null {
   if (!form.name.trim()) return t("settings.validation.name");
   if (integer(form.priority) == null) return t("settings.validation.priority");
-  if (form.kind === "realdebrid") {
+  if (LOCAL_FETCH_KINDS.has(form.kind)) {
     return /^(\/|[A-Za-z]:[\\/])/.test(form.outputDirectory.trim())
       ? null
       : tr("settingsPage.giveTheAbsoluteFolderWhere");
@@ -304,6 +313,7 @@ function endpoint(client: DownloadClient): string {
     return settingText(client.settings, "watchDir") || t("settings.client.watchUnavailable");
   }
   if (client.kind === "realdebrid") return "api.real-debrid.com";
+  if (client.kind === "getcomics") return "getcomics.org";
   const scheme = client.useSsl ? "https" : "http";
   const base = client.urlBase ? `/${client.urlBase.replace(/^\/+|\/+$/g, "")}` : "";
   return `${scheme}://${client.host ?? "unconfigured"}${client.port ? `:${client.port}` : ""}${base}`;
@@ -437,10 +447,10 @@ function DownloadClientForm({
   const [attempted, setAttempted] = useState(false);
   const isEdit = client !== undefined;
   const error = validate(form);
-  const hosted = form.kind === "realdebrid";
+  const hosted = LOCAL_FETCH_KINDS.has(form.kind);
   const network = form.kind !== "blackhole" && !hosted;
   const usesPassword = USER_PASSWORD_KINDS.has(form.kind);
-  const usesApiKey = form.kind === "sabnzbd" || form.kind.startsWith("aria2") || hosted;
+  const usesApiKey = form.kind === "sabnzbd" || form.kind.startsWith("aria2") || form.kind === "realdebrid";
   const supportsCategories =
     supportedKinds.find((entry) => entry.kind === form.kind)?.capabilities.supportsCategories ??
     false;
@@ -488,6 +498,11 @@ function DownloadClientForm({
           ...(form.kind === "aria2" || form.kind === "flood" || form.kind === "rtorrent"
             ? { downloadDir: form.outputDirectory.trim() }
             : {}),
+          ...importedCategorySetting({
+            supported: Boolean(supportsCategories) && IMPORTED_CATEGORY_KINDS.has(form.kind),
+            value: form.importedCategory,
+            isEdit,
+          }),
           pathMappings: [
             ...primary,
             ...form.additionalPathMappings.map((mapping) => ({
@@ -551,6 +566,7 @@ function DownloadClientForm({
         urlBase: "urlBase",
         username: "username",
         category: "category",
+        importedCategory: "importedCategory",
         password: "password",
         apiKey: "apiKey",
         outputDirectory: "outputDirectory",
@@ -587,9 +603,9 @@ function DownloadClientForm({
     setForm((current) => ({
       ...current,
       kind,
-      host: kind === "blackhole" || kind === "realdebrid" ? "" : current.host || "localhost",
+      host: kind === "blackhole" || LOCAL_FETCH_KINDS.has(kind) ? "" : current.host || "localhost",
       port:
-        kind === "blackhole" || kind === "realdebrid"
+        kind === "blackhole" || LOCAL_FETCH_KINDS.has(kind)
           ? ""
           : String(DEFAULT_PORTS[kind] ?? current.port),
     }));
@@ -745,7 +761,7 @@ function DownloadClientForm({
         <FormField deepLink
           label={tr("settingsPage.localDownloadFolder")}
           htmlFor={`${prefix}-rd-dir`}
-          hint={tr("settingsPage.absoluteFolderAsMediarrSees")}
+          hint={form.kind === "getcomics" ? `${tr("settingsPage.absoluteFolderAsMediarrSees")} ${t("settingsPage.getcomicsClientHint")}` : tr("settingsPage.absoluteFolderAsMediarrSees")}
           error={clientFieldError("outputDirectory")}
         >
           <TextInput
@@ -753,7 +769,7 @@ function DownloadClientForm({
             onBlur={leave("outputDirectory")}
             value={form.outputDirectory}
             onChange={(event) => patch({ outputDirectory: event.target.value })}
-            placeholder="/data/debrid"
+            placeholder={form.kind === "getcomics" ? "/data/getcomics" : "/data/debrid"}
           />
         </FormField>
       ) : (
@@ -874,6 +890,20 @@ function DownloadClientForm({
                 value={form.category}
                 onChange={(event) => patch({ category: event.target.value })}
                 placeholder="mediarr"
+              />
+            </FormField>
+          ) : null}
+          {supportsCategories && IMPORTED_CATEGORY_KINDS.has(form.kind) ? (
+            <FormField deepLink
+              label={t("settings.form.importedCategory")}
+              htmlFor={`${prefix}-imported-category`}
+              hint={t("settings.form.importedCategoryHint")}
+            >
+              <TextInput
+                id={`${prefix}-imported-category`}
+                value={form.importedCategory}
+                onChange={(event) => patch({ importedCategory: event.target.value })}
+                placeholder="imported"
               />
             </FormField>
           ) : null}
@@ -1155,7 +1185,7 @@ function ClientRow({
           </div>
           <p className="mt-1 truncate text-meta text-ink-2">{endpoint(client)}</p>
           {/* ST059: the client's own web interface, in a new tab, at the address configured here */}
-          {client.kind !== "blackhole" && client.kind !== "realdebrid" && client.host ? (
+          {client.kind !== "blackhole" && !LOCAL_FETCH_KINDS.has(client.kind) && client.host ? (
             <a
               className="mt-1 inline-flex items-center gap-1 text-meta text-accent underline hover:opacity-90"
               href={endpoint(client)}
@@ -1399,7 +1429,7 @@ function DisableDuplicateControl({
 
 function Metric({ label, value, hint }: { label: string; value: string; hint: string }) {
   return (
-    <div className="rounded-panel border border-rule bg-raised px-4 py-3">
+    <div className="border-t border-rule py-4">
       <p className="text-label uppercase tracking-label text-ink-3">{label}</p>
       <p className="mt-1 text-xl font-semibold tabular-nums">{value}</p>
       <p className="mt-0.5 text-meta text-ink-3">{hint}</p>
@@ -1472,7 +1502,7 @@ function SettingsDirectory({
   return (
     <Panel title={t("settings.sections.title")} description={t("settings.sections.description")}>
       {/* MA124: on a phone the search stays under the app bar while the directory scrolls */}
-      <div className="mb-3 flex flex-wrap items-center gap-3 max-sm:sticky max-sm:top-(--app-header-height) max-sm:z-10 max-sm:-mx-4 max-sm:border-b max-sm:border-rule max-sm:bg-raised max-sm:px-4 max-sm:py-2">
+      <div className="mb-3 flex flex-wrap items-center gap-3 max-sm:sticky max-sm:top-(--app-header-height) max-sm:z-10 max-sm:-mx-3 max-sm:border-b max-sm:border-rule max-sm:bg-raised max-sm:px-3 max-sm:py-2">
         <TextInput
           type="search"
           value={query}
@@ -2037,7 +2067,7 @@ function DefaultClientChoice({
   });
   if (groups.length === 0) return null;
   return (
-    <section aria-labelledby="default-clients-heading" className="rounded-panel border border-rule bg-raised p-4">
+    <section aria-labelledby="default-clients-heading" className="border-t border-rule py-4">
       <h3 id="default-clients-heading" className="text-ui font-semibold text-ink">{tr("settingsPage.defaultClients")}</h3>
       <p className="mt-1 text-meta text-ink-3">{disabled ? disabledReason : tr("settingsPage.defaultClientsHint")}</p>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">

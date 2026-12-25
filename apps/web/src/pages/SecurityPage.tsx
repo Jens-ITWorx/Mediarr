@@ -271,7 +271,7 @@ export function SecurityPage() {
       />
 
       {checklist.length > 0 && (
-        <section aria-labelledby="security-checklist-title" className="rounded-panel border border-rule bg-raised p-4">
+        <section aria-labelledby="security-checklist-title" className="border-t border-rule py-4">
           <h2 id="security-checklist-title" className="text-ui font-semibold">
             {t("securityChecklist.title", {
               done: checklist.filter((check) => check.done).length,

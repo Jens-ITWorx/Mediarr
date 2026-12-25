@@ -22,7 +22,9 @@ describe("configuration import under Observe (owner decision 2026-11-11)", () =>
       "migration.arr.subtitle-default",
       "migration.daily-services.apply",
       "migration.prowlarr.credentials.apply",
+      "migration.prowlarr.takeover",
       "migration.registration-root.apply",
+      "operations.attention.resolve-deluge-rejection",
     ]);
     for (const entry of DENY_ALL_CONFIG_IMPORT_INVENTORY) expect(entry.rationale.length, entry.op).toBeGreaterThan(20);
   });
@@ -33,7 +35,7 @@ describe("configuration import under Observe (owner decision 2026-11-11)", () =>
   });
 
   it("keeps every other import path and every other risk class closed under deny-all", async () => {
-    for (const op of ["migration.apply", "migration.backup", "migration.subtitle-default", "migration.history-import", "migration.prowlarr.takeover", "import.execute"]) {
+    for (const op of ["operations.attention.action", "operations.attention.resolve", "migration.apply", "migration.backup", "migration.subtitle-default", "migration.history-import", "import.execute"]) {
       expect(isReviewedConfigImportOp(op), op).toBe(false);
       expect((await guard(true).authorize(op, "mutate")).allowed, op).toBe(false);
     }

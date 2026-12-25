@@ -6,7 +6,7 @@ import {
   readSeriesSlotSeasons,
   type SeriesSlotSeasonSelection,
 } from "@mediarr/domain";
-import { setSeriesRepresentationMonitoring, type PersonaVariant } from "./compatRepresentation.js";
+import { personaProfileId, personaScopedProfileIds, setSeriesRepresentationMonitoring, type PersonaVariant } from "./compatRepresentation.js";
 
 type SeriesMonitorRow = {
   identity_id: string;
@@ -19,9 +19,6 @@ export async function seriesPersonaSeasons(
   slotKey: string | null,
   seasons: readonly { seasonNumber: number; monitored: boolean }[]
 ): Promise<Map<number, boolean>> {
-  const selection = slotKey
-    ? (await readSeriesSlotSeasons(db, [id])).get(id)?.get(slotKey)
-    : undefined;
   const owner = slotKey
     ? await db
         .selectFrom("series")
@@ -29,7 +26,11 @@ export async function seriesPersonaSeasons(
         .where("identity_id", "=", id)
         .executeTakeFirst()
     : undefined;
-  const inherited = owner?.representation_profile_id
+  const scopedProfile = owner ? await personaProfileId(db, owner.representation_profile_id, slotKey) : null;
+  const selection = slotKey && scopedProfile
+    ? (await readSeriesSlotSeasons(db, [id])).get(id)?.get(slotKey)
+    : undefined;
+  const inherited = owner && scopedProfile
     ? ((await seriesPersonaMonitoring(db, [owner], slotKey)).get(id) ?? false)
     : true;
   return new Map(
@@ -46,7 +47,10 @@ export async function seriesPersonaMonitoring(
   slotKey: string | null
 ): Promise<Map<string, boolean>> {
   const result = new Map(rows.map((row) => [row.identity_id, row.monitored === 1]));
-  const scoped = slotKey ? rows.filter((row) => row.representation_profile_id !== null) : [];
+  const scopedProfiles = await personaScopedProfileIds(db, slotKey);
+  const scoped = slotKey
+    ? rows.filter((row) => row.representation_profile_id !== null && scopedProfiles.has(row.representation_profile_id))
+    : [];
   if (!slotKey || !scoped.length) return result;
   const wishes = await readSeriesSlotMonitoring(
     db,
@@ -128,7 +132,9 @@ export async function setSeriesPersonaMonitoring(
     .select("representation_profile_id")
     .where("identity_id", "=", id)
     .executeTakeFirstOrThrow();
-  if (!variant.slotKey || (!initialize && owner.representation_profile_id === null)) {
+  const singleSlot = owner.representation_profile_id !== null &&
+    !(await personaScopedProfileIds(db, variant.slotKey)).has(owner.representation_profile_id);
+  if (!variant.slotKey || singleSlot || (!initialize && owner.representation_profile_id === null)) {
     await db
       .updateTable("series")
       .set({ monitored: monitored ? 1 : 0, updated_at: nowIso() })

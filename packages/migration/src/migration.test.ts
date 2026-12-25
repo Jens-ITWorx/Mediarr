@@ -252,6 +252,7 @@ const RADARR_ROUTES: Record<string, unknown> = {
         { name: "useSsl", value: false },
         { name: "apiKey", value: "sab-secret" },
         { name: "movieCategory", value: "movies" },
+        { name: "movieImportedCategory", value: "imported" },
       ],
     },
   ],
@@ -597,6 +598,7 @@ describe("migration end-to-end (mock Radarr/Sonarr)", () => {
       .executeTakeFirstOrThrow();
     expect(client.kind).toBe("sabnzbd");
     expect(client.category).toBe("movies");
+    expect(JSON.parse(client.settings)).toEqual({ importedCategory: "imported" });
 
     const naming = await db
       .selectFrom("app_settings")

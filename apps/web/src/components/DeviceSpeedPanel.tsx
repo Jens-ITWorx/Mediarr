@@ -16,7 +16,7 @@ export function DeviceSpeedPanel() {
       <StateChip tone={TONE[rateVital(metric, value)]}>{t("deviceSpeed.ms", { ms: formatNumber(value) })}</StateChip>
     );
   return (
-    <div className="mt-3 rounded-panel border border-rule bg-raised p-4">
+    <div className="mt-3 border-t border-rule py-4">
       <p className="text-ui font-medium text-ink">{t("deviceSpeed.title")}</p>
       <p className="mt-1 max-w-3xl text-meta leading-relaxed text-ink-3">{t("deviceSpeed.hint")}</p>
       {rows.length === 0 ? (

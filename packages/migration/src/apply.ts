@@ -8,18 +8,27 @@ import {
   type ArrProfileReference,
 } from "./arr-profile-policy.js";
 import { fillSeriesPolicy, sonarrSeriesType, type SonarrSeriesType } from "./series-type.js";
-import { NAMING_COLON_KEYS, NAMING_MULTI_EPISODE_KEY, parseColonPolicy, parseMultiEpisodeStyle } from "@mediarr/naming";
+import {
+  NAMING_COLON_KEYS,
+  NAMING_MULTI_EPISODE_KEY,
+  NamingEngine,
+  parseColonPolicy,
+  parseMultiEpisodeStyle,
+} from "@mediarr/naming";
 import { createHash, randomUUID } from "node:crypto";
 import type { Db, DelayProfilesTable, Selectable } from "@mediarr/database";
 import {
   isSubtitleDefaultDomain,
   lockQualityProfileReferences,
+  SUBTITLE_ASSIGNMENT_SOURCE_BAZARR,
   nowIso,
+  sql,
   subtitleDefaultSettingKey,
   SubtitleDefaultError,
   writeSubtitleDomainDefault,
 } from "@mediarr/database";
 import type { SubtitleDefaultPayload } from "./bazarr-subtitle-defaults.js";
+import type { SubtitleAssignmentPayload } from "./bazarr-item-assignments.js";
 import {
   QUALITIES,
   validateQualityGroups,
@@ -44,10 +53,23 @@ import {
   SeriesRepository,
   withRepresentationWrite,
 } from "@mediarr/domain";
-import { ComicRepository } from "@mediarr/comics";
+import { ComicRepository, comicVineSeriesTargets } from "@mediarr/comics";
 import type { ComicSeriesPayload } from "./mylar.js";
 
 /** P1C — Lidarr artist with its albums and tracks (MusicBrainz ids are aliases, never identity). */
+export interface AuthorPayload {
+  name: string;
+  monitored: boolean;
+  /** Readarr books (slice 6); absent in reports stored before it. */
+  books?: Array<{
+    title: string;
+    goodreadsId: string | null;
+    year: number | null;
+    seriesName: string | null;
+    monitored: boolean;
+  }>;
+}
+
 export interface ArtistPayload {
   name: string;
   musicbrainzId: string | null;
@@ -66,9 +88,15 @@ export interface ArtistPayload {
       trackId: string | null;
       durationSeconds: number | null;
       monitored: boolean;
+      /** the library track that holds the same file; absent when the import adds the track */
+      existingTrackId?: string;
     }[];
+    /** the album Mediarr's own scan made of the same files */
+    existingAlbumId?: string;
+    existingEditionId?: string;
   }[];
 }
+import { linkScannedAlbum, linkScannedArtist, linkScannedComics } from "./library-link.js";
 import type { ApplyResult, MigrationPlan, PlanItem } from "./types.js";
 import { planHash, redactPlan } from "./types.js";
 import { customFormatSemanticKey } from "./mapping.js";
@@ -80,6 +108,154 @@ import { arrProfileRootRepairKey, matchesRepairedArrProfileRoot, type ArrProfile
 /** Structural view of the encryption-at-rest box (R6) — imported credentials are sealed on insert. */
 export interface ApplyCipher {
   encrypt(value: string): string;
+  /** Opens a stored value (a non-envelope passes through), so a write can compare first. */
+  decrypt?(value: string): string;
+}
+
+/** The stored credential in plain text, or undefined when it cannot be opened here. */
+function openStored(stored: string | null, cipher?: Pick<ApplyCipher, "decrypt">): string | null | undefined {
+  if (stored == null || !cipher?.decrypt) return stored;
+  try {
+    return cipher.decrypt(stored);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The existing indexer a Prowlarr key merge targets: same name and exactly the same endpoint. */
+async function keyMergeTarget(db: Db, payload: { name: string; url: string }) {
+  return (
+    await db.selectFrom("indexers").select(["id", "url", "api_key"]).where("name", "=", payload.name).execute()
+  ).find((row) => indexerEndpointKey(row.url) === indexerEndpointKey(payload.url));
+}
+
+/**
+ * A Prowlarr key merge stays planned as "merge" for as long as the endpoint is listed under the
+ * Sonarr/Radarr "(Prowlarr)" name, also after its key was set. Once the stored key (opened with the
+ * cipher) already equals Prowlarr's, the item is planned as `skip-exists` instead, so a kept link
+ * that changes nothing writes nothing, takes no recovery snapshot and records no restore point.
+ * Call after the real key replaced the PROWLARR_API_KEY placeholder. Returns how many were settled.
+ */
+export async function settleIndexerKeyMerges(
+  db: Db,
+  plan: MigrationPlan,
+  cipher?: Pick<ApplyCipher, "decrypt">
+): Promise<number> {
+  let settled = 0;
+  for (const item of plan.items) {
+    if (item.kind !== "indexer" || item.action !== "merge") continue;
+    const payload = item.payload as { name: string; url: string; apiKey: string | null };
+    if (!payload.apiKey || isHiddenSecret(payload.apiKey)) continue;
+    const target = await keyMergeTarget(db, payload);
+    if (!target || openStored(target.api_key, cipher) !== payload.apiKey) continue;
+    item.action = "skip-exists";
+    item.detail = "already present for this Prowlarr endpoint with Prowlarr's key";
+    settled++;
+  }
+  return settled;
+}
+
+/**
+ * How many plan items an apply would actually change. Most kinds are planned exactly; a few are
+ * always planned as "create" because the plan cannot see their stored state (release restrictions,
+ * tag rules, the music follow list), so their apply-time "already there" check is repeated here
+ * read-only. Anything this cannot prove unchanged counts as a change. Used to decide whether a
+ * repeated (scheduled) import needs a recovery snapshot first.
+ */
+export async function predictPlanChanges(db: Db, plan: MigrationPlan): Promise<number> {
+  let changes = 0;
+  const restrictions: PlanItem[] = [];
+  for (const item of plan.items) {
+    if (item.kind === "release-restriction") {
+      restrictions.push(item);
+      continue;
+    }
+    if (item.action === "skip-exists") continue;
+    try {
+      if (item.kind === "music-follow" && !(await musicFollowWouldChange(db, item))) continue;
+      if (item.kind === "tag-rule" && !(await tagRuleWouldChange(db, plan, item))) continue;
+    } catch {
+      // unreadable evidence: the apply decides, so count it
+    }
+    changes++;
+  }
+  if (restrictions.length) changes += await restrictionChanges(db, plan, restrictions);
+  return changes;
+}
+
+async function musicFollowWouldChange(db: Db, item: PlanItem): Promise<boolean> {
+  const { artistMbids, types } = item.payload as { artistMbids?: unknown; types?: unknown };
+  if (!Array.isArray(artistMbids)) return true;
+  for (const id of artistMbids) {
+    if (typeof id !== "string") return true;
+    const holders = await db
+      .selectFrom("external_aliases")
+      .innerJoin("artists", "artists.identity_id", "external_aliases.identity_id")
+      .select("external_aliases.identity_id")
+      .where("external_aliases.provider", "=", "musicbrainz")
+      .where("external_aliases.namespace", "=", "artist")
+      .where(sql<string>`lower(external_aliases.value)`, "=", id)
+      .execute();
+    const unique = [...new Set(holders.map((row) => row.identity_id))];
+    if (unique.length !== 1) continue; // the apply skips an unknown or ambiguous artist too
+    const followed = await db.selectFrom("music_artist_follows").select("artist_identity_id")
+      .where("artist_identity_id", "=", unique[0]!).executeTakeFirst();
+    if (!followed) return true;
+  }
+  if (types) {
+    const present = await db.selectFrom("app_settings").select("key")
+      .where("key", "=", "music.follow.releaseTypes").executeTakeFirst();
+    if (!present) return true;
+  }
+  return false;
+}
+
+async function tagRuleWouldChange(db: Db, plan: MigrationPlan, item: PlanItem): Promise<boolean> {
+  const { tagLabels, sourceProfile } = item.payload as { tagLabels?: unknown; sourceProfile?: ArrProfileReference };
+  if (!Array.isArray(tagLabels) || !tagLabels.length || tagLabels.some((label) => typeof label !== "string"))
+    return true;
+  const profile = plan.items
+    .filter((candidate) => candidate.kind === "quality-profile")
+    .map((candidate) => candidate.payload as ProfilePayload)
+    .find((payload) => sourceProfile && payload.sourceProfile?.key === sourceProfile.key);
+  if (!profile) return true;
+  const qualityProfileId = profile.targetProfile?.id ?? (await resolveProfile(db, profile));
+  if (!qualityProfileId) return true;
+  const tags = await db.selectFrom("compat_tags").select(["id", "label"])
+    .where("label", "in", tagLabels as string[]).execute();
+  const ids = (tagLabels as string[]).map((label) => tags.find((tag) => tag.label === label)?.id);
+  if (ids.some((id) => id === undefined)) return true;
+  const row = await db.selectFrom("app_settings").select("value")
+    .where("key", "=", TAG_PROFILE_RULES_SETTING).executeTakeFirst();
+  const current = new Set(parseTagProfileRules(row?.value).map((rule) => `${rule.tagId}:${rule.qualityProfileId}`));
+  return ids.some((id) => !current.has(`${id}:${qualityProfileId}`));
+}
+
+async function restrictionChanges(db: Db, plan: MigrationPlan, items: PlanItem[]): Promise<number> {
+  const existing = await db.selectFrom("release_restrictions").selectAll().limit(257).execute();
+  const repo = new ReleaseRestrictionRepository(db);
+  const source = `arr:${plan.source.app}`;
+  let changes = 0;
+  for (const item of items) {
+    try {
+      const payload = validateArrRestrictionPayload(plan.source, item.payload);
+      const matches = existing.filter((row) => {
+        try {
+          if (!row.provenance || row.provenance.length > 4096) return false;
+          const provenance = JSON.parse(row.provenance) as { source?: unknown; sourceId?: unknown };
+          return provenance?.source === source && provenance.sourceId === payload.sourceId;
+        } catch {
+          return false;
+        }
+      });
+      const current = matches.length === 1 ? await repo.get(matches[0]!.id) : null;
+      if (current?.spec && JSON.stringify(current.spec) === JSON.stringify(payload.spec)) continue;
+    } catch {
+      // invalid or unreadable: the apply decides, so count it
+    }
+    changes++;
+  }
+  return changes;
 }
 
 /**
@@ -110,6 +286,33 @@ export interface ApplyOptions {
   authorizeSettingsMutation?: (trx: Db) => Promise<unknown>;
 }
 
+const FOLLOW_PRIMARY = new Set(["Album", "EP", "Single", "Broadcast", "Other"]);
+const FOLLOW_SECONDARY = new Set([
+  "Compilation", "Soundtrack", "Spokenword", "Interview", "Audiobook", "Audio drama",
+  "Live", "Remix", "DJ-mix", "Mixtape/Street", "Demo", "Field recording",
+]);
+const MUSIC_NAMING_KEYS = [
+  "naming.artistFolder",
+  "naming.albumFolder",
+  "naming.trackFile",
+  "naming.multiDiscTrackFile",
+];
+/** Music readers hold every import on an invalid stored template, so only valid ones get in. */
+function validMusicTemplate(key: string, value: string): boolean {
+  return (
+    value.trim().length > 0 &&
+    value.length <= 1000 &&
+    // Only the multi-disc template may make one disc folder ("{Medium} {Disc:00}/…").
+    (key === "naming.multiDiscTrackFile"
+      ? value.split("/").length <= 2 && value.split("/").every((part) => part.trim().length > 0)
+      : !value.includes("/")) &&
+    !/[\u0000-\u001f\u007f-\u009f]/.test(value) &&
+    NamingEngine.validate(value, "music").valid &&
+    (key !== "naming.trackFile" && key !== "naming.multiDiscTrackFile" ||
+      /\{Track(:0+)?\}[^/]*$/.test(value))
+  );
+}
+
 export async function applyPlan(
   db: Db,
   plan: MigrationPlan,
@@ -130,6 +333,7 @@ export async function applyPlan(
     NAMING_COLON_KEYS.movie,
     NAMING_COLON_KEYS.episode,
     NAMING_MULTI_EPISODE_KEY,
+    ...MUSIC_NAMING_KEYS,
   ]);
   for (const item of plan.items) {
     if (item.kind !== "naming" || item.action === "skip-exists") continue;
@@ -144,7 +348,8 @@ export async function applyPlan(
           !namingKeys.has(key) ||
           typeof value !== "string" ||
           ((key === NAMING_COLON_KEYS.movie || key === NAMING_COLON_KEYS.episode) && !parseColonPolicy(value)) ||
-          (key === NAMING_MULTI_EPISODE_KEY && !parseMultiEpisodeStyle(value))
+          (key === NAMING_MULTI_EPISODE_KEY && !parseMultiEpisodeStyle(value)) ||
+          (MUSIC_NAMING_KEYS.includes(key) && !validMusicTemplate(key, value))
       )
     ) {
       throw new Error(
@@ -250,7 +455,7 @@ export async function applyPlan(
         if (existing.length > 256)
           throw new Error("Existing restriction overflow must be repaired before import");
         const source = `arr:${plan.source.app}`;
-        const results: { item: PlanItem; applied: "created" | "skipped" }[] = [];
+        const results: { item: PlanItem; applied: "created" | "updated" | "skipped" }[] = [];
         for (const { item, payload } of inputs) {
           const matches = existing.filter((row) => {
             try {
@@ -269,12 +474,28 @@ export async function applyPlan(
               "Ambiguous imported restriction provenance; review current configuration"
             );
           if (matches[0]) {
-            const current = await repo.get(matches[0].id);
-            if (!current?.spec || JSON.stringify(current.spec) !== JSON.stringify(payload.spec))
+            const row = matches[0];
+            const current = await repo.get(row.id);
+            if (current?.spec && JSON.stringify(current.spec) === JSON.stringify(payload.spec)) {
+              results.push({ item, applied: "skipped" });
+              continue;
+            }
+            // Owner rule 2026-12-16: a rule nobody edited in Mediarr follows the donor; an edited one is kept.
+            const provenance = JSON.parse(row.provenance!) as { importedVersion?: unknown };
+            const untouched = row.version === 1 || provenance.importedVersion === row.version;
+            const updated = current?.spec && untouched
+              ? await repo.update(row.id, row.version, payload.spec)
+              : null;
+            if (!updated)
               throw new Error(
                 "Imported restriction changed since its reviewed plan; current configuration is preserved"
               );
-            results.push({ item, applied: "skipped" });
+            await trx.updateTable("release_restrictions")
+              .set({ provenance: JSON.stringify({
+                source, sourceId: payload.sourceId, planId: planHash(plan), importedVersion: updated.version,
+              }) })
+              .where("id", "=", row.id).execute();
+            results.push({ item, applied: "updated" });
           } else {
             const created = await repo.create(payload.spec, {
               source,
@@ -315,8 +536,9 @@ export async function applyPlan(
       });
       for (const { item, applied } of outcomes) {
         if (applied === "created") result.created++;
+        else if (applied === "updated") result.merged++;
         else result.skipped++;
-        bump(item.kind, applied === "created");
+        bump(item.kind, applied !== "skipped");
       }
     } catch (error) {
       restrictionsFailed = true;
@@ -394,9 +616,11 @@ export async function applyPlan(
       const applied =
         item.kind === "subtitle-default"
           ? await applySubtitleDefault(db, item, options)
+          : item.kind === "subtitle-assignment"
+            ? await applySubtitleAssignment(db, item, options)
           : item.kind === "movie" || item.kind === "series" || item.kind === "tag-rule"
             ? await db.transaction().execute(applyMedia)
-            : options.authorizeMutation || options.beforeConfigurationMutation
+            : item.kind === "comic-series" || item.kind === "artist" || options.authorizeMutation || options.beforeConfigurationMutation
               ? await db.transaction().execute(async (trx) => {
                   await options.authorizeMutation?.(trx);
                   const finishConfiguration = await options.beforeConfigurationMutation?.(trx, [
@@ -405,7 +629,16 @@ export async function applyPlan(
                   const applied = await applyItem(
                     trx,
                     item,
-                    { movies, series, music, books, identities, comics },
+                    // Every write shares this transaction: SQLite has one connection, so a repository
+                    // on the outer database would wait for it forever.
+                    {
+                      movies: new MovieRepository(trx),
+                      series: new SeriesRepository(trx),
+                      music: new MusicRepository(trx),
+                      books: new BookRepository(trx),
+                      identities: new IdentityRepository(trx),
+                      comics: new ComicRepository(trx),
+                    },
                     cipher
                   );
                   await finishConfiguration?.();
@@ -631,6 +864,92 @@ async function applySubtitleDefault(
   });
 }
 
+/**
+ * Slice 6 — a Bazarr per-item language profile, written under the same guarded settings path as
+ * the subtitle default. Only rows Bazarr set are written or removed: an assignment Mediarr set
+ * itself (any other source) is kept and the item refused. The profile is bound by name to the
+ * language profile this plan created or found; `profileName: null` removes Bazarr's row because
+ * the item follows the domain default again.
+ */
+async function applySubtitleAssignment(
+  db: Db,
+  item: PlanItem,
+  options: ApplyOptions
+): Promise<"created" | "merged" | "skipped"> {
+  const payload = item.payload as Partial<SubtitleAssignmentPayload> | null;
+  const identityId =
+    payload && isSubtitleDefaultDomain(payload.domain) && typeof payload.resourceRef === "string"
+      ? payload.resourceRef.startsWith(`${payload.domain}:`)
+        ? payload.resourceRef.slice(payload.domain.length + 1)
+        : ""
+      : "";
+  if (
+    !payload ||
+    !isSubtitleDefaultDomain(payload.domain) ||
+    !identityId ||
+    !(payload.profileName === null || (typeof payload.profileName === "string" && payload.profileName))
+  )
+    throw new Error("Subtitle assignment item is malformed; preview the migration again");
+  const { domain, resourceRef, profileName } = payload as SubtitleAssignmentPayload;
+  if (!options.authorizeSettingsMutation)
+    throw new Error("Subtitle assignments need the guarded settings path; nothing was changed");
+  const authorize = options.authorizeSettingsMutation;
+  return db.transaction().execute(async (trx) => {
+    if (!(await authorize(trx)))
+      throw new Error("Settings changes are disabled in the current mode; nothing was changed");
+    const owner = await trx
+      .selectFrom(domain === "movie" ? "movies" : "series")
+      .select("identity_id")
+      .where("identity_id", "=", identityId)
+      .executeTakeFirst();
+    if (!owner) throw new Error("This title is no longer in the library; nothing was changed");
+    const current = await trx
+      .selectFrom("subtitle_profile_assignments")
+      .select(["language_profile_id", "source"])
+      .where("resource_ref", "=", resourceRef)
+      .executeTakeFirst();
+    if (current && current.source !== SUBTITLE_ASSIGNMENT_SOURCE_BAZARR)
+      throw new Error("A subtitle profile was chosen for this title in Mediarr; it is kept");
+    if (profileName === null) {
+      if (!current) return "skipped" as const;
+      await trx
+        .deleteFrom("subtitle_profile_assignments")
+        .where("resource_ref", "=", resourceRef)
+        .where("source", "=", SUBTITLE_ASSIGNMENT_SOURCE_BAZARR)
+        .execute();
+      return "merged" as const;
+    }
+    const profiles = await trx
+      .selectFrom("language_profiles")
+      .select("id")
+      .where("name", "=", profileName)
+      .limit(2)
+      .execute();
+    if (profiles.length !== 1)
+      throw new Error(
+        profiles.length === 0
+          ? `Language profile "${profileName}" did not commit; the subtitle assignment was not set`
+          : `More than one language profile is named "${profileName}"; choose the profile in Mediarr`
+      );
+    const profileId = profiles[0]!.id;
+    if (current?.language_profile_id === profileId) return "skipped" as const;
+    const updatedAt = nowIso();
+    await trx
+      .insertInto("subtitle_profile_assignments")
+      .values({
+        resource_ref: resourceRef,
+        language_profile_id: profileId,
+        source: SUBTITLE_ASSIGNMENT_SOURCE_BAZARR,
+        updated_at: updatedAt,
+      })
+      .onConflict((conflict) =>
+        conflict.column("resource_ref").doUpdateSet({ language_profile_id: profileId, updated_at: updatedAt })
+      )
+      .execute();
+    return current ? ("merged" as const) : ("created" as const);
+  });
+}
+
 async function applyItem(
   db: Db,
   item: PlanItem,
@@ -641,6 +960,54 @@ async function applyItem(
 ): Promise<"created" | "merged" | "skipped"> {
   const seal = (v: string | null): string | null => (cipher && v ? cipher.encrypt(v) : v);
   switch (item.kind) {
+    case "music-follow": {
+      const { artistMbids, types } = item.payload as { artistMbids?: unknown; types?: unknown };
+      const mbid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+      const names = (value: unknown, allowed: Set<string>) =>
+        Array.isArray(value) && value.length <= allowed.size && value.every((name) => typeof name === "string" && allowed.has(name));
+      if (
+        !Array.isArray(artistMbids) ||
+        artistMbids.length > 5000 ||
+        !artistMbids.every((id) => typeof id === "string" && mbid.test(id)) ||
+        (types !== undefined &&
+          (!types || typeof types !== "object" ||
+            Object.keys(types).sort().join() !== "primary,secondary" ||
+            !names((types as { primary: unknown }).primary, FOLLOW_PRIMARY) ||
+            !names((types as { secondary: unknown }).secondary, FOLLOW_SECONDARY)))
+      )
+        throw new Error("Follow import refused malformed evidence");
+      const run = async (trx: Db) => {
+        let changed = 0;
+        for (const id of artistMbids as string[]) {
+          const holders = await trx
+            .selectFrom("external_aliases")
+            .innerJoin("artists", "artists.identity_id", "external_aliases.identity_id")
+            .select("external_aliases.identity_id")
+            .where("external_aliases.provider", "=", "musicbrainz")
+            .where("external_aliases.namespace", "=", "artist")
+            .where(sql<string>`lower(external_aliases.value)`, "=", id)
+            .execute();
+          const unique = [...new Set(holders.map((row) => row.identity_id))];
+          if (unique.length !== 1) continue;
+          // updated_at in the past: the next follow sweep takes the baseline scan right away.
+          const inserted = await trx
+            .insertInto("music_artist_follows")
+            .values({ artist_identity_id: unique[0]!, created_at: nowIso(), updated_at: "1970-01-01T00:00:00.000Z" })
+            .onConflict((oc) => oc.column("artist_identity_id").doNothing())
+            .executeTakeFirst();
+          if (Number(inserted.numInsertedOrUpdatedRows ?? 0) > 0) changed++;
+        }
+        if (types) {
+          const present = await trx.selectFrom("app_settings").select("key").where("key", "=", "music.follow.releaseTypes").executeTakeFirst();
+          if (!present) {
+            await trx.insertInto("app_settings").values({ key: "music.follow.releaseTypes", value: JSON.stringify(types), updated_at: nowIso() }).execute();
+            changed++;
+          }
+        }
+        return changed > 0 ? ("created" as const) : ("skipped" as const);
+      };
+      return db.isTransaction ? run(db) : db.transaction().execute(run);
+    }
     case "list-exclusions": {
       const { app, entries } = item.payload as {
         app?: unknown;
@@ -843,10 +1210,10 @@ async function applyItem(
       if (item.action === "merge") {
         // Only the key of the existing indexer at exactly this endpoint is set; nothing else changes.
         if (!p.apiKey || isHiddenSecret(p.apiKey)) return "skipped";
-        const target = (
-          await db.selectFrom("indexers").select(["id", "url"]).where("name", "=", p.name).execute()
-        ).find((row) => indexerEndpointKey(row.url) === indexerEndpointKey(p.url));
+        const target = await keyMergeTarget(db, p);
         if (!target) return "skipped";
+        // Already Prowlarr's key: rewriting it only re-seals the same secret (and stamps a change).
+        if (openStored(target.api_key, cipher) === p.apiKey) return "skipped";
         await db
           .updateTable("indexers")
           .set({ api_key: seal(p.apiKey), updated_at: nowIso() })
@@ -901,6 +1268,7 @@ async function applyItem(
         password: string | null;
         apiKey: string | null;
         category: string | null;
+        importedCategory?: string | null;
         enabled: boolean;
         priority: number;
       };
@@ -926,7 +1294,7 @@ async function applyItem(
           password: seal(p.password),
           api_key: seal(p.apiKey),
           category: p.category,
-          settings: "{}",
+          settings: p.importedCategory ? JSON.stringify({ importedCategory: p.importedCategory }) : "{}",
           created_at: nowIso(),
           updated_at: nowIso(),
         })
@@ -1292,15 +1660,13 @@ async function applyItem(
 
     case "comic-series": {
       const p = item.payload as ComicSeriesPayload;
-      const existing = await db
-        .selectFrom("external_aliases")
-        .select("identity_id")
-        .where("provider", "=", "comicvine")
-        .where("namespace", "=", "comic-series")
-        .where("value", "=", p.comicVineId)
-        .executeTakeFirst();
-      if (existing) return "skipped";
-      const seriesId = await repos.comics.createSeries({
+      const [volume, other] = await comicVineSeriesTargets(db, p.comicVineId);
+      const linking = !volume && item.action === "merge" && p.linkScanned === true;
+      const existing = linking ? await linkScannedComics(db, repos, item, p) : volume;
+      if (other || (item.action === "merge" && (!existing || item.existingIdentityId !== existing)))
+        throw new Error("ComicVine volume mapping changed since preview. Review the series again.");
+      if (existing && item.action !== "merge") return "skipped";
+      const seriesId = existing ?? await repos.comics.createSeries({
         title: p.title,
         publisher: p.publisher,
         startYear: p.startYear,
@@ -1309,24 +1675,36 @@ async function applyItem(
         monitored: p.monitored,
         totalIssues: p.totalIssues,
       });
-      await repos.comics.addSeriesAlias(seriesId, "comicvine", "comic-series", p.comicVineId);
+      if (!existing) await repos.comics.addSeriesAlias(seriesId, "comicvine", "comic-series", p.comicVineId);
+      const additions = new Set(p.missingIdentifiers);
+      let added = 0;
       for (const issue of p.issues) {
+        if (existing) {
+          if (!additions.has(issue.identifier)) continue;
+          const [current, duplicate] = await repos.comics.matchingIssues(seriesId, issue.identifier);
+          if (duplicate) throw new Error("Comic issue identity is ambiguous. Review the series again.");
+          if (current) continue;
+        }
         const issueId = await repos.comics.upsertIssue(seriesId, {
           issueIdentifier: issue.identifier,
           title: issue.title,
           coverDate: issue.coverDate,
           storeDate: issue.storeDate,
           monitored: issue.monitored,
-        });
+        }, "insert");
+        added++;
+        if (/^(downloaded|snatched)$/i.test(issue.donorStatus ?? ""))
+          await repos.comics.holdForMylarScan(issueId, `${p.title} #${issue.identifier}`);
         if (issue.comicVineId) {
-          await repos.identities.setExternalAlias(issueId, {
+          const alias = await repos.identities.setExternalAlias(issueId, {
             provider: "comicvine",
             namespace: "comic-issue",
             value: issue.comicVineId,
           });
+          if (alias.conflictId) throw new Error("ComicVine issue already belongs to another issue. Review the volume.");
         }
       }
-      return "created";
+      return !existing ? "created" : linking || added ? "merged" : "skipped";
     }
 
     case "artist": {
@@ -1345,6 +1723,8 @@ async function applyItem(
           identityId = existing.identity_id;
         }
       }
+      const linking = identityId == null && item.action === "merge";
+      if (linking) identityId = await linkScannedArtist(db, repos.identities, item, p);
       const created = identityId == null;
       if (identityId == null) {
         identityId = await repos.music.createArtist({ name: p.name, monitored: p.monitored });
@@ -1357,19 +1737,29 @@ async function applyItem(
         }
       }
       // P1C: albums + tracks, keyed by MusicBrainz release-group id so a re-run adds only what is missing
-      const knownAlbums = new Set(
-        (
-          await db
-            .selectFrom("external_aliases")
-            .select("value")
-            .where("provider", "=", "musicbrainz")
-            .where("namespace", "=", "album")
-            .execute()
-        ).map((a) => a.value)
-      );
+      const knownAlbums = new Set<string>();
+      const albumIds = (p.albums ?? []).flatMap((album) => album.musicbrainzId ?? []);
+      for (let start = 0; start < albumIds.length; start += 500)
+        for (const row of await db
+          .selectFrom("external_aliases")
+          .select("value")
+          .where("provider", "=", "musicbrainz")
+          .where("namespace", "=", "album")
+          .where("value", "in", albumIds.slice(start, start + 500))
+          .execute())
+          knownAlbums.add(row.value);
       let added = 0;
       for (const album of p.albums ?? []) {
         if (album.musicbrainzId && knownAlbums.has(album.musicbrainzId)) continue;
+        if (album.musicbrainzId && album.existingAlbumId) {
+          await linkScannedAlbum(db, repos, identityId, album);
+          knownAlbums.add(album.musicbrainzId);
+          added++;
+          continue;
+        }
+        // An album without a release-group id cannot be told apart on a later run; only a new
+        // artist takes those, so a kept Lidarr never duplicates them.
+        if (!album.musicbrainzId && !created) continue;
         const { albumId } = await repos.music.addAlbum(identityId, {
           title: album.title,
           ...(album.releaseYear != null ? { releaseYear: album.releaseYear } : {}),
@@ -1399,19 +1789,61 @@ async function applyItem(
         }
         added++;
       }
-      return created ? "created" : added > 0 ? "merged" : "skipped";
+      return created ? "created" : linking || added > 0 ? "merged" : "skipped";
     }
 
     case "author": {
-      const p = item.payload as { name: string; monitored: boolean };
+      const p = item.payload as AuthorPayload;
       const existing = await db
         .selectFrom("authors")
         .select("identity_id")
         .where("name", "=", p.name)
         .executeTakeFirst();
-      if (existing) return "skipped";
-      await repos.books.createAuthor({ name: p.name, monitored: p.monitored });
-      return "created";
+      if (existing && item.action !== "merge") return "skipped";
+      const created = !existing;
+      const authorId =
+        existing?.identity_id ??
+        (await repos.books.createAuthor({ name: p.name, monitored: p.monitored }));
+      // Slice 6: the works a kept Readarr follows, keyed by title per author so a re-run adds only new ones.
+      const knownTitles = new Set(
+        (
+          await db
+            .selectFrom("works")
+            .select("title")
+            .where("author_identity_id", "=", authorId)
+            .execute()
+        ).map((row) => row.title.toLowerCase())
+      );
+      let added = 0;
+      for (const book of p.books ?? []) {
+        const key = book.title.toLowerCase();
+        if (knownTitles.has(key)) continue;
+        const workId = await repos.books.addWork(authorId, {
+          title: book.title,
+          ...(book.seriesName ? { seriesName: book.seriesName } : {}),
+          ...(book.year != null ? { firstPublishedYear: book.year } : {}),
+        });
+        if (!book.monitored)
+          await db.updateTable("works").set({ monitored: 0 }).where("identity_id", "=", workId).execute();
+        if (book.goodreadsId) {
+          const taken = await db
+            .selectFrom("external_aliases")
+            .select("identity_id")
+            .where("provider", "=", "goodreads")
+            .where("namespace", "=", "work")
+            .where("value", "=", book.goodreadsId)
+            .executeTakeFirst();
+          if (!taken)
+            await repos.identities.setExternalAlias(workId, {
+              provider: "goodreads",
+              namespace: "work",
+              value: book.goodreadsId,
+            });
+        }
+        knownTitles.add(key);
+        added++;
+      }
+      return created ? "created" : added > 0 ? "merged" : "skipped";
     }
 
     default:

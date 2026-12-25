@@ -1,16 +1,7 @@
-@import "@fontsource-variable/inter";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/jost";
 @import "@fontsource-variable/jetbrains-mono";
 @import "tailwindcss";
-
-/* VI095: one self-hosted display weight, only for media hero titles and the Home heading. */
-@font-face {
-  font-family: "Mediarr Display";
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url("../node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
 
 /*
  * Icons are ligatures, so a text fallback renders their names ("music_note") across the navigation.
@@ -27,60 +18,65 @@
 }
 
 /*
- * Mediarr presentation — inspected Stitch Cinematic Telemetry screens (design/stitch).
- * Dark is the default expression; light derives from the same semantic roles.
+ * Keten en zaal: hairlines instead of
+ * cards on a deep neutral base. Dark is the default expression; light derives from the same roles.
  */
 @theme {
-  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
-  /* UI + identifiers keep their two faces; VI095 adds one explicitly scoped display weight. */
-  --font-display: "Mediarr Display", "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Jost Variable", "Geist Variable", ui-sans-serif, sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
+  /* One light family: rank comes from size and ink, never from a heavy weight. */
+  --font-weight-light: 300;
+  --font-weight-normal: 400;
+  --font-weight-medium: 430;
+  --font-weight-semibold: 450;
+  --font-weight-bold: 450;
 
   /*
-   * One cool graphite family in four layers (design review 2026-11-06). Gold is the only warm
-   * colour on screen and means "you / the primary action"; warning is orange so it never reads
-   * as the brand. Every ink passes 4.5:1 on every surface (text-contrast.test.ts).
+   * Two colours on a deep neutral base. Gold belongs to the person: a choice, an action, focus.
+   * Cyan belongs to the system: running, finished, live. Coral appears only for a real warning or
+   * error. Every ink passes 4.5:1 on every surface (text-contrast.test.ts).
    */
-  --color-canvas: #0f1217;
-  --color-deep: #0b0d12;
-  --color-shell: #0b0d12;
-  --color-raised: #161a21;
-  --color-overlay: #1c212a;
-  --color-interactive: #242a35;
-  --color-ink: #e8ebf1;
-  --color-ink-2: #a3abbd;
-  --color-ink-3: #8b93a7;
-  --color-rule: rgb(255 255 255 / 0.07);
-  --color-rule-strong: rgb(255 255 255 / 0.13);
-  --color-highlight: rgb(255 255 255 / 0.06);
-  --color-accent: #f5c56b;
-  --color-accent-hover: #ffd68a;
-  --color-accent-pressed: #e0ad4f;
+  --color-canvas: #071315;
+  --color-deep: #050f11;
+  --color-shell: #071315;
+  --color-raised: #0b1a1d;
+  --color-overlay: #102226;
+  --color-interactive: #162c31;
+  --color-ink: #eef1ec;
+  --color-ink-2: #adbbb9;
+  --color-ink-3: #8a9c9b;
+  --color-rule: rgb(206 234 230 / 0.1);
+  --color-rule-strong: rgb(206 234 230 / 0.22);
+  --color-highlight: rgb(206 234 230 / 0.06);
+  --color-accent: #f0bd66;
+  --color-accent-hover: #f8d18a;
+  --color-accent-pressed: #d7a24b;
   --color-on-accent: #17120a;
-  --color-accent-container: #e0ad4f;
-  --color-accent-muted: color-mix(in oklab, #f5c56b 14%, transparent);
-  --color-success: #3fd68b;
-  --color-warning: #ff9142;
-  --color-danger: #ff6b6b;
-  --color-info: #6cb8ff;
-  --color-focus: #6cb8ff;
-  --color-state-downloading: #6cb8ff;
-  --color-state-seeding: #3fd68b;
-  --color-state-importing: #4fd1c5;
-  --color-state-wanted: #c792ea;
-  --color-state-blocked: #ff6b6b;
+  --color-accent-container: #d7a24b;
+  --color-accent-muted: color-mix(in oklab, #f0bd66 9%, transparent);
+  --color-success: #7cc7d8;
+  --color-warning: #f3a184;
+  --color-danger: #ff8568;
+  --color-info: #7cc7d8;
+  --color-focus: #f0bd66;
+  --color-state-downloading: #7cc7d8;
+  --color-state-seeding: #7cc7d8;
+  --color-state-importing: #7cc7d8;
+  --color-state-wanted: #a9b3c0;
+  --color-state-blocked: #ff8568;
   /* calendar domains — colour is never the only cue; a text label rides along */
-  --color-domain-movie: #ff8fa3;
-  --color-domain-episode: #4cc2ff;
-  --color-domain-comic: #ff8a5b;
-  --color-domain-podcast: #c792ea;
-  --color-domain-audiobook: #3ddc84;
-  --color-domain-book: #e3c77b;
+  --color-domain-movie: #b98fa0;
+  --color-domain-episode: #6fa9cc;
+  --color-domain-comic: #b9876b;
+  --color-domain-podcast: #a893c4;
+  --color-domain-audiobook: #7fb89a;
+  --color-domain-book: #b5aa8c;
   /* VI098: the rest of the fixed chart palette (lib/chart-palette.ts). Never gold: gold means action. */
-  --color-chart-music: #9d8cff;
-  --color-chart-book: #6fd3d0;
-  --color-chart-game: #b3e05a;
-  --color-chart-creator: #93a4b8;
+  --color-chart-music: #8f93c8;
+  --color-chart-book: #6fb3b1;
+  --color-chart-game: #9db37c;
+  --color-chart-creator: #8d9db0;
   --color-chart-other: #6b7385;
 
   /* Relative type follows browser/system text preferences, including 200% text.
@@ -90,28 +86,31 @@
   --text-ui: 0.8125rem; /* controls and dense reading text */
   --text-body: 0.875rem; /* running text */
   --text-title: 1rem; /* panel and dialog titles */
-  --text-heading: 1.375rem; /* page titles */
-  --text-display: clamp(1.75rem, 2.2vw + 0.75rem, 2.75rem); /* detail hero titles */
-  --text-stat: 1.75rem; /* key figures, always tabular */
+  --text-heading: 1.875rem; /* page titles */
+  --text-wordmark: 1.375rem; /* the name beside the mark */
+  --text-heading--line-height: 2.25rem;
+  --text-display: clamp(2rem, 4.6vw, 4.5rem); /* the stage title of a detail page */
+  --text-stat: 2.25rem; /* key figures, always tabular */
   --text-reading: 1.125rem; /* VI053: long-form reading such as lyrics */
   --text-reading--line-height: 1.7;
-  --text-stat--line-height: 2rem;
-  --text-display--line-height: 1.08;
+  --text-stat--line-height: 2.25rem;
+  --text-display--line-height: 1.02;
 
   /* One tracking per role: uppercase section labels only. */
-  --tracking-label: 0.08em;
+  --tracking-label: 0.12em;
 
-  --radius-control: 6px; /* buttons, inputs, chips */
-  --radius-poster: 8px; /* artwork */
-  --radius-panel: 10px; /* cards, panels */
-  --radius-sheet: 14px; /* dialogs, sheets, popovers */
+  --radius-control: 2px; /* buttons, inputs, chips */
+  --radius-poster: 2px; /* artwork */
+  --radius-panel: 2px; /* cards, panels */
+  --radius-sheet: 4px; /* dialogs, sheets, popovers */
 
-  /* Depth: e1 cards at rest, e2 hover and sticky headers, e3 menus, e4 dialogs. */
-  --shadow-e1: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 1px 2px rgb(0 0 0 / 0.35), 0 0 0 1px rgb(255 255 255 / 0.05);
-  --shadow-e2: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 2px 4px rgb(0 0 0 / 0.3), 0 6px 16px -4px rgb(0 0 0 / 0.45), 0 0 0 1px rgb(255 255 255 / 0.06);
-  --shadow-e3: inset 0 1px 0 rgb(255 255 255 / 0.07), 0 4px 8px rgb(0 0 0 / 0.35), 0 16px 36px -8px rgb(0 0 0 / 0.6), 0 0 0 1px rgb(255 255 255 / 0.08);
-  --shadow-e4: inset 0 1px 0 rgb(255 255 255 / 0.08), 0 8px 16px rgb(0 0 0 / 0.4), 0 28px 72px -12px rgb(0 0 0 / 0.72), 0 0 0 1px rgb(255 255 255 / 0.09);
-  --shadow-glow-accent: 0 0 0 1px color-mix(in oklab, var(--color-accent) 55%, transparent), 0 8px 28px -6px color-mix(in oklab, var(--color-accent) 35%, transparent);
+  /* Depth is a light strip on the top edge plus a hairline. Only what truly lies above the page
+     (menus e3, dialogs e4) casts a shadow. */
+  --shadow-e1: inset 0 1px 0 rgb(206 234 230 / 0.05);
+  --shadow-e2: inset 0 1px 0 rgb(206 234 230 / 0.08), 0 1px 0 rgb(206 234 230 / 0.1);
+  --shadow-e3: inset 0 1px 0 rgb(206 234 230 / 0.1), 0 0 0 1px rgb(206 234 230 / 0.14), 0 14px 32px -12px rgb(0 0 0 / 0.7);
+  --shadow-e4: inset 0 1px 0 rgb(206 234 230 / 0.12), 0 0 0 1px rgb(206 234 230 / 0.16), 0 24px 60px -16px rgb(0 0 0 / 0.8);
+  --shadow-glow-accent: inset 0 0 0 1px var(--color-accent);
 
   /* Motion: exits run at about 70% of enters; nothing interactive exceeds 300 ms. */
   --dur-instant: 90ms;
@@ -132,12 +131,12 @@
 
 @media (prefers-color-scheme: light) {
   :root {
-    --color-canvas: #f4f5f8;
-    --color-deep: #eceef3;
-    --color-shell: #eceef3;
-    --color-raised: #ffffff;
+    --color-canvas: #eff4f2;
+    --color-deep: #e3eae8;
+    --color-shell: #eff4f2;
+    --color-raised: #f7faf9;
     --color-overlay: #ffffff;
-    --color-interactive: #e9ecf2;
+    --color-interactive: #dfe8e6;
     --color-ink: #141a24;
     --color-ink-2: #465265;
     --color-ink-3: #5a6476;
@@ -147,25 +146,25 @@
     --color-accent-hover: #74540f;
     --color-accent-pressed: #5f440b;
     --color-on-accent: #ffffff;
-    --color-focus: #0b6bb0;
-    --shadow-e1: 0 0 0 1px rgb(16 24 40 / 0.06), 0 1px 2px rgb(16 24 40 / 0.06);
-    --shadow-e2: 0 0 0 1px rgb(16 24 40 / 0.06), 0 2px 4px rgb(16 24 40 / 0.06), 0 6px 16px -4px rgb(16 24 40 / 0.1);
+    --color-focus: #795a1f;
+    --shadow-e1: inset 0 1px 0 rgb(255 255 255 / 0.9);
+    --shadow-e2: inset 0 1px 0 rgb(255 255 255 / 0.9), 0 1px 0 rgb(16 24 40 / 0.1);
     --shadow-e3: 0 0 0 1px rgb(16 24 40 / 0.07), 0 4px 8px rgb(16 24 40 / 0.06), 0 16px 36px -8px rgb(16 24 40 / 0.18);
     --shadow-e4: 0 0 0 1px rgb(16 24 40 / 0.08), 0 8px 16px rgb(16 24 40 / 0.08), 0 28px 72px -12px rgb(16 24 40 / 0.28);
     --color-accent: #795a1f;
     --color-accent-container: #795a1f;
     --color-accent-muted: #795a1f22;
-    --color-success: #157a42;
+    --color-success: #0d6678;
     /* 4.6:1 or better on every light surface (WCAG AA for small text) */
-    --color-warning: #9a5f00;
+    --color-warning: #9c4a22;
     /* 4.5:1 or better for small text on danger-tinted (bg-danger/10) alerts on every light surface */
-    --color-danger: #b42338;
-    --color-info: #0875b3;
-    --color-state-downloading: #0875b3;
-    --color-state-seeding: #157a42;
-    --color-state-importing: #11807c;
-    --color-state-wanted: #8b4fc4;
-    --color-state-blocked: #c92c44;
+    --color-danger: #b03218;
+    --color-info: #0d6678;
+    --color-state-downloading: #0d6678;
+    --color-state-seeding: #0d6678;
+    --color-state-importing: #0d6678;
+    --color-state-wanted: #465265;
+    --color-state-blocked: #b03218;
     --color-domain-movie: #b4235a;
     --color-domain-episode: #0875b3;
     --color-domain-comic: #c9561f;
@@ -195,7 +194,7 @@ body,
 }
 
 html {
-  scroll-padding-bottom: calc(var(--keyboard-inset, 0px) + env(safe-area-inset-bottom, 0px) + 5rem);
+  scroll-padding-bottom: calc(var(--keyboard-inset, 0px) + var(--strip-height) + 4rem);
 }
 
 body {
@@ -948,5 +947,254 @@ kbd {
   }
 }
 
-/* Secondary normal-weight years/labels inside a display title keep the regular UI face. */
-.font-display .font-normal { font-family: var(--font-sans); }
+
+/*
+ * The room light: one soft glow behind the page that follows the state of the system
+ * (lib/ambient.ts sets data-system on the root). Cyan while work runs, coral while something fails,
+ * almost nothing at rest. It never sits above content and never takes a pointer.
+ */
+@property --amb {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+:root {
+  --amb: color-mix(in oklab, var(--color-ink-3) 9%, transparent);
+  transition: --amb 900ms var(--ease-standard);
+}
+:root[data-system="running"] {
+  --amb: color-mix(in oklab, var(--color-info) 15%, transparent);
+}
+:root[data-system="failing"] {
+  --amb: color-mix(in oklab, var(--color-danger) 13%, transparent);
+}
+.app-ambient {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: var(--breath, 1);
+  background: radial-gradient(62% 52% at var(--ambient-x, 50%) 0, var(--amb), transparent 74%);
+}
+
+.live-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: var(--breath, 1);
+}
+
+/* Motion switched off in Mediarr itself: the loop no longer exists and CSS motion ends at once. */
+:root[data-motion="off"] {
+  --motion-rise: 0px;
+  --motion-nudge: 0px;
+  --motion-press: 1;
+  --motion-lift: 0px;
+}
+:root[data-motion="off"],
+:root[data-motion="off"] *,
+:root[data-motion="off"] *::before,
+:root[data-motion="off"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0s !important;
+  scroll-behavior: auto !important;
+}
+
+/* High contrast, for a bright room or a projector. */
+:root[data-contrast="high"] {
+  --color-canvas: #000000;
+  --color-deep: #000000;
+  --color-shell: #000000;
+  --color-raised: #0a0b0d;
+  --color-overlay: #101216;
+  --color-interactive: #1c2026;
+  --color-ink: #ffffff;
+  --color-ink-2: #dde3ea;
+  --color-ink-3: #c3ccd6;
+  --color-rule: rgb(255 255 255 / 0.32);
+  --color-rule-strong: rgb(255 255 255 / 0.58);
+}
+:root[data-contrast="high"] .app-ambient {
+  display: none;
+}
+@media (prefers-color-scheme: light) {
+  :root[data-contrast="high"] {
+    --color-canvas: #ffffff;
+    --color-deep: #ffffff;
+    --color-shell: #ffffff;
+    --color-raised: #ffffff;
+    --color-overlay: #ffffff;
+    --color-interactive: #e6e9ed;
+    --color-ink: #000000;
+    --color-ink-2: #1c242f;
+    --color-ink-3: #333d4a;
+    --color-rule: rgb(0 0 0 / 0.36);
+    --color-rule-strong: rgb(0 0 0 / 0.62);
+  }
+}
+
+/*
+ * The fixed strip and the space the page keeps for it. Anything else that sits at the bottom edge
+ * (save bars, the tour card) measures from its top.
+ */
+:root {
+  --strip-height: calc(2.5rem + env(safe-area-inset-bottom, 0px));
+  --bottom-nav-height: var(--strip-height);
+}
+
+/*
+ * The chain figure: five stations on an M, the same shape as the mark (lib/chain-figure.ts). The
+ * line is drawn once behind the list; every station hangs a diamond on its own corner and starts
+ * its text on one shared row below the figure.
+ */
+.chain-figure {
+  --amp: 1.75rem;
+  position: relative;
+  padding-top: 5px;
+}
+.chain-figure.title-path { --amp: 1.25rem; }
+.chain-figure > ol > li:nth-child(1) { --y: 1; }
+.chain-figure > ol > li:nth-child(2) { --y: 0; }
+.chain-figure > ol > li:nth-child(3) { --y: 0.5; }
+.chain-figure > ol > li:nth-child(4) { --y: 0; }
+.chain-figure > ol > li:nth-child(5) { --y: 1; }
+.chain-line {
+  position: absolute;
+  top: 5px;
+  left: 4px;
+  width: 80%;
+  height: var(--amp);
+  pointer-events: none;
+}
+.chain-line > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.chain-line line {
+  stroke: var(--color-rule-strong);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
+.chain-line line[data-walked] { stroke: var(--color-ink-3); }
+.chain-line line[data-lit] { stroke: color-mix(in oklab, var(--color-info) 70%, transparent); }
+/* A light that travels along a line while the work behind that line runs (lib/ambient.ts). */
+.travelling-light {
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  margin: -2.5px;
+  border-radius: 50%;
+  left: calc((var(--i) + var(--travel, 0)) * 25%);
+  top: calc((var(--from) + var(--rise) * var(--travel, 0)) * 100%);
+  background: var(--color-info);
+  box-shadow: 0 0 12px 3px color-mix(in oklab, var(--color-info) 45%, transparent);
+  opacity: var(--travel-light, 0);
+}
+.station {
+  padding-top: calc(var(--amp) + 0.875rem);
+}
+.station::before {
+  content: "";
+  position: absolute;
+  top: calc(var(--y) * var(--amp) - 4px);
+  left: 0;
+  width: 8px;
+  height: 8px;
+  rotate: 45deg;
+  border: 1px solid var(--color-ink-3);
+  background: var(--color-canvas);
+}
+.station[data-running]::before {
+  border-color: var(--color-info);
+}
+.station[data-done]::before {
+  border-color: var(--color-ink-2);
+  background: var(--color-ink-2);
+}
+.station[aria-current]::before {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+}
+.station[data-alert]::before {
+  border-color: var(--color-warning);
+  background: var(--color-warning);
+}
+.station[data-alert][aria-current="page"]::before {
+  background: var(--color-accent);
+}
+@media (hover: hover) and (min-width: 768px) {
+  .station-note {
+    opacity: 0;
+  }
+  .station[aria-current] .station-note,
+  .station[data-alert] .station-note,
+  .station:hover .station-note,
+  .station:focus-visible .station-note {
+    opacity: 1;
+    transition: opacity var(--dur-quick) var(--ease-standard);
+  }
+}
+
+/* The mark: the chain drawn small. Gold by default; a station at work or in trouble shows it. */
+.brand-mark polyline {
+  fill: none;
+  stroke: var(--color-ink-2);
+  stroke-width: 1.1;
+}
+.brand-mark path { fill: var(--color-accent); }
+.brand-mark path[data-running] { fill: var(--color-info); }
+.brand-mark path[data-alert] { fill: var(--color-warning); }
+
+/* Titles and figures speak in the title face; everything you read or operate stays in Geist. */
+h1,
+.text-stat { font-family: var(--font-display); }
+
+/*
+ * One corner cut at the angle of the mark, on artwork and on the main action only. A browser
+ * without corner-shape keeps the plain corner; outline and border follow the cut by themselves.
+ */
+@supports (corner-shape: bevel) {
+  .cut-corner { border-top-right-radius: 9px; corner-top-right-shape: bevel; }
+  .rounded-poster { border-top-right-radius: 16px; corner-top-right-shape: bevel; }
+}
+
+/* Without artwork a title gets a title card: the name in the title face on a slope of light. */
+.title-card {
+  background: linear-gradient(155deg, var(--color-interactive), var(--color-raised) 58%, var(--color-deep));
+}
+
+/* Signing in happens in the room itself, not in a box on top of it. */
+.login-form { padding: 2rem 0; }
+
+/* The introduction is a bar above the strip; the page keeps room to scroll clear of it. */
+:root:has([data-shell-intro]) .app-content {
+  padding-bottom: 12rem;
+}
+
+/* A section label already draws the line its first panel would repeat. */
+.section-label + section {
+  border-top: 0;
+}
+
+/* Headings and sections take focus after navigation so a screen reader starts there; they are no control. */
+h1:focus,
+section[tabindex="-1"]:focus,
+div[tabindex="-1"]:not([role]):focus {
+  outline: none;
+}
+
+/* Every page starts on the same left edge as the chain above it. */
+@media (min-width: 768px) {
+  .app-content[data-content-layout="fluid"] > .mx-auto,
+  .app-content[data-content-layout="wide"] > .mx-auto,
+  .station-chain {
+    padding-inline: 1.5rem !important;
+  }
+}

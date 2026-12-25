@@ -1,3 +1,5 @@
+import { failureText } from "../lib/connection.js";
+import { detailLoadState } from "../lib/detail-load-state.js";
 import { MusicPlayCountCoverage } from "../components/MusicPlayCountCoverage.js";
 import { applicationReason } from "../i18n/application-message.js";
 import type { DetailActivity } from "@mediarr/contracts";
@@ -755,14 +757,16 @@ export function ArtistDetailPage() {
       }),
   });
 
-  if (detail.isPending)
-    return <div className="mx-auto px-5 py-10 text-ink-3 md:px-6 2xl:px-4">{t("artistDetailPage.loadingArtist")}</div>;
-  if (detail.isError)
+  // A failed background refresh keeps the artist on screen with a retry, instead of replacing it.
+  const loadState = detailLoadState(detail);
+  if (loadState === "failed")
     return (
       <div className="mx-auto px-5 py-8 md:px-6 2xl:px-4">
         <QueryErrorState error={detail.error} onRetry={() => void detail.refetch()} code="ARTIST" />
       </div>
     );
+  if (loadState === "loading" || !detail.data)
+    return <div className="mx-auto px-5 py-10 text-ink-3 md:px-6 2xl:px-4">{t("artistDetailPage.loadingArtist")}</div>;
   const { artist } = detail.data;
   const albums = sortBySize(
     detail.data.albums,
@@ -791,6 +795,17 @@ export function ArtistDetailPage() {
   return (
     <div className="px-4 pb-16 md:px-5">
       <Breadcrumb items={[{ label: t("nav.music"), href: "/music" }, { label: artist.name }]} />
+      {loadState === "stale" && (
+        <div
+          role="alert"
+          className="mt-3 flex flex-wrap items-center justify-between gap-2 border-l-2 border-danger bg-danger/5 px-3 py-2 text-meta text-ink-2"
+        >
+          <span>{t("artistDetailPage.refreshFailed", { reason: failureText(detail.error) })}</span>
+          <Button variant="secondary" onClick={() => void detail.refetch()} disabled={detail.isFetching}>
+            {t("common.retry")}
+          </Button>
+        </div>
+      )}
       <DetailHero
         gutter="standard"
         title={artist.name}

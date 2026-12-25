@@ -15,6 +15,7 @@ import { buildApp } from "./app.js";
 import { createRuntime, type Runtime } from "./services/runtime.js";
 import { createUser } from "./services/users.js";
 import * as radarrLinksRules from "./routes/radarrLinksRules.js";
+import * as sourceLinks from "./services/sourceLinks.js";
 
 let app: FastifyInstance;
 let ctx: TestDbContext;
@@ -273,6 +274,25 @@ it("reviews and applies only the enabled Sonarr release restriction in Observe",
     expect(rules).toEqual([{ name: "Sonarr active witness (reject)", scope_id: "series", enabled: 1 }]);
   } finally {
     linksRulesFixture = null;
+  }
+});
+
+it("reviews Sonarr without a typed key only through a kept source link", async () => {
+  const db = ctx.handle.db;
+  await runtime.mode.setObserve(true);
+  const url = "/api/v1/migration/sonarr/links-rules/preview";
+  const keyless = () => app.inject({ method: "POST", url, headers: { cookie }, payload: { url: donorUrl } });
+  const refused = await keyless();
+  expect(refused.statusCode, refused.body).toBe(409);
+  expect(refused.json().message).toMatch(/keep this Sonarr as a source/);
+  const kept = vi.spyOn(sourceLinks, "keptSourceKey").mockResolvedValue(apiKey);
+  try {
+    const preview = await keyless();
+    expect(preview.statusCode, preview.body).toBe(200);
+    expect(preview.body).not.toContain(apiKey);
+    expect(kept).toHaveBeenCalledWith(db, runtime.secretBox, "sonarr", donorUrl);
+  } finally {
+    kept.mockRestore();
   }
 });
 

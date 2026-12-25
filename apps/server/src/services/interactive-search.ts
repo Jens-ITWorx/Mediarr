@@ -548,9 +548,23 @@ export class InteractiveSearchService {
       assertPilotActor?: () => Promise<void>;
       /** Outside the adult scope: a withheld 6000–6999 release can never be selected. */
       hideAdultReleases?: boolean;
+      /**
+       * Operator override (Radarr/Sonarr "grab anyway"): the exact rejection reasons the operator
+       * saw and accepted. It only applies while the release is refused for exactly those reasons;
+       * blocks, the blocklist and every other fence still hold.
+       */
+      override?: { reasons: string[] };
     } = {}
   ): Promise<AcquireCandidateResult> {
     const correlationId = options.correlationId ?? randomUUID();
+    const refusalReasons = (item: { pending: boolean; rejections: string[] }) =>
+      item.pending && !item.rejections.length ? ["delay profile window is still active"] : item.rejections;
+    const overridden = (item: { accepted: boolean; pending: boolean; rejections: string[] }) => {
+      if (!options.override) return false;
+      const seen = [...new Set(options.override.reasons)].sort();
+      const now = [...new Set(refusalReasons(item))].sort();
+      return now.length > 0 && JSON.stringify(seen) === JSON.stringify(now);
+    };
     const reviewed = options.videoComparisonReview ? videoComparisonReviewSchema.parse(options.videoComparisonReview) : null;
     const comparisonInput = reviewed ? { resourceRef, attemptId: expectedAttemptId, snapshotId: reviewed.snapshotId, configFingerprint: reviewed.configFingerprint, ...(options.representationTag ? { representationTag: options.representationTag } : {}), ...(options.representationSlotKey ? { representationSlotKey: options.representationSlotKey } : {}) } : null;
     const assertComparison = async () => {
@@ -708,11 +722,15 @@ export class InteractiveSearchService {
         reason: "evaluation_missing",
       };
     }
-    if (!candidate.accepted || candidate.pending || candidate.rejections.length) {
-      const reasons =
-        candidate.pending && !candidate.rejections.length
-          ? ["delay profile window is still active"]
-          : candidate.rejections;
+    const refused = !candidate.accepted || candidate.pending || candidate.rejections.length > 0;
+    if (refused && overridden(candidate)) {
+      await this.runtime.events.append("search.interactive_override", {
+        correlationId,
+        resourceRef,
+        payload: { groupKey, attemptId: search.attemptId, snapshotId: decision.snapshotId, reasons: refusalReasons(candidate) },
+      });
+    } else if (refused) {
+      const reasons = refusalReasons(candidate);
       await refuse(candidate.pending ? "pending" : "rejected", {
         attemptId: search.attemptId,
         snapshotId: decision.snapshotId,
@@ -792,7 +810,9 @@ export class InteractiveSearchService {
             const captured = selected ? await captureVideoUpgradeAdmission(this.db, target.target, current.policy, selected, durable.representationSlotKey, durable.representationSlotId) : null;
             videoUpgradeWitness = matchingVideoUpgradeAdmission(captured, target.target, current.policy, selected);
             return Boolean(
-              selected?.accepted && !selected.pending && selected.rejections.length === 0
+              selected &&
+                ((selected.accepted && !selected.pending && selected.rejections.length === 0) ||
+                  overridden(selected))
             );
           } catch {
             return false;

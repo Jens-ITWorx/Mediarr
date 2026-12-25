@@ -106,7 +106,7 @@ export type StallPauseOutcome =
   | "failed";
 
 export type StallReplaceResult =
-  | { status: "skipped"; reason: "disabled" | "not_stalled" | "no_item" }
+  | { status: "skipped"; reason: "disabled" | "not_stalled" | "no_item" | "superseded" }
   // FE069 covers stalled downloads; "Redownload failed" covers a client-reported failure.
   | {
       status: "replaced" | "exhausted";
@@ -117,9 +117,39 @@ export type StallReplaceResult =
 
 interface Deps {
   recovery: Pick<RecoveryService, "recordFailure" | "scheduleRehunt">;
-  enqueueSearch: (input: { resourceRef: string; representationSlot: string | null; grabId: string }) => Promise<string>;
+  enqueueSearch: (input: { resourceRef: string; representationSlot: string | null; grabId: string }, tx: Db) => Promise<string>;
   pause: (grabId: string) => Promise<StallPauseOutcome>;
   log: (payload: Record<string, unknown>, resourceRef: string) => Promise<void>;
+}
+
+/**
+ * An immediate replacement and the periodic sweep share one durable attempt. Only the worker
+ * that consumes its due time may enqueue, and admission failure rolls both changes back.
+ * The counter stays intact so repeated failures still reach the recovery ceiling.
+ */
+export async function queueRehuntOnce(
+  db: Db,
+  attempt: { resourceRef: string; representation: string | null; attempts: number; nextAttemptAt?: string },
+  enqueue: (tx: Db) => Promise<string>
+): Promise<string | null> {
+  return db.transaction().execute(async (tx) => {
+    const now = nowIso();
+    let update = tx
+      .updateTable("recovery_rehunts")
+      .set({ next_attempt_at: null, updated_at: now })
+      .where("resource_ref", "=", attempt.resourceRef)
+      .where("attempts", "=", attempt.attempts)
+      .where("exhausted_at", "is", null)
+      .where("representation", attempt.representation === null ? "is" : "=", attempt.representation);
+    // Early dispatch requires the exact deadline returned by scheduleRehunt. A sweep only
+    // claims a still-due row, even if a replacement won after the sweep read its snapshot.
+    update = attempt.nextAttemptAt === undefined
+      ? update.where("next_attempt_at", "<=", now)
+      : update.where("next_attempt_at", "=", attempt.nextAttemptAt);
+    const result = await update.executeTakeFirst();
+    if (Number(result.numUpdatedRows) !== 1) return null;
+    return enqueue(tx);
+  });
 }
 
 /** The stall-replace decision, kept free of HTTP and client code so it is tested directly. */
@@ -162,13 +192,17 @@ export async function replaceStalledDownload(db: Db, grabId: string, deps: Deps)
     reason,
     category: failure === "stalled" ? "stalled" : "unknown",
   });
-  const jobId = scheduled.exhausted
-    ? null
-    : await deps.enqueueSearch({
-        resourceRef,
-        representationSlot: target.representation_slot_key ?? null,
-        grabId: target.id,
-      });
+  let jobId: string | null = null;
+  if (!scheduled.exhausted) {
+    if (!scheduled.nextAttemptAt) return { status: "skipped", reason: "superseded" };
+    const representation = target.representation_slot_key ?? null;
+    jobId = await queueRehuntOnce(
+      db,
+      { resourceRef, representation, attempts: scheduled.attempts, nextAttemptAt: scheduled.nextAttemptAt },
+      (tx) => deps.enqueueSearch({ resourceRef, representationSlot: representation, grabId: target.id }, tx)
+    );
+    if (jobId === null) return { status: "skipped", reason: "superseded" };
+  }
   const result = {
     status: scheduled.exhausted ? ("exhausted" as const) : ("replaced" as const),
     pause,

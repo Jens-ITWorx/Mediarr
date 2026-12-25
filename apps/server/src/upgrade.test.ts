@@ -2,6 +2,7 @@ import {
   copyFileSync,
   existsSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -22,6 +23,12 @@ import { MovieRepository } from "@mediarr/domain";
 import { restoreDrill, verifyBackup } from "./services/backup.js";
 import { prepareDatabase } from "./services/upgrade.js";
 import * as backupService from "./services/backup.js";
+import {
+  readRollbackPoint,
+  ROLLBACK_POINT_FILE,
+  ROLLBACK_POINT_MAX_AGE_MS,
+  writeRollbackPoint,
+} from "./services/rollbackPoint.js";
 
 /** Migration-safe upgrade path (M16): pre-backup, downgrade refusal, migration lock. */
 
@@ -85,6 +92,49 @@ describe("prepareDatabase", () => {
       handle.db
     );
     expect(Number(applied.rows[0]!.n)).toBe(Object.keys(migrations).length);
+  });
+
+  /** A start whose migration failed left this snapshot and point behind (the schema rolled back). */
+  async function failedAttemptLeftBehind(createdAt?: string): Promise<string> {
+    const names = Object.keys(migrations).sort();
+    await applyFirst(names.length - 1);
+    const previous = createSqliteDb(dbPath);
+    const backup = await backupService.createBackup(previous.db, config());
+    await previous.destroy();
+    writeRollbackPoint(config(), {
+      backupName: backup.name,
+      appliedBefore: names.slice(0, -1),
+      pending: names.slice(-1),
+    });
+    if (createdAt) {
+      const file = path.join(tmp, ROLLBACK_POINT_FILE);
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), createdAt }));
+    }
+    return backup.name;
+  }
+
+  const snapshots = () =>
+    readdirSync(path.join(tmp, "backups")).filter((name) => name.endsWith(".db"));
+
+  it("a restart after a failed migration reuses its snapshot instead of adding another backup", async () => {
+    const previous = await failedAttemptLeftBehind();
+    const before = snapshots();
+    handle = createSqliteDb(dbPath);
+    const report = await prepareDatabase(handle, config());
+    expect(report.backupName).toBe(previous);
+    expect(snapshots()).toEqual(before);
+    expect(readRollbackPoint(config())?.backupName).toBe(previous);
+  });
+
+  it("an old snapshot for the same pending set is not reused", async () => {
+    const previous = await failedAttemptLeftBehind(
+      new Date(Date.now() - ROLLBACK_POINT_MAX_AGE_MS - 60_000).toISOString()
+    );
+    handle = createSqliteDb(dbPath);
+    const report = await prepareDatabase(handle, config());
+    expect(report.backupName).toMatch(/^backup-/);
+    expect(report.backupName).not.toBe(previous);
+    expect(readRollbackPoint(config())?.backupName).toBe(report.backupName);
   });
 
   it("REFUSES to start against a newer schema (downgrade guard)", async () => {

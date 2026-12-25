@@ -38,6 +38,7 @@ import {
   audioResult,
 } from "./domain-import-handlers.js";
 import { createAcquisitionTargetRegistry } from "./domain-target-handlers.js";
+import type { MusicAlbumAcquisitionPorts } from "./music-album.js";
 import { createHash, randomUUID } from "node:crypto";
 import fsp from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
@@ -79,7 +80,8 @@ import {
   infohashFromMagnet,
   infohashFromTorrentFile,
   isDispatchRejection,
-  mergeObligations,
+  grabSeedObligations,
+  seedGoalFromContract,
   SeedContractStore,
   type AddDownloadInput,
   type AddDownloadResult,
@@ -95,6 +97,7 @@ import {
   targetContainmentVerifier,
   WorkbenchPathError,
   type ContainedMapping,
+  type ExternalArchiveTool,
   type Recycler,
   type TargetContainmentEvidence,
 } from "@mediarr/storage";
@@ -148,6 +151,8 @@ import { excludeBlocklisted } from "./blocklist.js";
 import {
   classifySidecar,
   ImportExecutor,
+  INTERRUPTED_EXECUTION,
+  markImportInterrupted,
   planImport,
   reconcileImportedFiles,
   type ImportPlan,
@@ -235,6 +240,8 @@ export interface OrchestratorDeps {
   filesystemWriteCapability: () => Promise<EffectCapability | null>;
   domainImportMetadataCapability?: (transaction: Db) => Promise<EffectCapability | null>;
   domainImportStageRoot?: string;
+  /** Opens RAR comics (.cbr) so a download can be checked before it is placed. */
+  comicArchiveTool?: ExternalArchiveTool;
   /** Pinned Book materialization and metadata fulfillment share current transaction-bound authority. */
   bookImportMetadataCapability?: (transaction?: Db) => Promise<EffectCapability | null>;
   audiobookImportMetadataCapability?: (transaction?: Db) => Promise<EffectCapability | null>;
@@ -282,10 +289,13 @@ export interface OrchestratorDeps {
   namingEngine?: NamingEngine;
   /** ffprobe analysis of a file for the MediaInfo naming tokens; absent leaves them empty */
   analyzeMedia?: (filePath: string) => Promise<unknown>;
-  /** fetches .torrent/.nzb bytes so deterministic infohash identity is available at add */
+  /**
+   * fetches .torrent/.nzb bytes so deterministic infohash identity is available at add; the
+   * indexer decides how its own links open (login session, or through the release's page)
+   */
   fetchReleaseFile?: (
     url: string,
-    options?: { captureMagnet: true }
+    options: { indexerId: string; captureMagnet?: true }
   ) => Promise<Uint8Array | { magnetUrl: string } | { rejected: string }>;
   /** Resolve the reporting client's filesystem view into one registered, canonically-contained root. */
   resolveDownloadOutputPath: (
@@ -330,8 +340,15 @@ export interface OrchestratorDeps {
   userSeedPolicy?: { minRatio?: number | null; minSeedTimeSeconds?: number | null };
   /** loads a DecisionPolicy for a slot's quality profile (M18); absent → single-representation only */
   loadPolicyForProfile?: (qualityProfileId: string, db?: Db) => Promise<DecisionPolicy>;
+  /** The default quality profile's policy, for imports whose series names no slot profile. */
+  loadDefaultPolicy?: (db?: Db) => Promise<DecisionPolicy>;
   /** Current Book policy authority: NULL follows the current default, explicit IDs never fall back. */
   loadCurrentBookPolicy?: (qualityProfileId: string | null) => Promise<DecisionPolicy>;
+  /**
+   * Music albums (`album:<id>`) through indexers and download clients. The server composes the
+   * music library's wanted state and the journaled music import; absent, album acquisition refuses.
+   */
+  musicAlbum?: MusicAlbumAcquisitionPorts;
   /** durable, governed Books provider enrichment; scheduled only after a canonical import succeeds */
   enqueueBookEnrichment?: (input: {
     workIdentityId: string;
@@ -387,6 +404,8 @@ export interface ImportResult {
   importedFiles: string[];
   replacedFiles: string[];
   reason: string | null;
+  /** The journal failed while the grab stayed active: the same import may be attempted again. */
+  retryable?: true;
 }
 
 /**
@@ -443,9 +462,12 @@ export class AcquisitionOrchestrator {
     this.#importHandlers = createAcquisitionImportRegistry(deps, {
       isSeedingSource: (grab) => this.#isSeedingSource(grab),
       markGrabFailed: (grab, reason) => this.#markGrabFailed(grab, reason),
+      payloadFiles: (outputPath, sourceRoot) => collectContainedPayloadFiles(outputPath, sourceRoot),
     });
-    this.#targetHandlers = createAcquisitionTargetRegistry(deps.db, () =>
-      this.#intentAdapters.currentAudio()
+    this.#targetHandlers = createAcquisitionTargetRegistry(
+      deps.db,
+      () => this.#intentAdapters.currentAudio(),
+      deps.musicAlbum
     );
     this.#movies = new MovieRepository(deps.db);
     this.#series = new SeriesRepository(deps.db);
@@ -1499,8 +1521,9 @@ export class AcquisitionOrchestrator {
     absoluteEpisodes: readonly number[] = []
   ): Promise<{ episodeId: string } | { skip: string | null }> {
     if (candidates.length === 0) return { skip: null };
+    const dated = candidates.filter((candidate) => year != null && candidate.year === year);
     const series =
-      candidates.find((candidate) => year != null && candidate.year === year) ??
+      (dated.length === 1 ? dated[0] : undefined) ??
       (candidates.length === 1 && (year == null || candidates[0]!.year == null)
         ? candidates[0]
         : undefined);
@@ -1551,6 +1574,8 @@ export class AcquisitionOrchestrator {
         return { skip: "not every provider-mapped episode is monitored" };
       return { episodeId: mapped.sort(([, a], [, b]) => a.episode - b.episode)[0]![0] };
     }
+    if (absoluteEpisodes.length && !seasons.length)
+      return this.#rssAbsoluteEpisode(series.identityId, absoluteEpisodes);
     if (absoluteEpisodes.length || seasons.length !== 1)
       return { skip: "multi-season episode release refused: it cannot map to one season" };
     const wanted = [...new Set(episodes)].sort((a, b) => a - b);
@@ -1572,6 +1597,62 @@ export class AcquisitionOrchestrator {
         skip: "multi-episode release refused: not every episode it carries is a known monitored episode",
       };
     return { episodeId: byNumber.get(wanted[0]!)! };
+  }
+
+  /**
+   * An absolute-numbered (anime) release on an aired-order series. Each number resolves through the
+   * episode's absolute number or its scene absolute number to exactly one episode; a number that
+   * names two episodes is ambiguous and refused. The release maps to its first episode only when
+   * every episode it carries is known, monitored and in one season, as for SxxEyy releases.
+   */
+  async #rssAbsoluteEpisode(
+    seriesId: string,
+    absoluteEpisodes: readonly number[]
+  ): Promise<{ episodeId: string } | { skip: string | null }> {
+    const wanted = [...new Set(absoluteEpisodes)].sort((a, b) => a - b);
+    const [provider, scene] = await Promise.all([
+      this.deps.db
+        .selectFrom("episodes")
+        .select(["identity_id", "absolute_number"])
+        .where("series_identity_id", "=", seriesId)
+        .where("absolute_number", "in", wanted)
+        .execute(),
+      this.deps.db
+        .selectFrom("scene_mappings")
+        .select(["episode_identity_id as identity_id", "scene_absolute as absolute_number"])
+        .where("series_identity_id", "=", seriesId)
+        .where("scene_absolute", "in", wanted)
+        .execute(),
+    ]);
+    const byNumber = new Map<number, Set<string>>();
+    for (const row of [...provider, ...scene]) {
+      const owners = byNumber.get(row.absolute_number!) ?? new Set<string>();
+      owners.add(row.identity_id);
+      byNumber.set(row.absolute_number!, owners);
+    }
+    if (wanted.some((number) => (byNumber.get(number)?.size ?? 0) > 1))
+      return { skip: "ambiguous absolute episode number: it names more than one episode of the series" };
+    const ids = wanted.map((number) => [...(byNumber.get(number) ?? [])][0]);
+    const monitored = ids.some((id) => id !== undefined)
+      ? await this.deps.db
+          .selectFrom("episodes")
+          .select(["identity_id", "season_number"])
+          .where("identity_id", "in", ids.filter((id): id is string => id !== undefined))
+          .where("monitored", "=", 1)
+          .where(
+            sql<boolean>`not exists (select 1 from seasons rs where rs.series_identity_id=episodes.series_identity_id and rs.season_number=episodes.season_number and rs.monitored=0)`
+          )
+          .execute()
+      : [];
+    const seasonOf = new Map(monitored.map((row) => [row.identity_id, row.season_number]));
+    if (ids[0] === undefined || !seasonOf.has(ids[0])) return { skip: null };
+    if (ids.some((id) => id === undefined || !seasonOf.has(id)))
+      return {
+        skip: "multi-episode release refused: not every episode it carries is a known monitored episode",
+      };
+    if (new Set(ids.map((id) => seasonOf.get(id!))).size !== 1)
+      return { skip: "multi-season episode release refused: it cannot map to one season" };
+    return { episodeId: ids[0] };
   }
 
   /**
@@ -1598,8 +1679,9 @@ export class AcquisitionOrchestrator {
     const correlationId = options.correlationId ?? randomUUID();
     const normalize = (s: string): string =>
       s
+        .normalize("NFC")
         .toLowerCase()
-        .replace(/[^a-z0-9]+/g, " ")
+        .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
         .trim();
 
     // monitored movie index: normTitle → identity (year disambiguates when present)
@@ -1623,6 +1705,7 @@ export class AcquisitionOrchestrator {
     for (const m of movieRows) {
       if (movieAvailability.get(m.identity_id)?.automaticSearch !== true) continue;
       const key = normalize(m.title);
+      if (!key) continue;
       const list = movieIndex.get(key) ?? [];
       list.push({ identityId: m.identity_id, year: m.year });
       movieIndex.set(key, list);
@@ -1637,6 +1720,7 @@ export class AcquisitionOrchestrator {
     const seriesIndex = new Map<string, { identityId: string; year: number | null }[]>();
     for (const s of seriesRows) {
       const key = normalize(s.title);
+      if (!key) continue;
       const list = seriesIndex.get(key) ?? [];
       list.push({ identityId: s.identity_id, year: s.year });
       seriesIndex.set(key, list);
@@ -1769,9 +1853,17 @@ export class AcquisitionOrchestrator {
               return;
             }
             const candidates = movieIndex.get(normTitle)!;
-            const hit =
-              candidates.find((c) => parsed.year != null && c.year === parsed.year) ??
-              (candidates.length === 1 && parsed.year == null ? candidates[0] : undefined);
+            const matches = parsed.year == null
+              ? candidates
+              : candidates.filter((c) => c.year === parsed.year);
+            if (matches.length > 1) {
+              report.skipped.push({
+                title: release.title,
+                reason: "ambiguous movie title: several monitored movies match and the release year does not pick one",
+              });
+              return;
+            }
+            const hit = matches[0];
             if (hit) resourceRef = `movie:${hit.identityId}`;
           }
           if (!resourceRef) return;
@@ -3223,17 +3315,20 @@ export class AcquisitionOrchestrator {
     // The indexer itself answered the prefetch with a refusal (HTTP error, empty redirect, empty
     // body). Handing the same URL to the client only repeats that request, so reject here.
     let rejectedFetch: string | null = null;
-    if (mayPrefetch && source.downloadUrl && this.deps.fetchReleaseFile) {
-      const captureMagnet = !pilot && winner.protocol === "torrent" && resourceRef.startsWith("episode:");
-      const fetch = this.deps.fetchReleaseFile;
-      const fetched = await (captureMagnet
-        ? fetch(source.downloadUrl, { captureMagnet: true })
-        : fetch(source.downloadUrl)
-      ).catch(() => undefined);
+    // A direct release's URL is a page Mediarr's own downloader opens, never a release file.
+    if (mayPrefetch && source.downloadUrl && this.deps.fetchReleaseFile && winner.protocol !== "direct") {
+      const captureMagnet = !pilot && winner.protocol === "torrent";
+      const fetched = await this.deps
+        .fetchReleaseFile(source.downloadUrl, {
+          indexerId: source.indexerId,
+          ...(captureMagnet ? { captureMagnet: true as const } : {}),
+        })
+        .catch(() => undefined);
       if (fetched instanceof Uint8Array) {
         fileContent = fetched;
       } else if (fetched && "rejected" in fetched) {
-        rejectedFetch = fetched.rejected;
+        // the same release may also carry a magnet; only without one is the refusal final
+        if (pilot || !source.magnetUrl) rejectedFetch = fetched.rejected;
       } else if (fetched) {
         const magnet = fetched.magnetUrl;
         if (captureMagnet && /^magnet:\?[^\s#]{1,8184}$/i.test(magnet) &&
@@ -3649,6 +3744,20 @@ export class AcquisitionOrchestrator {
         .execute();
       return null;
     }
+    // The seeding goal is fixed before dispatch: add-time-only clients (aria2) receive it with the
+    // torrent; the seed handoff job pushes it into per-torrent clients from the stored contract.
+    const seedObligations =
+      winner.protocol === "torrent"
+        ? grabSeedObligations(
+            indexers.find((i) => i.id === source.indexerId),
+            this.deps.userSeedPolicy
+          )
+        : null;
+    const seedGoal = seedObligations ? seedGoalFromContract({
+      min_ratio: seedObligations.minRatio,
+      min_seed_time_seconds: seedObligations.minSeedTimeSeconds,
+      pack_min_seed_time_seconds: seedObligations.packMinSeedTimeSeconds,
+    }) : null;
     const downloadInput: AddDownloadInput = {
         ...(fileContent
           ? {
@@ -3659,6 +3768,7 @@ export class AcquisitionOrchestrator {
         releaseTitle: group.title,
         category,
         correlationId: grabId, // V3-H9: correlation tag so a lost-response download is adoptable by id
+        ...(seedGoal ? { seedGoal } : {}),
     };
     const added = rejectedFetch
       ? { __error: new DownloadDispatchRejected(rejectedFetch, "provider-fetch") }
@@ -3765,24 +3875,7 @@ export class AcquisitionOrchestrator {
       .where("status", "=", "dispatching")
       .execute();
 
-    if (winner.protocol === "torrent") {
-      const indexer = indexers.find((i) => i.id === source.indexerId);
-      const obligations = mergeObligations(
-        {
-          minRatio: indexer?.seed_ratio ?? null,
-          minSeedTimeSeconds:
-            indexer?.seed_time_minutes != null ? indexer.seed_time_minutes * 60 : null,
-          packMinSeedTimeSeconds:
-            indexer?.pack_seed_time_minutes != null ? indexer.pack_seed_time_minutes * 60 : null,
-        },
-        {
-          minRatio: this.deps.userSeedPolicy?.minRatio ?? null,
-          minSeedTimeSeconds: this.deps.userSeedPolicy?.minSeedTimeSeconds ?? null,
-          packMinSeedTimeSeconds: null,
-        }
-      );
-      await this.#seedContracts.create(grabId, obligations, "merged");
-    }
+    if (seedObligations) await this.#seedContracts.ensure(grabId, seedObligations, "merged");
 
     await this.deps.events.append("grab.sent", {
       correlationId,
@@ -4619,14 +4712,22 @@ export class AcquisitionOrchestrator {
       });
 
     const importSourceRoot = prepared?.outputPath ?? outputMapping.root;
+    // An interrupted or failed import of this grab resumes its own journal instead of planning anew:
+    // a move already consumed the sources of the files it placed, and a new plan would collide with them.
+    const resumePlan = await this.#resumableVideoPlan(grab);
     let mediaFiles: { path: string; size: number }[];
     try {
-      mediaFiles = await collectMediaFiles(importOutput);
+      mediaFiles = resumePlan
+        ? resumePlan.files
+            .filter((file) => file.role === "media")
+            .map((file) => ({ path: file.sourcePath, size: file.sizeBytes }))
+        : await collectMediaFiles(importOutput);
     } catch {
       opts.signal?.throwIfAborted();
       return this.#holdPathImport(grab, "source_inventory_unavailable", opts);
     }
-    for (const media of mediaFiles) {
+    // the journal's sources were proven contained when it was planned
+    for (const media of resumePlan ? [] : mediaFiles) {
       const contained = await containExistingPath(importSourceRoot, media.path);
       if (!contained) {
         await this.#markGrabFailed(grab, "completed payload escaped its registered download root");
@@ -4653,7 +4754,7 @@ export class AcquisitionOrchestrator {
 
     // §30 pre-import payload gate. This runs BEFORE any mapping or placement is computed, so a
     // payload that fails closed never reaches the journal at all.
-    if (this.deps.screenPayload) {
+    if (this.deps.screenPayload && !resumePlan) {
       const screened = await this.deps.screenPayload({
         grabId: grab.id,
         // the WHOLE payload, not just recognised media — an executable has no media extension
@@ -4720,6 +4821,24 @@ export class AcquisitionOrchestrator {
       throw err;
     }
 
+    if (resumePlan) {
+      // The journal decides where each source goes; the mapping only supplies its episodes.
+      const planned = resumePlan.files.filter((file) => file.role === "media");
+      const targets = new Map(planned.map((file) => [file.sourcePath, file.targetPath]));
+      if (
+        mappings.length !== planned.length ||
+        mappings.some((mapping) => !targets.has(mapping.sourcePath))
+      )
+        return {
+          status: "needs_review",
+          planId: resumePlan.id,
+          importedFiles: [],
+          replacedFiles: [],
+          reason: "the interrupted import plan no longer maps onto the library; review it",
+        };
+      for (const mapping of mappings) mapping.targetPath = targets.get(mapping.sourcePath)!;
+    }
+
     if (mappings.length === 0) {
       const reason =
         packEpisodesSkipped > 0
@@ -4737,8 +4856,20 @@ export class AcquisitionOrchestrator {
 
     // typed sidecars (subtitles/NFO) ride along with their media file: a sidecar whose name
     // starts with a media file's stem imports next to that media target with its suffix intact
-    const sidecarFiles = await collectSidecarFiles(importOutput);
+    const sidecarFiles = resumePlan ? [] : await collectSidecarFiles(importOutput);
     const sidecarPlans: { sourcePath: string; targetPath: string; rootPath: string }[] = [];
+    for (const file of resumePlan?.files.filter((planned) => planned.role !== "media") ?? []) {
+      const owner = sidecarOwner(path.basename(file.sourcePath), mappings);
+      if (!owner)
+        return {
+          status: "needs_review",
+          planId: resumePlan!.id,
+          importedFiles: [],
+          replacedFiles: [],
+          reason: "the interrupted import plan carries a sidecar without its media file; review it",
+        };
+      sidecarPlans.push({ sourcePath: file.sourcePath, targetPath: file.targetPath, rootPath: owner.rootPath });
+    }
     for (const sidecar of sidecarFiles) {
       const containedSidecar = await containExistingPath(importSourceRoot, sidecar);
       if (!containedSidecar) continue;
@@ -4823,279 +4954,422 @@ export class AcquisitionOrchestrator {
         replacedFiles: [],
         reason: "grab was abandoned or released before planning; nothing is imported",
       };
-    const plan = await planImport({
-      files: [
-        ...mappings.map((m) => ({
-          sourcePath: m.sourcePath,
-          targetPath: m.targetPath,
-          role: "media" as const,
-        })),
-        ...sidecarPlans.map(({ sourcePath, targetPath }) => ({ sourcePath, targetPath })),
-      ],
-      authorizeProbe: this.deps.filesystemWriteCapability,
-      policy:
-        opts.allowDestructive === false
-          ? { ...this.deps.importPolicy, allowMove: false }
-          : this.deps.importPolicy,
-      preserveSource,
-      correlationId: grab.correlation_id,
-    });
-    const executor = new ImportExecutor(this.deps.db, {
-      authorizeWrite: this.deps.filesystemWriteCapability,
-      verifyTarget: verifyImportTarget,
-      capturePlacementIdentity: true,
-      ...(this.deps.dialect ? { dialect: this.deps.dialect } : {}),
-    });
+    // A same-path upgrade (a PROPER keeps its file name): the executor never overwrites, so the
+    // superseded file goes to the recycle bin first and is restored when the import does not complete.
+    const recycledInPlace = await this.#recycleSamePathUpgrades(grab, mappings, opts, resumePlan);
+    let restoreInPlace = recycledInPlace.length > 0;
     try {
-      await executor.createPlan(plan, async (transaction) => {
-        const trx = transaction as unknown as Db;
-        await opts.assertActive?.(trx);
-        await assertMappingCurrent(trx);
-        await assertVideoUpgradePlanAllowed(trx, grab, mappings);
-        await prepareVideoUpgradeHistory(trx, grab, plan, mappings, opts.assertActive);
-        const bound = await trx
-          .updateTable("grabs")
-          .set({ import_plan_id: plan.id })
-          .where("id", "=", grab.id)
-          .where("status", "<>", "abandoned")
-          .executeTakeFirst();
-        if (Number(bound.numUpdatedRows) !== 1)
-          throw new Error("Import grab changed before plan preparation");
-        await opts.assertActive?.(trx);
+      const plan =
+        resumePlan ??
+        (await planImport({
+          files: [
+            ...mappings.map((m) => ({
+              sourcePath: m.sourcePath,
+              targetPath: m.targetPath,
+              role: "media" as const,
+            })),
+            ...sidecarPlans.map(({ sourcePath, targetPath }) => ({ sourcePath, targetPath })),
+          ],
+          authorizeProbe: this.deps.filesystemWriteCapability,
+          policy:
+            opts.allowDestructive === false
+              ? { ...this.deps.importPolicy, allowMove: false }
+              : this.deps.importPolicy,
+          preserveSource,
+          correlationId: grab.correlation_id,
+        }));
+      const executor = new ImportExecutor(this.deps.db, {
+        authorizeWrite: this.deps.filesystemWriteCapability,
+        verifyTarget: verifyImportTarget,
+        capturePlacementIdentity: true,
+        ...(this.deps.dialect ? { dialect: this.deps.dialect } : {}),
+        ...(opts.signal ? { signal: opts.signal } : {}),
       });
-    } catch (error) {
-      if (isVideoUpgradeProtectionConflict(error))
+      if (!resumePlan) {
+        try {
+          await executor.createPlan(plan, async (transaction) => {
+            const trx = transaction as unknown as Db;
+            await opts.assertActive?.(trx);
+            await assertMappingCurrent(trx);
+            await assertVideoUpgradePlanAllowed(trx, grab, mappings);
+            await prepareVideoUpgradeHistory(trx, grab, plan, mappings, opts.assertActive);
+            const bound = await trx
+              .updateTable("grabs")
+              .set({ import_plan_id: plan.id })
+              .where("id", "=", grab.id)
+              .where("status", "<>", "abandoned")
+              .executeTakeFirst();
+            if (Number(bound.numUpdatedRows) !== 1)
+              throw new Error("Import grab changed before plan preparation");
+            await opts.assertActive?.(trx);
+          });
+        } catch (error) {
+          if (isVideoUpgradeProtectionConflict(error))
+            return {
+              status: "needs_review",
+              planId: null,
+              importedFiles: [],
+              replacedFiles: [],
+              reason: error instanceof Error ? error.message : "Upgrade protection requires review",
+            };
+          throw error;
+        }
+      }
+      const report = await executor.execute(plan.id);
+      if (report.status !== "completed" && opts.signal?.aborted) {
+        // The job stopped (deploy, cancel, timeout): the journal stays resumable, never failed.
+        await markImportInterrupted(this.deps.db, plan.id, report.reason ?? "the import job stopped");
+        opts.signal.throwIfAborted();
+      }
+
+      if (report.status !== "completed") {
+        await this.deps.events.append("import.blocked", {
+          correlationId: grab.correlation_id,
+          ...(grab.resource_ref ? { resourceRef: grab.resource_ref } : {}),
+          payload: { planId: plan.id, status: report.status, reason: report.reason },
+        });
         return {
-          status: "needs_review",
-          planId: null,
+          status: report.status === "needs_review" ? "needs_review" : "failed",
+          planId: plan.id,
           importedFiles: [],
           replacedFiles: [],
-          reason: error instanceof Error ? error.message : "Upgrade protection requires review",
+          reason: report.reason ?? null,
+          ...(report.status === "needs_review" ? {} : { retryable: true as const }),
         };
-      throw error;
-    }
-    const report = await executor.execute(plan.id);
-
-    if (report.status !== "completed") {
-      await this.deps.events.append("import.blocked", {
-        correlationId: grab.correlation_id,
-        ...(grab.resource_ref ? { resourceRef: grab.resource_ref } : {}),
-        payload: { planId: plan.id, status: report.status, reason: report.reason },
-      });
-      return {
-        status: report.status === "needs_review" ? "needs_review" : "failed",
-        planId: plan.id,
-        importedFiles: [],
-        replacedFiles: [],
-        reason: report.reason ?? null,
-      };
-    }
-
-    await reconcileImportedFiles(this.deps.db, plan.id);
-
-    // link inventory to domain + upgrade replacement (recycle old files only AFTER success)
-    const replaced: string[] = [];
-    for (const mapping of mappings) {
-      await mapping.assertCurrent?.(this.deps.db);
-      const asset = await this.#files.getByPath(mapping.targetPath);
-      if (asset) {
-        await this.deps.db
-          .updateTable("file_assets")
-          .set({
-            import_quality: mapping.quality,
-            import_revision: JSON.stringify(releaseRevision(parsedGrab)),
-          })
-          .where("id", "=", asset.id)
-          .execute();
-        // A fresh import (also a same-path upgrade) supersedes an operator quality correction.
-        await this.deps.db
-          .deleteFrom("file_quality_overrides")
-          .where("file_asset_id", "=", asset.id)
-          .execute();
-        await mapping.attach(asset.id);
       }
-      for (const oldPath of mapping.replaces) {
-        if (oldPath === mapping.targetPath) {
-          await observeVideoRetirement(
-            this.deps.db,
-            grab.id,
-            plan.id,
-            oldPath,
-            "same_target",
-            opts.assertActive
-          );
-          continue;
-        }
-        // defensive half of the race guard: never recycle a file an external processor owns
-        const held = await this.#files.getByPath(oldPath);
-        if (held?.post_processing_until && held.post_processing_until > new Date().toISOString()) {
-          await this.deps.events.append("upgrade.replace.held", {
-            resourceRef: grab.resource_ref,
-            payload: { path: oldPath, heldUntil: held.post_processing_until },
-          });
-          await observeVideoRetirement(
-            this.deps.db,
-            grab.id,
-            plan.id,
-            oldPath,
-            "held",
-            opts.assertActive
-          );
-          continue; // old file stays; the integrity scan reconciles once the hold clears
-        }
-        // C1/B6 deny-all/Safe-Mode gate: recycling the superseded file is DESTRUCTIVE. When the
-        // mutation guard disallows destructive ops (Safe Mode / Observe), keep the old file in place
-        // and flag it for reconciliation — the new file still imported, but nothing is recycled.
-        if (opts.allowDestructive === false) {
-          await this.deps.events.append("upgrade.replace.suppressed", {
-            ...(grab.resource_ref ? { resourceRef: grab.resource_ref } : {}),
-            payload: {
-              path: oldPath,
-              reason: "destructive automation disabled (safe mode / observe) — old file kept",
-            },
-          });
-          await observeVideoRetirement(
-            this.deps.db,
-            grab.id,
-            plan.id,
-            oldPath,
-            "suppressed",
-            opts.assertActive
-          );
-          continue; // old file remains the truth; not recycled
-        }
-        // FS↔DB truth (R3): the old file is removed ONLY through the recycle bin, and the DB is
-        // rewritten to reflect its removal ONLY after that filesystem mutation actually succeeds.
-        // A swallowed recycle failure here would orphan the old file on disk while the DB claimed it
-        // gone. The recycle bin is the sole safe removal path — with none configured, we cannot
-        // remove the file, so we must not claim we did.
-        if (!this.deps.recycleBin) {
-          await this.deps.events.append("upgrade.replace.reconciliation_required", {
-            ...(grab.resource_ref ? { resourceRef: grab.resource_ref } : {}),
-            payload: {
-              path: oldPath,
-              reason: "no recycle bin configured — old file left in place",
-            },
-          });
-          await observeVideoRetirement(
-            this.deps.db,
-            grab.id,
-            plan.id,
-            oldPath,
-            "reconciliation_required",
-            opts.assertActive
-          );
-          continue; // old file remains the truth; keep its domain mappings intact
-        }
-        try {
-          await this.deps.recycleBin.recycleFile(
-            oldPath,
-            `replaced by upgrade: ${grab.release_title}`
-          );
-        } catch (err) {
-          // Recycling failed (permission/IO/verification): the old file is STILL on disk. Do NOT
-          // delete its mappings or mark it missing — that would desync the DB from the filesystem.
-          // Flag it; the integrity scan retries the recycle once the underlying condition clears.
-          await this.deps.events.append("upgrade.replace.reconciliation_required", {
-            ...(grab.resource_ref ? { resourceRef: grab.resource_ref } : {}),
-            payload: { path: oldPath, reason: err instanceof Error ? err.message : String(err) },
-          });
-          await observeVideoRetirement(
-            this.deps.db,
-            grab.id,
-            plan.id,
-            oldPath,
-            "reconciliation_required",
-            opts.assertActive
-          );
-          continue; // old file remains the truth; keep its domain mappings intact
-        }
-        const oldAsset = await this.#files.getByPath(oldPath);
-        if (oldAsset) {
+      restoreInPlace = false;
+
+      await reconcileImportedFiles(this.deps.db, plan.id);
+
+      // link inventory to domain + upgrade replacement (recycle old files only AFTER success)
+      const replaced: string[] = [];
+      for (const mapping of mappings) {
+        await mapping.assertCurrent?.(this.deps.db);
+        const asset = await this.#files.getByPath(mapping.targetPath);
+        if (asset) {
           await this.deps.db
-            .deleteFrom("movie_edition_files")
-            .where("file_asset_id", "=", oldAsset.id)
+            .updateTable("file_assets")
+            .set({
+              import_quality: mapping.quality,
+              import_revision: JSON.stringify(releaseRevision(parsedGrab)),
+            })
+            .where("id", "=", asset.id)
             .execute();
+          // A fresh import (also a same-path upgrade) supersedes an operator quality correction.
           await this.deps.db
-            .deleteFrom("episode_file_mappings")
-            .where("file_asset_id", "=", oldAsset.id)
+            .deleteFrom("file_quality_overrides")
+            .where("file_asset_id", "=", asset.id)
             .execute();
-          await this.#files.markMissing(oldAsset.id);
+          await mapping.attach(asset.id);
         }
-        replaced.push(oldPath);
-        await observeVideoRetirement(
+        for (const oldPath of mapping.replaces) {
+          if (oldPath === mapping.targetPath) {
+            // recycled before placement; its inventory row now describes the new file at this path
+            if (recycledInPlace.some((item) => item.path === oldPath)) replaced.push(oldPath);
+            await observeVideoRetirement(
+              this.deps.db,
+              grab.id,
+              plan.id,
+              oldPath,
+              "same_target",
+              opts.assertActive
+            );
+            continue;
+          }
+          // defensive half of the race guard: never recycle a file an external processor owns
+          const held = await this.#files.getByPath(oldPath);
+          if (held?.post_processing_until && held.post_processing_until > new Date().toISOString()) {
+            await this.deps.events.append("upgrade.replace.held", {
+              resourceRef: grab.resource_ref,
+              payload: { path: oldPath, heldUntil: held.post_processing_until },
+            });
+            await observeVideoRetirement(
+              this.deps.db,
+              grab.id,
+              plan.id,
+              oldPath,
+              "held",
+              opts.assertActive
+            );
+            continue; // old file stays; the integrity scan reconciles once the hold clears
+          }
+          // C1/B6 deny-all/Safe-Mode gate: recycling the superseded file is DESTRUCTIVE. When the
+          // mutation guard disallows destructive ops (Safe Mode / Observe), keep the old file in place
+          // and flag it for reconciliation — the new file still imported, but nothing is recycled.
+          if (opts.allowDestructive === false) {
+            await this.deps.events.append("upgrade.replace.suppressed", {
+              ...(grab.resource_ref ? { resourceRef: grab.resource_ref } : {}),
+              payload: {
+                path: oldPath,
+                reason: "destructive automation disabled (safe mode / observe) — old file kept",
+              },
+            });
+            await observeVideoRetirement(
+              this.deps.db,
+              grab.id,
+              plan.id,
+              oldPath,
+              "suppressed",
+              opts.assertActive
+            );
+            continue; // old file remains the truth; not recycled
+          }
+          // FS↔DB truth (R3): the old file is removed ONLY through the recycle bin, and the DB is
+          // rewritten to reflect its removal ONLY after that filesystem mutation actually succeeds.
+          // A swallowed recycle failure here would orphan the old file on disk while the DB claimed it
+          // gone. The recycle bin is the sole safe removal path — with none configured, we cannot
+          // remove the file, so we must not claim we did.
+          if (!this.deps.recycleBin) {
+            await this.deps.events.append("upgrade.replace.reconciliation_required", {
+              ...(grab.resource_ref ? { resourceRef: grab.resource_ref } : {}),
+              payload: {
+                path: oldPath,
+                reason: "no recycle bin configured — old file left in place",
+              },
+            });
+            await observeVideoRetirement(
+              this.deps.db,
+              grab.id,
+              plan.id,
+              oldPath,
+              "reconciliation_required",
+              opts.assertActive
+            );
+            continue; // old file remains the truth; keep its domain mappings intact
+          }
+          try {
+            await this.deps.recycleBin.recycleFile(
+              oldPath,
+              `replaced by upgrade: ${grab.release_title}`
+            );
+          } catch (err) {
+            // Recycling failed (permission/IO/verification): the old file is STILL on disk. Do NOT
+            // delete its mappings or mark it missing — that would desync the DB from the filesystem.
+            // Flag it; the integrity scan retries the recycle once the underlying condition clears.
+            await this.deps.events.append("upgrade.replace.reconciliation_required", {
+              ...(grab.resource_ref ? { resourceRef: grab.resource_ref } : {}),
+              payload: { path: oldPath, reason: err instanceof Error ? err.message : String(err) },
+            });
+            await observeVideoRetirement(
+              this.deps.db,
+              grab.id,
+              plan.id,
+              oldPath,
+              "reconciliation_required",
+              opts.assertActive
+            );
+            continue; // old file remains the truth; keep its domain mappings intact
+          }
+          const oldAsset = await this.#files.getByPath(oldPath);
+          if (oldAsset) {
+            await this.deps.db
+              .deleteFrom("movie_edition_files")
+              .where("file_asset_id", "=", oldAsset.id)
+              .execute();
+            await this.deps.db
+              .deleteFrom("episode_file_mappings")
+              .where("file_asset_id", "=", oldAsset.id)
+              .execute();
+            await this.#files.markMissing(oldAsset.id);
+          }
+          replaced.push(oldPath);
+          await observeVideoRetirement(
+            this.deps.db,
+            grab.id,
+            plan.id,
+            oldPath,
+            "retired",
+            opts.assertActive
+          );
+        }
+      }
+
+      if (/^(movie|episode|season|seasons|series):/.test(grab.resource_ref)) {
+        const finalization = await finalizeVideoUpgradeHistory(this.deps.db, grab.id, plan, {
+          liveCompleted: true,
+          importedPaths: mappings.map((mapping) => mapping.targetPath),
+          replacedPaths: replaced,
+          ...(opts.assertActive ? { assertActive: opts.assertActive } : {}),
+        });
+        if (!finalization.completed)
+          return {
+            status: "needs_review",
+            planId: plan.id,
+            importedFiles: mappings.map((mapping) => mapping.targetPath),
+            replacedFiles: replaced,
+            reason: "recorded import metadata requires review",
+          };
+        for (const event of finalization.events) await this.deps.events.publishCommitted(event);
+      } else {
+        await recordGrabImportCompletion(
           this.deps.db,
           grab.id,
           plan.id,
-          oldPath,
-          "retired",
+          mappings.map((m) => m.targetPath),
           opts.assertActive
         );
-      }
-    }
-
-    if (/^(movie|episode|season|seasons|series):/.test(grab.resource_ref)) {
-      const finalization = await finalizeVideoUpgradeHistory(this.deps.db, grab.id, plan, {
-        liveCompleted: true,
-        importedPaths: mappings.map((mapping) => mapping.targetPath),
-        replacedPaths: replaced,
-        ...(opts.assertActive ? { assertActive: opts.assertActive } : {}),
-      });
-      if (!finalization.completed)
-        return {
-          status: "needs_review",
-          planId: plan.id,
-          importedFiles: mappings.map((mapping) => mapping.targetPath),
-          replacedFiles: replaced,
-          reason: "recorded import metadata requires review",
-        };
-      for (const event of finalization.events) await this.deps.events.publishCommitted(event);
-    } else {
-      await recordGrabImportCompletion(
-        this.deps.db,
-        grab.id,
-        plan.id,
-        mappings.map((m) => m.targetPath),
-        opts.assertActive
-      );
-      await this.deps.events.append("import.completed", {
-        correlationId: grab.correlation_id,
-        ...(grab.resource_ref ? { resourceRef: grab.resource_ref } : {}),
-        payload: { planId: plan.id, files: mappings.map((m) => m.targetPath), replaced },
-      });
-    }
-
-    if (prepared?.staged) {
-      try {
-        await prepared.cleanup();
-      } catch (error) {
-        // The target files are already journaled and verified. Never roll them back or touch the
-        // original archive because staging cleanup failed; expose the residual for reconciliation.
-        await this.deps.events.append("unpack.cleanup_reconciliation_required", {
+        await this.deps.events.append("import.completed", {
           correlationId: grab.correlation_id,
           ...(grab.resource_ref ? { resourceRef: grab.resource_ref } : {}),
+          payload: { planId: plan.id, files: mappings.map((m) => m.targetPath), replaced },
+        });
+      }
+
+      if (prepared?.staged) {
+        try {
+          await prepared.cleanup();
+        } catch (error) {
+          // The target files are already journaled and verified. Never roll them back or touch the
+          // original archive because staging cleanup failed; expose the residual for reconciliation.
+          await this.deps.events.append("unpack.cleanup_reconciliation_required", {
+            correlationId: grab.correlation_id,
+            ...(grab.resource_ref ? { resourceRef: grab.resource_ref } : {}),
+            payload: {
+              grabId: grab.id,
+              reason: error instanceof Error ? error.message : String(error),
+              sourcePreserved: true,
+            },
+          });
+        }
+      }
+
+      return {
+        status: "imported",
+        planId: plan.id,
+        importedFiles: mappings.map((m) => m.targetPath),
+        replacedFiles: replaced,
+        reason: null,
+      };
+    } finally {
+      // a stopped job resumes its journal, which expects the recycled file's path to stay free
+      if (restoreInPlace && !opts.signal?.aborted)
+        await this.#restoreSamePathUpgrades(grab, recycledInPlace);
+    }
+  }
+
+  /**
+   * The grab's own video import journal when its execution did not finish: interrupted (a stopped
+   * job) or failed (the executor re-runs a failed journal, skipping the steps it already did).
+   */
+  async #resumableVideoPlan(grab: GrabsTable): Promise<ImportPlan | null> {
+    if (!grab.import_plan_id) return null;
+    const row = await this.deps.db
+      .selectFrom("import_plans")
+      .select(["status", "error", "plan"])
+      .where("id", "=", grab.import_plan_id)
+      .executeTakeFirst();
+    const resumable =
+      row?.status === "planned" ||
+      row?.status === "executing" ||
+      row?.status === "failed" ||
+      (row?.status === "needs_review" && (row.error ?? "").startsWith(INTERRUPTED_EXECUTION));
+    if (!row || !resumable) return null;
+    try {
+      const plan = JSON.parse(row.plan) as ImportPlan;
+      return plan.id === grab.import_plan_id &&
+        Array.isArray(plan.files) &&
+        plan.files.some((file) => file.role === "media")
+        ? plan
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Recycle each existing file a mapping replaces at its own target path (same-path upgrade). A
+   * resumed journal that already started placing a target owns what is there now. A target that an
+   * earlier, stopped attempt of this grab already recycled is taken over, so this attempt restores
+   * it on failure and reports it as replaced on success.
+   */
+  async #recycleSamePathUpgrades(
+    grab: GrabsTable,
+    mappings: VideoImportMapping[],
+    opts: { allowDestructive?: boolean },
+    resumePlan: ImportPlan | null
+  ): Promise<{ path: string; itemId: string }[]> {
+    const recycled: { path: string; itemId: string }[] = [];
+    if (opts.allowDestructive === false || !this.deps.recycleBin) return recycled;
+    const placing = resumePlan
+      ? new Set(
+          (
+            await this.deps.db
+              .selectFrom("file_operations")
+              .select("target_path")
+              .where("plan_id", "=", resumePlan.id)
+              .where("kind", "in", ["hardlink", "reflink", "place"])
+              .where("state", "in", ["in_progress", "done", "needs_review"])
+              .execute()
+          ).map((row) => row.target_path)
+        )
+      : new Set<string | null>();
+    const reason = `replaced by upgrade: ${grab.release_title}`;
+    for (const mapping of mappings) {
+      if (!mapping.replaces.includes(mapping.targetPath)) continue;
+      const current = await fsp.lstat(mapping.targetPath).catch(() => null);
+      if (!current) {
+        const earlier = await this.deps.db
+          .selectFrom("recycle_items")
+          .select("id")
+          .where("original_path", "=", mapping.targetPath)
+          .where("reason", "=", reason)
+          .where("restored_at", "is", null)
+          .where("purged_at", "is", null)
+          .orderBy("deleted_at", "desc")
+          .executeTakeFirst();
+        if (earlier) recycled.push({ path: mapping.targetPath, itemId: earlier.id });
+        continue;
+      }
+      if (placing.has(mapping.targetPath) || !current.isFile()) continue;
+      const held = await this.#files.getByPath(mapping.targetPath);
+      if (held?.post_processing_until && held.post_processing_until > new Date().toISOString())
+        continue; // the held file stays; planning reports the collision for review
+      try {
+        const item = await this.deps.recycleBin.recycleFile(mapping.targetPath, reason);
+        recycled.push({ path: mapping.targetPath, itemId: item.id });
+      } catch (err) {
+        await this.deps.events.append("upgrade.replace.reconciliation_required", {
+          ...(grab.resource_ref ? { resourceRef: grab.resource_ref } : {}),
+          payload: { path: mapping.targetPath, reason: err instanceof Error ? err.message : String(err) },
+        });
+      }
+    }
+    return recycled;
+  }
+
+  /** The import did not complete: put each file recycled for a same-path upgrade back. */
+  async #restoreSamePathUpgrades(
+    grab: GrabsTable,
+    recycled: { path: string; itemId: string }[]
+  ): Promise<void> {
+    for (const item of recycled) {
+      try {
+        if (!this.deps.recycleBin?.restore) throw new Error("the recycle bin cannot restore files");
+        await this.deps.recycleBin.restore(item.itemId);
+      } catch (err) {
+        await this.deps.events.append("upgrade.replace.reconciliation_required", {
+          ...(grab.resource_ref ? { resourceRef: grab.resource_ref } : {}),
           payload: {
-            grabId: grab.id,
-            reason: error instanceof Error ? error.message : String(error),
-            sourcePreserved: true,
+            path: item.path,
+            reason: `the upgrade did not complete and the replaced file stays in the recycle bin: ${err instanceof Error ? err.message : String(err)}`,
           },
         });
       }
     }
-
-    return {
-      status: "imported",
-      planId: plan.id,
-      importedFiles: mappings.map((m) => m.targetPath),
-      replacedFiles: replaced,
-      reason: null,
-    };
   }
 
   async #isSeedingSource(grab: GrabsTable): Promise<boolean> {
-    // a torrent grab keeps its source while the seed contract exists (fail-safe default true)
-    const contract = await this.#seedContracts.getByGrab(grab.id);
-    return contract != null;
+    // A torrent grab keeps its source while the seed contract exists. Without one (an adopted intent
+    // or an interrupted dispatch) the source is kept unless its client is proven not to seed.
+    if (await this.#seedContracts.getByGrab(grab.id)) return true;
+    if (!grab.download_client_id) return false;
+    let protocol: string | null;
+    try {
+      protocol = await this.deps.clientRouter.protocolOf(grab.download_client_id);
+    } catch {
+      protocol = null;
+    }
+    return protocol !== "usenet" && protocol !== "direct";
   }
 
   async #holdPathImport(
@@ -5120,6 +5394,16 @@ export class AcquisitionOrchestrator {
       await opts.assertActive?.(trx);
     });
     return { status: "needs_review", planId: null, importedFiles: [], replacedFiles: [], reason };
+  }
+
+  /** End an import that kept failing: the grab fails and its exact release is blocklisted. */
+  async failGrabImport(grabId: string, reason: string): Promise<void> {
+    const grab = await this.deps.db
+      .selectFrom("grabs")
+      .selectAll()
+      .where("id", "=", grabId)
+      .executeTakeFirst();
+    if (grab?.status === "completed") await this.#markGrabFailed(grab, reason);
   }
 
   async #markGrabFailed(grab: GrabsTable, reason: string): Promise<void> {

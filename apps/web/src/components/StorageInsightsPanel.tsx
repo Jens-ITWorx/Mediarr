@@ -78,7 +78,7 @@ function ScopedStorageInsights({ scope }: { scope: readonly [string, boolean] })
     <section
       id="storage-insights"
       aria-labelledby="storage-insights-title"
-      className="mt-3 min-w-0 scroll-mt-6 rounded-panel border border-rule bg-raised p-3"
+      className="mt-3 min-w-0 scroll-mt-6 border-t border-rule py-4"
     >
       <div id="storage-insights-title">
         <SectionLabel

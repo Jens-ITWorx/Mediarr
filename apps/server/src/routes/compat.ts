@@ -33,11 +33,12 @@ import {
 } from "../services/compat.js";
 import { bindRadarrLibraryProfile, radarrLibraryQualityProfiles, reviewLibraryIntake } from "../services/compatRadarrLibrary.js";
 import { bindSonarrLibraryProfile, sonarrLibraryQualityProfiles } from "../services/compatSonarrLibrary.js";
-import { type PersonaVariant } from "../services/compatRepresentation.js";
+import { personaProfileId, personaScopedProfileIds, type PersonaVariant } from "../services/compatRepresentation.js";
 import { seriesPersonaMonitoring, setSeriesPersonaMonitoring, seriesPersonaSeasons } from "../services/compatSeriesMonitoring.js";
 import { moviePersonaMonitoring, setMoviePersonaMonitoring } from "../services/compatMovieMonitoring.js";
 import { freshCompatSeriesLookup } from "../services/compatSeriesLookup.js";
 import { compatEpisodeMonitoring, setCompatEpisodeMonitoring } from "../services/compatEpisodeMonitoring.js";
+import { compatFileDto, type CompatFileSource } from "../services/compatFileDto.js";
 import { compatEpisodeMonitorBodySchema } from "@mediarr/contracts/requests/compatEpisodeMonitoring";
 import { applySeriesCompatQualityProfile } from "../services/compatSeriesPolicy.js";
 import type { Runtime } from "../services/runtime.js";
@@ -166,7 +167,7 @@ export function registerCompatGateway(
     database: Db,
     movieIdentityId: string,
     slotKey: string
-  ): Promise<{ path: string; size_bytes: number | null }[]> {
+  ): Promise<CompatFileSource[]> {
     return database
       .selectFrom("movie_editions")
       .innerJoin("movie_representations", "movie_representations.edition_id", "movie_editions.id")
@@ -176,7 +177,7 @@ export function registerCompatGateway(
         "movie_representations.id"
       )
       .innerJoin("file_assets", "file_assets.id", "movie_representation_files.file_asset_id")
-      .select(["file_assets.path", "file_assets.size_bytes"])
+      .select(["file_assets.path", "file_assets.size_bytes", "file_assets.media_info", "file_assets.import_quality", "file_assets.created_at"])
       .where("movie_editions.movie_identity_id", "=", movieIdentityId)
       .where("movie_representations.slot_key", "=", slotKey)
       .where("file_assets.missing_since", "is", null)
@@ -200,7 +201,7 @@ export function registerCompatGateway(
     // /compat/radarr-4k shows hasFile=false for an HD-only movie. Non-multi-representation movies (no
     // representation profile) fall back to any-file, so both personas are identical for them.
     const files =
-      slotKey && row.representation_profile_id
+      slotKey && (await personaProfileId(db, row.representation_profile_id, slotKey))
         ? await movieSlotFiles(db, row.identity_id, slotKey)
         : (aggregate?.editions.flatMap((e) => e.files.filter((f) => f.missing_since === null)) ??
           []);
@@ -238,11 +239,8 @@ export function registerCompatGateway(
       tags: await tagsFor(db, ref),
       ...(hasFile
         ? {
-            movieFile: {
-              id,
-              relativePath: files[0]!.path.split(/[\\/]/).pop(),
-              size: Number(files[0]!.size_bytes ?? 0),
-            },
+            movieFileId: id,
+            movieFile: { movieId: id, ...compatFileDto(id, files[0]!) },
           }
         : {}),
     };
@@ -253,8 +251,8 @@ export function registerCompatGateway(
     database: Db,
     episodeIds: string[],
     slotKey: string
-  ): Promise<Set<string>> {
-    if (episodeIds.length === 0) return new Set();
+  ): Promise<Map<string, string>> {
+    if (episodeIds.length === 0) return new Map();
     const rows = await database
       .selectFrom("episode_representations")
       .innerJoin(
@@ -263,12 +261,12 @@ export function registerCompatGateway(
         "episode_representations.id"
       )
       .innerJoin("file_assets", "file_assets.id", "episode_representation_files.file_asset_id")
-      .select("episode_representations.episode_identity_id as eid")
+      .select(["episode_representations.episode_identity_id as eid", "file_assets.id as fid"])
       .where("episode_representations.slot_key", "=", slotKey)
       .where("episode_representations.episode_identity_id", "in", episodeIds)
       .where("file_assets.missing_since", "is", null)
       .execute();
-    return new Set(rows.map((r) => r.eid));
+    return new Map(rows.map((r) => [r.eid, r.fid]));
   }
 
   async function seriesDto(
@@ -292,7 +290,7 @@ export function registerCompatGateway(
       .where("identity_id", "=", identityId)
       .executeTakeFirst();
     const filledInSlot =
-      slotKey && seriesRow?.representation_profile_id
+      slotKey && (await personaProfileId(db, seriesRow?.representation_profile_id ?? null, slotKey))
         ? await fulfilledEpisodesInSlot(db, allEpisodeIds, slotKey)
         : null;
     const personaMonitored = seriesRow ? (await seriesPersonaMonitoring(db, [seriesRow], slotKey)).get(identityId) : aggregate.monitored;
@@ -442,10 +440,11 @@ export function registerCompatGateway(
     }
     const tvdbBySeries = new Map(tvdbAliases.map((a) => [a.identity_id, Number(a.value)]));
 
+    const scopedProfiles = await personaScopedProfileIds(db, slotKey);
     return Promise.all(
       seriesRows.map(async (row) => {
         const sid = row.identity_id;
-        const multiRep = Boolean(row.representation_profile_id);
+        const multiRep = row.representation_profile_id !== null && scopedProfiles.has(row.representation_profile_id);
         const fileByKey = multiRep && slotKey ? slotFileByKey : anyFileByKey;
         const seasonList = (seasonsBySeries.get(sid) ?? []).sort(
           (a, b) => a.season_number - b.season_number
@@ -640,7 +639,10 @@ export function registerCompatGateway(
       // multi-representation movie — the same rule as movieDto, loaded in ONE query for the list.
       const slotKey = variant.slotKey;
       const slotFilesByIdentity = new Map<string, number>();
-      if (slotKey && rows.some((row) => row.representation_profile_id)) {
+      const scopedProfiles = await personaScopedProfileIds(db, slotKey);
+      const scopedRow = (row: { representation_profile_id: string | null }) =>
+        row.representation_profile_id !== null && scopedProfiles.has(row.representation_profile_id);
+      if (slotKey && rows.some(scopedRow)) {
         const slotFiles = await db
           .selectFrom("movie_editions")
           .innerJoin(
@@ -679,7 +681,7 @@ export function registerCompatGateway(
         const tmdbRaw = tmdbByIdentity.get(row.identity_id);
         const tmdbId = tmdbRaw ? Number(tmdbRaw) : 0;
         const sizes =
-          slotKey && row.representation_profile_id ? slotFilesByIdentity : filesByIdentity;
+          slotKey && scopedRow(row) ? slotFilesByIdentity : filesByIdentity;
         const hasFile = sizes.has(row.identity_id);
         const ref = `movie:${row.identity_id}`;
         const id = ids.get(ref)!;
@@ -933,13 +935,13 @@ export function registerCompatGateway(
       // C1/B6: the destructive delete crosses the guarded command boundary (Safe Mode → plan-only,
       // NO filesystem mutation; deny-all → refused). V3-C3: on a multi-representation movie this
       // persona deletes ONLY its own slot (Radarr-4K → UHD file) and preserves HD.
-      const multiRepMovie = (
+      const multiRepMovie = await personaProfileId(db, (
         await db
           .selectFrom("movies")
           .select("representation_profile_id")
           .where("identity_id", "=", identityId)
           .executeTakeFirst()
-      )?.representation_profile_id;
+      )?.representation_profile_id ?? null, variant.slotKey);
       const representationSlot = variant.slotKey && multiRepMovie ? variant.slotKey : null;
       const result = await runtime.commands.deleteMovie(
         identityId,
@@ -1073,7 +1075,7 @@ export function registerCompatGateway(
           if (body.qualityProfileId != null)
             await applySeriesCompatQualityProfile(trx, identityId, body.qualityProfileId);
           const assigned = await trx.selectFrom("series").select("representation_profile_id").where("identity_id", "=", identityId).executeTakeFirstOrThrow();
-          if (!variant.slotKey || assigned.representation_profile_id === null) for (const s of body.seasons ?? []) {
+          if (!variant.slotKey || (await personaProfileId(trx, assigned.representation_profile_id, variant.slotKey)) === null) for (const s of body.seasons ?? []) {
             await trx
               .updateTable("seasons")
               .set({ monitored: s.monitored ? 1 : 0 })
@@ -1131,7 +1133,7 @@ export function registerCompatGateway(
         if (body.monitored !== undefined || body.seasons !== undefined) await setSeriesPersonaMonitoring(trx, identityId, variant, body.monitored ?? true, false, body.seasons);
         const owner = await trx.selectFrom("series").select("representation_profile_id").where("identity_id", "=", identityId).executeTakeFirstOrThrow();
         // Scoped persona wishes cannot globally disable seasons used by its sibling.
-        if (!variant.slotKey || owner.representation_profile_id === null) for (const s of body.seasons ?? []) {
+        if (!variant.slotKey || (await personaProfileId(trx, owner.representation_profile_id, variant.slotKey)) === null) for (const s of body.seasons ?? []) {
           await trx.updateTable("seasons").set({ monitored: s.monitored ? 1 : 0 }).where("series_identity_id", "=", identityId).where("season_number", "=", s.seasonNumber).execute();
         }
         if (body.tags) await setTags(trx, ref, body.tags);
@@ -1152,13 +1154,13 @@ export function registerCompatGateway(
       const deleteFiles = String((req.query as { deleteFiles?: string }).deleteFiles) === "true";
       // C1/B6 through the guarded command boundary. C3/H6: on a multi-representation series this
       // persona deletes ONLY its own slot (UHD persona → UHD files) and preserves the other's.
-      const multiRep = (
+      const multiRep = await personaProfileId(db, (
         await db
           .selectFrom("series")
           .select("representation_profile_id")
           .where("identity_id", "=", identityId)
           .executeTakeFirst()
-      )?.representation_profile_id;
+      )?.representation_profile_id ?? null, variant.slotKey);
       const representationSlot = variant.slotKey && multiRep ? variant.slotKey : null;
       const result = await runtime.commands.deleteSeries(
         identityId,
@@ -1182,7 +1184,9 @@ export function registerCompatGateway(
     });
 
     instance.get("/api/v3/episode", { schema: { hide: true } }, async (req) => {
-      const seriesCompatId = Number((req.query as { seriesId?: string }).seriesId);
+      const query = req.query as { seriesId?: string; includeEpisodeFile?: string };
+      const seriesCompatId = Number(query.seriesId);
+      const includeFile = query.includeEpisodeFile === "true";
       const ref = await refForNumericId(db, seriesCompatId);
       if (!ref?.startsWith("series:")) return [];
       const seriesIdentityId = ref.slice("series:".length);
@@ -1196,7 +1200,7 @@ export function registerCompatGateway(
         .where("identity_id", "=", seriesIdentityId)
         .executeTakeFirst();
       const filledInSlot =
-        variant.slotKey && seriesRow?.representation_profile_id
+        variant.slotKey && (await personaProfileId(db, seriesRow?.representation_profile_id ?? null, variant.slotKey))
           ? await fulfilledEpisodesInSlot(
               db,
               flat.map((e) => e.identityId),
@@ -1205,16 +1209,25 @@ export function registerCompatGateway(
           : null;
       const monitored = await compatEpisodeMonitoring(db, flat.map(e => e.identityId), variant.slotKey);
       const episodeIds = await numericIdsFor(db, flat.map(e => `episode:${e.identityId}`));
-      return flat.map((e) => ({
-          id: episodeIds.get(`episode:${e.identityId}`)!,
+      return flat.map((e) => {
+        const id = episodeIds.get(`episode:${e.identityId}`)!;
+        const live = e.files.filter((f) => f.missing_since === null);
+        const slotFile = filledInSlot?.get(e.identityId);
+        const file = filledInSlot ? live.find((f) => f.id === slotFile) : live[0];
+        return {
+          id,
           seriesId: seriesCompatId,
+          seriesTitle: aggregate.title,
           seasonNumber: e.seasonNumber,
           episodeNumber: e.episodeNumber,
           title: e.title ?? "",
           airDate: e.airDate ?? undefined,
           monitored: monitored.get(e.identityId) ?? false,
           hasFile: filledInSlot ? filledInSlot.has(e.identityId) : e.files.length > 0,
-        }));
+          ...(file ? { episodeFileId: id } : {}),
+          ...(includeFile && file ? { episodeFile: { seriesId: seriesCompatId, seasonNumber: e.seasonNumber, ...compatFileDto(id, file) } } : {}),
+        };
+      });
     });
 
     instance.put("/api/v3/episode/monitor", { schema: { hide: true, body: compatEpisodeMonitorBodySchema } }, async (req) => {
@@ -1223,7 +1236,7 @@ export function registerCompatGateway(
     });
 
     instance.post("/api/v3/command", { schema: { hide: true } }, async (req, reply) => {
-      const body = req.body as { name: string; seriesId?: number; seasonNumber?: number };
+      const body = req.body as { name: string; seriesId?: number; seasonNumber?: number; episodeIds?: number[] };
       if (variant.suffix === "-library") {
         const allowed = body?.name === "SeasonSearch" || body?.name === "SeriesSearch" || body?.name === "MissingEpisodeSearch";
         if (!allowed || !Number.isSafeInteger(body.seriesId) ||
@@ -1250,6 +1263,13 @@ export function registerCompatGateway(
         }
         reply.code(201);
         return { id: 1, name: body.name, status: "queued" };
+      }
+      if (body.name === "EpisodeSearch" && Array.isArray(body.episodeIds)) {
+        for (const episodeId of body.episodeIds.slice(0, 500)) {
+          if (!Number.isSafeInteger(episodeId)) continue;
+          const ref = await refForNumericId(db, episodeId);
+          if (ref?.startsWith("episode:")) await enqueueSearch(ref, req.id, variant.slotKey);
+        }
       }
       if (body.seriesId != null) {
         const ref = await refForNumericId(db, body.seriesId);

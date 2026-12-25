@@ -19,7 +19,7 @@ export function IndexerBudgetUsage() {
 function ScopedIndexerBudgets({ scope }: { scope: readonly [string, boolean] }) {
   const [open, setOpen] = useState(false);
   const id = useId();
-  return <section aria-label={t("indexerBudget.title")} className="mt-5 min-w-0 rounded-panel border border-rule bg-raised p-4">
+  return <section aria-label={t("indexerBudget.title")} className="mt-5 min-w-0 border-t border-rule py-4">
     <Button variant="secondary" aria-expanded={open} aria-controls={id} onClick={() => setOpen(value => !value)}>
       {open ? t("indexerBudget.close") : t("indexerBudget.open")}
     </Button>
@@ -72,7 +72,7 @@ function IndexerBudgetResults({ scope }: { scope: readonly [string, boolean] }) 
             <p className="break-words text-meta text-ink-3">{t("indexerBudget.window", { start: formatDateTime(usage.data.window.startsAt), end: formatDateTime(usage.data.window.asOf) })}</p>
             <Button variant="ghost" onClick={() => void usage.refetch()}>{t("indexerBudget.refresh")}</Button>
           </div>
-          {usage.data.indexers.length === 0 ? <p className="mt-3 text-ui text-ink-3">{t("indexerBudget.empty")}</p>
+          {usage.data.indexers.length === 0 ? <p className="mt-3 text-ui text-ink-3">{t(offset > 0 ? "indexerBudget.emptyPage" : "indexerBudget.empty")}</p>
             : <ul className="mt-3 divide-y divide-rule border-y border-rule">{usage.data.indexers.map(indexer => <li key={indexer.indexerId} className="min-w-0 py-3">
               <h3 className="break-words text-ui font-semibold">{indexer.name}</h3>
               {!indexer.enabled && <p className="text-meta text-ink-3">{t("indexerBudget.disabled")}</p>}
@@ -83,7 +83,7 @@ function IndexerBudgetResults({ scope }: { scope: readonly [string, boolean] }) 
             </li>)}</ul>}
           <nav aria-label={t("indexerBudget.pagination")} className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <Button variant="secondary" disabled={offset === 0} onClick={() => setOffset(value => Math.max(0, value - 25))}>{t("indexerBudget.previous")}</Button>
-            <p className="text-meta text-ink-3">{t("indexerBudget.page", { start: usage.data.indexers.length ? offset + 1 : 0, end: offset + usage.data.indexers.length, total: usage.data.total })}</p>
+            {(usage.data.indexers.length > 0 || offset === 0) && <p className="text-meta text-ink-3">{t("indexerBudget.page", { start: usage.data.indexers.length ? offset + 1 : 0, end: offset + usage.data.indexers.length, total: usage.data.total })}</p>}
             <Button variant="secondary" disabled={offset + 25 >= usage.data.total || offset + 25 > 1_000_000} onClick={() => setOffset(value => value + 25)}>{t("indexerBudget.next")}</Button>
           </nav>
         </>}

@@ -107,7 +107,7 @@ export async function refreshSceneMappings(deps: { db: Db; http: HttpRequester; 
   const series = await deps.db
     .selectFrom("series as s")
     .innerJoin("external_aliases as a", (join) =>
-      join.onRef("a.identity_id", "=", "s.identity_id").on("a.provider", "=", "tvdb")
+      join.onRef("a.identity_id", "=", "s.identity_id").on("a.provider", "=", "tvdb").on("a.namespace", "=", "series")
     )
     .select(["s.identity_id as id", "s.monitor_policy as policy", "a.value as tvdbId"])
     .execute();

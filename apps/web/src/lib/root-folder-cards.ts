@@ -13,6 +13,7 @@ export interface RootFolderRow {
 
 export interface RootFolderCard {
   id: string;
+  domain: string;
   label: string;
   path: string;
   freeBytes: number | null;
@@ -33,6 +34,7 @@ export function rootFolderCards(rows: readonly RootFolderRow[]): RootFolderCard[
       const space = diskSpace(row.freeBytes, row.totalBytes);
       return {
         id: row.id,
+        domain: row.domain,
         label: row.label?.trim() || row.path,
         path: row.path,
         freeBytes: row.freeBytes,
@@ -48,4 +50,38 @@ export function rootFolderCards(rows: readonly RootFolderRow[]): RootFolderCard[
         Number(b.unreadable) - Number(a.unreadable) ||
         a.label.localeCompare(b.label)
     );
+}
+
+/** The library kinds a root folder can serve (the domains placement and import resolve against). */
+export const ROOT_FOLDER_DOMAINS = ["movie", "series", "music", "book", "audiobook", "comic", "periodical"] as const;
+export type RootFolderDomain = (typeof ROOT_FOLDER_DOMAINS)[number];
+
+/** A label suggestion from the last path segment, within the server's 64-character limit. */
+export function suggestRootFolderLabel(path: string): string {
+  const parts = path.trim().replace(/[\\/]+$/, "").split(/[\\/]/);
+  return (parts.at(-1) || path.trim()).slice(0, 64);
+}
+
+/** Path-probe facts the add form needs (a subset of GET /storage/probe). */
+export interface RootFolderProbe {
+  exists: boolean;
+  writable: boolean;
+}
+
+/**
+ * A root that does not exist is never added (a typo would silently become a placement target);
+ * one Mediarr cannot write to is added only after an explicit confirmation.
+ */
+export function rootFolderAddCheck(probe: RootFolderProbe): "missing" | "not_writable" | "ok" {
+  if (!probe.exists) return "missing";
+  if (!probe.writable) return "not_writable";
+  return "ok";
+}
+
+/** Input the add form sends to POST /root-folders, or null when it is incomplete. */
+export function rootFolderCreateBody(input: { domain: string; path: string; label: string }): { domain: string; path: string; label: string } | null {
+  const path = input.path.trim();
+  const label = (input.label.trim() || suggestRootFolderLabel(path)).slice(0, 64);
+  if (!path || !label || !(ROOT_FOLDER_DOMAINS as readonly string[]).includes(input.domain)) return null;
+  return { domain: input.domain, path, label };
 }

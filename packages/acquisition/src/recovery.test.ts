@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createSqliteTestDb, type TestDbContext } from "@mediarr/database/testing";
-import { RecoveryService, classifyFailure, releaseFingerprint, REHUNT_MAX_ATTEMPTS, strikeLimit } from "./recovery.js";
+import { RecoveryService, classifyFailure, isStorageProblem, releaseFingerprint, REHUNT_MAX_ATTEMPTS, strikeLimit } from "./recovery.js";
 
 /**
  * Download Recovery (§28). The properties that matter: failures are classified from evidence, strikes
@@ -19,6 +19,14 @@ afterEach(async () => {
 });
 
 describe("failure classification", () => {
+  it("tells a storage problem from a problem with the release", () => {
+    for (const reason of ["EACCES: permission denied, link '/a' -> '/b'", "EROFS: read-only file system, open '/b'",
+      "ENOSPC: no space left on device, write", "insufficient free space", "ENOTCONN: socket is not connected, stat '/mnt/user'"])
+      expect(isStorageProblem(reason), reason).toBe(true);
+    for (const reason of ["copy verification failed", "no media files found", "archive unpack corrupt: CRC mismatch", null])
+      expect(isStorageProblem(reason), String(reason)).toBe(false);
+  });
+
   it("classifies the operational failure modes from their reasons", () => {
     expect(classifyFailure("download stalled — no peers").category).toBe("stalled");
     expect(classifyFailure("tracker returned unregistered torrent").category).toBe("tracker-error");

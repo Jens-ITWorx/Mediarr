@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AppError, ErrorCode, videoLanguageEvidencePageSchema, videoLanguageEvidenceQuerySchema, type VideoLanguageEvidencePage } from "@mediarr/contracts";
-import { sql, isPostgresDb, resolveSubtitleProfileId, type Db } from "@mediarr/database";
+import { sql, isPostgresDb, resolveSubtitleProfileId, subtitleAssignmentRef, type Db } from "@mediarr/database";
 import { RepresentationProfileRepository } from "@mediarr/domain";
 import { evaluateSubtitleCoverage, type SubtitleCoverageArtifact, type LanguageProfile } from "@mediarr/subtitles";
 import { effectiveAudioLanguagesBatch } from "./fileLanguageOverride.js";
@@ -65,14 +65,16 @@ export async function readVideoLanguageEvidence(db:Db,kind:"movie"|"series",id:s
   if(keys.length>100)throw new AppError(ErrorCode.CONFLICT,"Too many video representation slots to summarize",409);
   if(parsed.slot && !keys.includes(parsed.slot))throw new AppError(ErrorCode.NOT_FOUND,"Video representation slot not found",404);
   const wantedKeys=parsed.slot?[parsed.slot]:keys;
-  // ST072: below the slot profile the shared order applies (domain default → first profile). An
-  // invalid domain default is reported as an invalid policy, never replaced by the first profile.
-  const base=await resolveSubtitleProfileId(db,{domain:kind}),baseInvalid=base.source==="domain-invalid";
+  // ST072: the title's own assignment comes first, then the slot profile, then the shared order
+  // (domain default → first profile). An invalid domain default is reported as an invalid policy,
+  // never replaced by the first profile.
+  const item=await resolveSubtitleProfileId(db,{domain:kind,resourceRef:subtitleAssignmentRef(kind,id)}),itemProfileId=item.source==="item"?item.profileId:null;
+  const base=itemProfileId?await resolveSubtitleProfileId(db,{domain:kind}):item,baseInvalid=base.source==="domain-invalid";
   const fallback=base.profileId?await db.selectFrom("language_profiles").selectAll().where("id","=",base.profileId).executeTakeFirst():undefined;
-  const requestedIds=[...new Set(profileSlots.flatMap(slot=>slot.lifecycle?.subtitleProfileId?[slot.lifecycle.subtitleProfileId]:[]))];
+  const requestedIds=[...new Set([...(itemProfileId?[itemProfileId]:[]),...profileSlots.flatMap(slot=>slot.lifecycle?.subtitleProfileId?[slot.lifecycle.subtitleProfileId]:[])])];
   const languageRows=requestedIds.length?await db.selectFrom("language_profiles").selectAll().where("id","in",requestedIds).orderBy("id").execute():[];
   const languages=new Map([...languageRows,...(fallback?[fallback]:[])].map(row=>[row.id,row]));
-  const scope=hash({kind,id,slot:parsed.slot??null,profile:profile??null,assigned:parent.representation_profile_id,keys:wantedKeys,languages:[...languages].sort()});
+  const scope=hash({kind,id,slot:parsed.slot??null,profile:profile??null,assigned:parent.representation_profile_id,subtitleAssignment:itemProfileId,keys:wantedKeys,languages:[...languages].sort()});
   let cursor:z.infer<typeof cursorSchema>|null=null;
   if(parsed.cursor){try{cursor=cursorSchema.parse(JSON.parse(Buffer.from(parsed.cursor,"base64url").toString("utf8")));}catch{throw new AppError(ErrorCode.VALIDATION_FAILED,"Invalid language evidence cursor",400);}if(cursor.scope!==scope)throw new AppError(ErrorCode.CONFLICT,"The language evidence configuration changed; restart the summary",409);}
   const slotConfig=new Map(profileSlots.map(slot=>[slot.key,slot]));
@@ -102,7 +104,7 @@ export async function readVideoLanguageEvidence(db:Db,kind:"movie"|"series",id:s
   const groups=new Map<string,VideoLanguageEvidencePage["groups"][number]>(),policyCache=new Map<string,LanguageProfile|null>();
   for(const target of targets){
     signal?.throwIfAborted();
-    const slot=slotConfig.get(target.slot_key),slotProfileId=slot?.lifecycle?.subtitleProfileId??null,profileId=slotProfileId??base.profileId,row=profileId?languages.get(profileId):null,defaultInvalid=!slotProfileId&&baseInvalid;
+    const slot=slotConfig.get(target.slot_key),slotProfileId=itemProfileId??slot?.lifecycle?.subtitleProfileId??null,profileId=slotProfileId??base.profileId,row=profileId?languages.get(profileId):null,defaultInvalid=!slotProfileId&&baseInvalid;
     let policy:LanguageProfile|null=null,state:VideoLanguageEvidencePage["groups"][number]["subtitlePolicy"]["state"]=invalidVersion || (profile && !slot)?"invalid":slot?.lifecycle?.subtitlesEnabled===false?"disabled":row&&!defaultInvalid?"configured":profileId||defaultInvalid?"invalid":"unconfigured";
     if(state==="configured" && row){
       if(!policyCache.has(row.id)){

@@ -60,7 +60,7 @@ export function stepsFor(app: string): StepId[] {
   ];
 }
 
-const CONFIG_CODES = new Set(["config_apply_failed", "config_apply_stale"]);
+const CONFIG_CODES = new Set(["config_apply_failed", "config_apply_stale", "mylar_issues_incomplete", "mylar_files_missing"]);
 const FILE_CODES = new Set(["files_apply_failed", "files_apply_incomplete", "files_apply_stale", "files_before_config"]);
 
 function blockersFor(step: StepId, instance: SourceInstance): SourceBlocker[] {

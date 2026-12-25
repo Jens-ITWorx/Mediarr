@@ -125,7 +125,7 @@ export function KeyboardShortcuts({ onPalette }: { onPalette: () => void }) {
     {waiting && (
       <p
         role="status"
-        className="pointer-events-none fixed bottom-4 right-4 z-[70] rounded-control bg-overlay px-3 py-1.5 text-meta text-ink-2 shadow-e3"
+        className="pointer-events-none fixed bottom-[calc(var(--strip-height)+1rem)] right-4 z-[70] rounded-control bg-overlay px-3 py-1.5 text-meta text-ink-2 shadow-e3"
       >
         <kbd className="mr-1 rounded-control border border-rule bg-raised px-1 text-meta">{waiting}</kbd>
         {t("shortcuts.waiting")}

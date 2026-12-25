@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { SafeHttpClient } from "@mediarr/networking";
 import { createSqliteTestDb, type TestDbContext } from "@mediarr/database/testing";
 import {
+  FileAssetRepository,
   IdentityRepository,
   MovieRepository,
   RepresentationProfileRepository,
@@ -632,6 +633,42 @@ describe("reconcileDonorFiles — movies", () => {
     expect(back.changes).toMatchObject({ assetsCreated: 0, assetsUpdated: 1, linksCreated: 0 });
     expect((await movieFiles(dalmatians))[0]!.missing_since).toBeNull();
     expect(await dbCtx.handle.db.selectFrom("file_assets").select("id").execute()).toHaveLength(2);
+  });
+
+  it("forgets a movie's links to files missing for over a day once its donor file is verified", async () => {
+    const { dalmatians } = await seedMovies();
+    const db = dbCtx.handle.db;
+    const snap = await readDonorFiles(http, { app: "radarr", url: baseUrl, apiKey: "k" });
+    await reconcileDonorFiles(db, snap, { mode: "apply", stat: presentDisk, rootExists });
+    const edition = await db.selectFrom("movie_editions").select("id")
+      .where("movie_identity_id", "=", dalmatians).executeTakeFirstOrThrow();
+    // the file the donor replaced long ago, and one that went missing an hour ago (maybe a remount)
+    const assets = new FileAssetRepository(db);
+    const stale = async (name: string, missingFor: number) => {
+      const asset = await assets.upsertByPath({ path: `/Films/101 Dalmatians (1996)/${name}`, sizeBytes: 10 });
+      await db.updateTable("file_assets").set({ missing_since: new Date(Date.now() - missingFor).toISOString() })
+        .where("id", "=", asset.id).execute();
+      await db.insertInto("movie_edition_files").values({ edition_id: edition.id, file_asset_id: asset.id }).execute();
+      return asset.id;
+    };
+    const old = await stale("old-720p.mkv", 3 * 86_400_000);
+    const recent = await stale("recent.mkv", 3_600_000);
+    expect(await movieFiles(dalmatians)).toHaveLength(3);
+
+    const preview = await reconcileDonorFiles(db, snap, { mode: "preview", stat: presentDisk, rootExists });
+    expect(preview.changes.staleLinksRemoved).toBeUndefined();
+    expect(await movieFiles(dalmatians)).toHaveLength(3);
+
+    const report = await reconcileDonorFiles(db, snap, { mode: "apply", stat: presentDisk, rootExists });
+    expect(report.changes.staleLinksRemoved).toBe(1);
+    const linked = (await movieFiles(dalmatians)).map((row) => row.path).sort();
+    expect(linked).toEqual([
+      "/Films/101 Dalmatians (1996)/101 Dalmatians (1996) - WEBDL-1080p h265 EAC3 5.1.mkv",
+      "/Films/101 Dalmatians (1996)/recent.mkv",
+    ]);
+    // the file records stay; only the link went
+    const ids = (await db.selectFrom("file_assets").select("id").execute()).map((row) => row.id);
+    expect(ids).toEqual(expect.arrayContaining([old, recent]));
   });
 
   it("fills the realized representation slot by resolution when HD/UHD slots exist", async () => {

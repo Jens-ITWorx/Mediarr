@@ -77,3 +77,54 @@ export function boundedRegexTestResult(
   if (!expression) return null;
   return expression.test(input);
 }
+
+/** Fills `$1`, `${1}`, `${name}` and `$$` in a replacement text from one match. */
+export function expandReplacement(
+  replacement: string,
+  groups: ArrayLike<string | undefined>,
+  named: Record<string, string | undefined>
+): string {
+  return replacement.replace(
+    /\$(?:\{([A-Za-z0-9_]+)\}|(\d+)|(\$))/g,
+    (_whole, braced: string | undefined, digits: string | undefined, dollar: string | undefined) => {
+      if (dollar) return "$";
+      const ref = braced ?? digits ?? "";
+      return (/^\d+$/.test(ref) ? groups[Number(ref)] : named[ref]) ?? "";
+    }
+  );
+}
+
+/**
+ * Linear-time global replace for configured patterns (definition `re_replace`). The replacement
+ * understands `$1`, `${1}` and `${name}` group references. Null means the expression or input was
+ * rejected, so callers can keep the original value.
+ */
+export function boundedRegexReplace(pattern: string, input: string, replacement: string): string | null {
+  if (input.length > MAX_CONFIG_REGEX_INPUT) return null;
+  const expression = compile(pattern, "g");
+  if (!expression) return null;
+  expression.lastIndex = 0;
+  let out = "";
+  let last = 0;
+  for (let guard = 0; guard <= input.length + 1; guard++) {
+    const match = expression.exec(input);
+    if (!match) break;
+    const start = match.index;
+    const text = match[0] ?? "";
+    out += input.slice(last, start);
+    out += expandReplacement(
+      replacement,
+      match,
+      (match as unknown as { groups?: Record<string, string | undefined> }).groups ?? {}
+    );
+    last = start + text.length;
+    if (text.length === 0) {
+      if (start >= input.length) break;
+      out += input[start];
+      last = start + 1;
+      expression.lastIndex = start + 1;
+    }
+  }
+  expression.lastIndex = 0;
+  return out + input.slice(last);
+}

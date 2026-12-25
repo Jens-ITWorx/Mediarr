@@ -65,6 +65,7 @@ const DIRECT: Direct[] = [
     target: "representation_profiles" as const,
   })),
   { table: "resource_tags", column: "tag_id", target: "compat_tags" },
+  { table: "subtitle_profile_assignments", column: "language_profile_id", target: "language_profiles" },
   {
     table: "release_restrictions",
     column: "scope_id",

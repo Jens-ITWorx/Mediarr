@@ -9,7 +9,7 @@ import { EventLog } from "@mediarr/jobs";
 import { NamingEngine } from "@mediarr/naming";
 import type { Runtime } from "./runtime.js";
 
-export const musicNamingKeySchema = z.enum(["artistFolder", "albumFolder", "trackFile"]);
+export const musicNamingKeySchema = z.enum(["artistFolder", "albumFolder", "trackFile", "multiDiscTrackFile"]);
 export const musicNamingTemplateSchema = z
   .string()
   .min(1)

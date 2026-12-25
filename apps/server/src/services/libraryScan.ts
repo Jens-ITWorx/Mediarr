@@ -1,4 +1,8 @@
+import { nativeIndex, type Prior } from "./libraryIndex.js";
+import { nativeWalk, UnstableWalk } from "./libraryWalk.js";
+import { channel } from "node:diagnostics_channel";
 import * as fs from "node:fs/promises";
+import { rustGroups } from "./libraryGroups.js";
 import path from "node:path";
 import { isMediarrInternalEntryName } from "@mediarr/storage";
 import type { Stats } from "node:fs";
@@ -28,7 +32,9 @@ interface RootEvidence {
 }
 
 export function isWithinLibraryRoot(root: string, candidate: string): boolean {
-  const relative = path.relative(path.resolve(root), path.resolve(candidate));
+  return isInside(path.relative(path.resolve(root), path.resolve(candidate)));
+}
+function isInside(relative: string): boolean {
   return (
     relative === "" ||
     (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative))
@@ -55,6 +61,7 @@ function foldName(name: string): string {
 }
 /** S12 — bounded parallel lstat of one directory's entries, results in entry order. */
 const LSTAT_CONCURRENCY = 16;
+const STAT_BATCH = 512;
 async function lstatAll(
   io: ScanFs,
   paths: string[],
@@ -89,6 +96,7 @@ export async function scanLibraryRoots(
   rootPaths: string[],
   options: { signal?: AbortSignal; fs?: ScanFs } = {}
 ): Promise<LibraryScan> {
+  let helper = process.env.MEDIARR_RUST_GROUPS;
   const io = options.fs ?? fs;
   const check = () => options.signal?.throwIfAborted();
   const onDisk = new Set<string>();
@@ -105,7 +113,56 @@ export async function scanLibraryRoots(
     issueKeys.add(key);
     unavailable.push({ path: filePath, reason: why });
   };
-  for (const rootPath of [...new Set(rootPaths.map((value) => path.resolve(value)))]) {
+  const resolvedRoots = [...new Set(rootPaths.map((value) => path.resolve(value)))];
+  let walked = false;
+  if (
+    process.env.MEDIARR_RUST_SCANNER === "1" &&
+    process.platform === "linux" &&
+    !options.fs &&
+    resolvedRoots.length
+  ) {
+    check();
+    try {
+      walked = await nativeWalk(
+        resolvedRoots,
+        {
+          directory(directory, stat, children, isRoot) {
+            directories.set(directory, { stat, children });
+            if (isRoot) roots.push({ path: directory, stat, stable: true });
+          },
+          offline(rootPath, why) {
+            roots.push({ path: rootPath, stat: null, stable: false });
+            issue(rootPath, why);
+          },
+          file(full, stat) {
+            onDisk.add(full);
+            fileStats.set(full, stat);
+          },
+          collision(a, b) {
+            collisions.push({ a, b });
+          },
+          issue,
+          fold: foldName,
+        },
+        options.signal
+      );
+    } catch (error) {
+      check();
+      if (error instanceof UnstableWalk) throw error;
+    }
+    check();
+    if (!walked) {
+      // No inventory is visible until the child exits and the stream is complete.
+      directories.clear();
+      roots.length = collisions.length = unavailable.length = 0;
+      onDisk.clear();
+      fileStats.clear();
+      issueKeys.clear();
+      helper = undefined;
+    }
+    channel("mediarr.scan.walk").publish(walked ? "rust" : "fallback");
+  }
+  for (const rootPath of walked ? [] : resolvedRoots) {
     check();
     const root: RootEvidence = { path: rootPath, stat: null, stable: false };
     roots.push(root);
@@ -132,30 +189,51 @@ export async function scanLibraryRoots(
           check();
           const folded = new Map<string, string>();
           // dedup stages and the per-root recycle bin (S2) are Mediarr-owned, never media
-          const names = entries.filter((name) => !isMediarrInternalEntryName(name));
-          const fullPaths = names.map((name) => path.join(directory, name));
-          const stats = await lstatAll(io, fullPaths, check);
-          check();
-          for (const [index, name] of names.entries()) {
+          const names = entries.some(isMediarrInternalEntryName)
+            ? entries.filter((name) => !isMediarrInternalEntryName(name))
+            : entries;
+          // At most one process per scan. Keep all filesystem decisions in this walker.
+          let previous: Int32Array | undefined;
+          if (helper && names.length >= 256 && names.length <= 65536) {
+            previous = await rustGroups(helper, names, foldName, options.signal);
+            helper = undefined;
             check();
-            const full = fullPaths[index]!;
-            const key = foldName(name);
-            const existing = folded.get(key);
-            if (existing && existing !== name)
-              collisions.push({ a: path.join(directory, existing), b: full });
-            folded.set(key, name);
-            const result = stats[index]!;
-            if ("error" in result) {
-              issue(full, reason(result.error));
-              continue;
+            channel("mediarr.scan.groups").publish(previous ? "rust" : "fallback");
+          }
+          // Keep the collision chain across batches, but release per-entry results promptly.
+          for (let start = 0; start < names.length; start += STAT_BATCH) {
+            const paths = names
+              .slice(start, start + STAT_BATCH)
+              .map((name) => path.join(directory, name));
+            const stats = await lstatAll(io, paths, check);
+            check();
+            for (const [local, full] of paths.entries()) {
+              check();
+              const index = start + local;
+              const name = names[index]!;
+              let existing: string | undefined;
+              if (previous) {
+                existing = names[previous[index]!];
+              } else {
+                const key = foldName(name);
+                existing = folded.get(key);
+                folded.set(key, name);
+              }
+              if (existing && existing !== name)
+                collisions.push({ a: path.join(directory, existing), b: full });
+              const result = stats[local]!;
+              if ("error" in result) {
+                issue(full, reason(result.error));
+                continue;
+              }
+              const stat = result.stat;
+              if (stat.isSymbolicLink()) issue(full, "symlink-not-traversed");
+              else if (stat.isDirectory()) pending.push(full);
+              else if (stat.isFile()) {
+                onDisk.add(full);
+                fileStats.set(full, stat);
+              } else issue(full, "unsupported-filesystem-entry");
             }
-            const stat = result.stat;
-            if (stat.isSymbolicLink()) issue(full, "symlink-not-traversed");
-            else if (stat.isDirectory()) pending.push(full);
-            else if (stat.isFile()) {
-              onDisk.add(full);
-              fileStats.set(full, stat);
-            } else issue(full, "unsupported-filesystem-entry");
           }
           const after = await io.lstat(directory);
           check();
@@ -192,16 +270,20 @@ export async function scanLibraryRoots(
       return false;
     }
   }
+  // Traversal is complete. Order the private lookup list once, keeping ties stable.
+  roots.sort((a, b) => b.path.length - a.path.length);
+
   // S12 — one classification per (path, expected device) per scan: callers classify the same
   // inventory several times (missing reconcile, ownership ingest, media-truth sampling). Absence
   // is never memoized: "missing" authorizes marking an asset missing, so it is always re-proven
   // against the directory as it is at call time.
   const classified = new Map<string, Promise<LibraryPresence>>();
   function classify(filePath: string, expectedDeviceId?: string | null): Promise<LibraryPresence> {
-    const key = `${path.resolve(filePath)}\0${expectedDeviceId ?? ""}`;
+    const resolved = path.resolve(filePath);
+    const key = `${resolved}\0${expectedDeviceId ?? ""}`;
     let result = classified.get(key);
     if (!result) {
-      result = classifyUncached(filePath, expectedDeviceId);
+      result = classifyUncached(resolved, expectedDeviceId);
       classified.set(key, result);
       result.then(
         (presence) => {
@@ -213,19 +295,24 @@ export async function scanLibraryRoots(
     return result;
   }
   async function classifyUncached(
-    filePath: string,
+    resolved: string,
     expectedDeviceId?: string | null
   ): Promise<LibraryPresence> {
     check();
-    const resolved = path.resolve(filePath);
     // A nested registered root owns its subtree; an unavailable nested mount must not fall back to
     // a readable parent registration and become a false missing result.
-    const root = roots
-      .filter((entry) => isWithinLibraryRoot(entry.path, resolved))
-      .sort((a, b) => b.path.length - a.path.length)[0];
+    let root: RootEvidence | undefined;
+    let relative = "";
+    for (const candidate of roots) {
+      relative = path.relative(candidate.path, resolved);
+      if (isInside(relative)) {
+        root = candidate;
+        break;
+      }
+    }
     if (!root) return "outside";
     if (!(await rootUnchanged(root))) return "unknown";
-    const parts = path.relative(root.path, resolved).split(path.sep).filter(Boolean);
+    const parts = relative.split(path.sep).filter(Boolean);
     if (parts.length === 0) return "unknown";
     let parent = root.path;
     for (let index = 0; index < parts.length; index++) {
@@ -291,4 +378,46 @@ export async function scanLibraryRoots(
     return "unknown";
   }
   return { onDisk, fileStats, collisions, unavailable, classify };
+}
+
+// The integrity job only requires device IDs and change decisions. Other API
+// consumers still get full Stats from scanLibraryRoots.
+export async function scanIntegrityRoots(paths: string[], signal: AbortSignal) {
+  const roots = [...new Set(paths.map((p) => path.resolve(p)))];
+  if (process.platform === "linux" && process.env.MEDIARR_RUST_SCANNER === "1" && roots.length) {
+    try {
+      return await nativeIndex(roots, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof UnstableWalk) throw error;
+      channel("mediarr.scan.index").publish("fallback");
+    }
+  }
+  const scan = await scanLibraryRoots(roots, { signal, fs });
+  return {
+    ...scan,
+    device: (file: string) => scan.fileStats.get(file)?.dev,
+    async unchanged(prior: Prior) {
+      const stat = scan.fileStats.get(path.resolve(prior.path));
+      return (
+        !!stat &&
+        prior.device_id === String(stat.dev) &&
+        prior.inode === String(stat.ino) &&
+        Number(prior.size_bytes) === stat.size &&
+        Number(prior.link_count) === stat.nlink
+      );
+    },
+    async close() {},
+  };
+}
+
+// Representation repairs require a fresh proof, never the previous integrity job's cache.
+export async function proveMissingAttachment(file: string, deviceId: string | null | undefined) {
+  const parent = path.dirname(file);
+  const scan = await scanIntegrityRoots([parent], new AbortController().signal);
+  try {
+    return (await scan.classify(file, deviceId)) === "missing";
+  } finally {
+    await scan.close();
+  }
 }

@@ -26,7 +26,7 @@ export function ComicImportSettings({ disabled }: { disabled: boolean }) {
   if (!admin) return null;
   return (
     <details
-      className="mx-3 mt-6 rounded-panel border border-rule p-3 text-sm md:mx-4"
+      className="border-y border-rule py-3 text-sm"
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary className="cursor-pointer font-semibold">{t("comicImportSettings.importSettings")}</summary>

@@ -2,7 +2,7 @@ import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { scanLibraryRoots } from "./libraryScan.js";
+import { proveMissingAttachment, scanIntegrityRoots, scanLibraryRoots } from "./libraryScan.js";
 
 const cleanup: string[] = [];
 afterEach(async () => {
@@ -18,6 +18,29 @@ async function fixture() {
 }
 
 describe("library scan absence evidence", () => {
+  it("rechecks attachment absence and compares only previously indexed physical identities", async () => {
+    const { root } = await fixture();
+    const file = path.join(root, "present.mkv");
+    const stat = await fs.lstat(file);
+    const device = String(stat.dev);
+    const gone = path.join(root, "gone.mkv");
+    expect(await proveMissingAttachment(gone, device)).toBe(true);
+    expect(await proveMissingAttachment(gone, device + "1")).toBe(false);
+    await fs.writeFile(gone, "new");
+    expect(await proveMissingAttachment(gone, device)).toBe(false);
+    const scan = await scanIntegrityRoots([root], new AbortController().signal);
+    try {
+      const row = { path: file, device_id: device, inode: String(stat.ino),
+        size_bytes: stat.size, link_count: stat.nlink };
+      expect(scan.device(file)).toBe(stat.dev);
+      expect(await scan.unchanged(row)).toBe(true);
+      expect(await scan.unchanged({ ...row, size_bytes: stat.size + 1 })).toBe(false);
+      expect(await scan.unchanged({ ...row, path: file + ".moved" })).toBe(false);
+    } finally {
+      await scan.close();
+    }
+  });
+
   it("S2: never reports the per-root recycle bin as library media", async () => {
     const { root } = await fixture();
     const recycled = path.join(root, ".mediarr-recycle", "2026-10-29");
@@ -174,6 +197,17 @@ describe("library scan absence evidence", () => {
     );
   });
 
+  it("keeps scan order while resolving normalized paths against the deepest root", async () => {
+    const { root } = await fixture();
+    const nested = path.join(root, "offline");
+    const deeper = path.join(nested, "mount");
+    const scan = await scanLibraryRoots([root, nested, deeper]);
+    expect(scan.unavailable.map((entry) => entry.path)).toEqual([nested, deeper]);
+    expect(await scan.classify(deeper + path.sep + "./old.mkv")).toBe("unknown");
+    expect(await scan.classify(path.join(root, "offline-old", "old.mkv"))).toBe("missing");
+    expect(await scan.classify(path.join(root, "present.mkv"))).toBe("present");
+  });
+
   it("does not fall back to a parent when a nested registered root is offline", async () => {
     const { root } = await fixture();
     const nested = path.join(root, "offline-mount");
@@ -217,6 +251,22 @@ describe("library scan absence evidence", () => {
     for (let i = 0; i < 50; i++)
       expect(scan.unavailable).toContainEqual({ path: path.join(root, `d${i}`), reason: "EACCES" });
   });
+  it("preserves collision chains and failed entry order across stat batches", async () => {
+    const { root } = await fixture();
+    const names = Array.from({ length: 1025 }, (_, i) => String(i));
+    names[0] = "Ame\u0301lie";
+    names[512] = "AM\u00c9LIE";
+    names[1024] = "am\u00e9lie";
+    const readdir = (async () => names) as unknown as typeof fs.readdir;
+    const scan = await scanLibraryRoots([root], { fs: { readdir, lstat: fs.lstat } });
+    const paths = names.map((name) => path.join(root, name));
+    expect(scan.unavailable.map((item) => item.path)).toEqual(paths);
+    expect(scan.collisions).toEqual([
+      { a: paths[0], b: paths[512] },
+      { a: paths[512], b: paths[1024] },
+    ]);
+  });
+
   it("S18: reports NFC-equivalent case-fold collisions", async () => {
     const { root } = await fixture();
     await fs.writeFile(path.join(root, "Ame\u0301lie.mkv"), "a");

@@ -1,6 +1,8 @@
 import { statusLabel } from "../lib/status-catalog.js";
 import { cacheFreshPercent } from "../lib/provider-cache.js";
 import { DirtyFormActions } from "./DirtyFormActions.js";
+import { confirmDestructive } from "./ConfirmHost.js";
+import { confirmThen } from "../lib/confirm-then.js";
 import { useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSession } from "../auth.js";
@@ -226,7 +228,13 @@ function ProviderCredentialForm({
             variant="danger"
             disabled={effectsDisabled || clear.isPending}
             title={effectsDisabled ? disabledReason : undefined}
-            onClick={() => clear.mutate()}
+            onClick={() =>
+              void confirmThen(
+                (question) => confirmDestructive(question, { confirmLabel: t("metadataProvidersPanel.removeStoredCredentials") }),
+                t("metadataProvidersPanel.removeCredentialsQuestion", { name: provider.displayName }),
+                () => clear.mutate()
+              )
+            }
           >{t("metadataProvidersPanel.removeStoredCredentials")}</Button>
         ) : null}
       </div>
@@ -281,7 +289,17 @@ function ProviderCacheControl({
       <div className="flex flex-wrap items-center gap-2 text-meta text-ink-2">
         <span>{percent === null ? t("providerCache.empty") : t("providerCache.fresh", { percent, fresh: cache.fresh, entries: cache.entries })}</span>
         {cache.entries > 0 ? (
-          <Button variant="ghost" disabled={disabled || clear.isPending} onClick={() => clear.mutate()}>
+          <Button
+            variant="ghost"
+            disabled={disabled || clear.isPending}
+            onClick={() =>
+              void confirmThen(
+                (question) => confirmDestructive(question, { confirmLabel: t("providerCache.clear", { name }) }),
+                t("providerCache.clearQuestion", { name }),
+                () => clear.mutate()
+              )
+            }
+          >
             {clear.isPending ? t("providerCache.clearing") : t("providerCache.clear", { name })}
           </Button>
         ) : null}

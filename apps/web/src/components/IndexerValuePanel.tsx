@@ -34,7 +34,7 @@ export function IndexerValuePanel() {
     retry: false,
   });
   return (
-    <section aria-labelledby="indexer-value-title" className="mt-5 rounded-panel border border-rule bg-raised p-3">
+    <section aria-labelledby="indexer-value-title" className="mt-5 border-t border-rule py-4">
       <div id="indexer-value-title">
         <SectionLabel>{t("acquisitionInsights.title")}</SectionLabel>
       </div>

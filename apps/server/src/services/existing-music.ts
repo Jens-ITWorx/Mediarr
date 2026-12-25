@@ -1,5 +1,5 @@
 import path from "node:path";
-import { lstat } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import type { Db } from "@mediarr/database";
 import { MusicRepository, MusicFileWriteError, withMusicFileWrite } from "@mediarr/domain";
@@ -9,6 +9,7 @@ import {
   type AudioProbeRunner,
   type AudiobookProbe,
 } from "@mediarr/audiobooks";
+import { existingEditionName, musicAlbumDirectory, parseDiscFolder, withMediaFormat } from "./musicDiscFolders.js";
 
 export interface MusicEvidence {
   path: string;
@@ -17,7 +18,19 @@ export interface MusicEvidence {
   title: string;
   disc: number;
   track: number;
+  /** the album folder: the parent of a disc folder such as "CD 02" */
+  albumDirectory: string;
+  /** the medium a disc folder names ("CD", "Digital Media"); "" when unknown */
+  medium: string;
+  /** a track loose in an album folder that also has disc folders: another release, kept apart */
+  besideDiscFolders?: boolean;
   probe: AudiobookProbe;
+}
+
+/** Whether a folder holds disc folders ("CD 01"). Asked only for tracks outside a disc folder. */
+async function hasDiscFolders(directory: string): Promise<boolean> {
+  const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
+  return entries.some((entry) => entry.isDirectory() && parseDiscFolder(entry.name) !== null);
 }
 const label = (value: string | null): string | null =>
   value?.trim() && value.length <= 1000 ? value.trim() : null;
@@ -38,7 +51,8 @@ export async function inspectExistingMusic(
   const album = label(probe.tags.album);
   const title = label(probe.tags.title);
   const track = probe.tags.track;
-  const disc = probe.tags.disc ?? 1;
+  const { directory: albumDirectory, discFolder } = musicAlbumDirectory(filePath);
+  const disc = probe.tags.disc ?? discFolder?.disc ?? 1;
   if (
     !artist ||
     !album ||
@@ -57,7 +71,19 @@ export async function inspectExistingMusic(
     (!Number.isFinite(probe.durationSeconds) || probe.durationSeconds < 0)
   )
     return null;
-  return { path: filePath, artist, album, title, disc, track, probe };
+  return {
+    path: filePath,
+    artist,
+    album,
+    title,
+    disc,
+    track,
+    albumDirectory,
+    // A folder only names the medium of its own disc.
+    medium: discFolder && discFolder.disc === disc ? discFolder.medium : "",
+    ...(!discFolder && (await hasDiscFolders(albumDirectory)) ? { besideDiscFolders: true } : {}),
+    probe,
+  };
 }
 /** Caller owns the transaction. A local directory edition avoids guessing a MusicBrainz release. */
 export async function registerExistingMusic(
@@ -107,7 +133,8 @@ async function registerUnreviewedMusic(
     .where("artist_identity_id", "=", artistId)
     .where("title", "=", evidence.album)
     .executeTakeFirst();
-  const editionName = `Existing files: ${path.dirname(evidence.path)}`;
+  // One edition per album folder: the discs in "CD 01", "CD 02" belong to the same album.
+  const editionName = existingEditionName(evidence.albumDirectory, evidence.besideDiscFolders === true);
   let albumId = album?.identity_id;
   let editionId: string;
   if (!albumId) {
@@ -148,6 +175,16 @@ async function registerUnreviewedMusic(
         })
         .execute();
     }
+  }
+  if (evidence.medium) {
+    const current = await db
+      .selectFrom("album_editions")
+      .select("media_formats")
+      .where("id", "=", editionId)
+      .executeTakeFirst();
+    const next = withMediaFormat(current?.media_formats, evidence.disc, evidence.medium);
+    if (next !== (current?.media_formats ?? null))
+      await db.updateTable("album_editions").set({ media_formats: next }).where("id", "=", editionId).execute();
   }
   const existingTrack = await db
     .selectFrom("tracks")

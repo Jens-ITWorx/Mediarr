@@ -1223,6 +1223,56 @@ describe("podcast search → preview → subscribe → manage", () => {
     expect((await api("POST", `/podcasts/${showId}/feed-url`, { feedUrl: original })).statusCode).toBe(200);
   });
 
+  it("publishes a downloaded episode to an Audiobookshelf podcast library on request", async () => {
+    // audit 2026-12-24, finding 6: podcasts.publish existed but had no route and no trigger
+    const db = dbCtx.handle.db;
+    const episode = (await api("GET", `/podcasts/${showId}?filter=all&sort=oldest`))
+      .json<{ episodes: { identityId: string; title: string }[] }>()
+      .episodes.find((item) => item.title !== "Ep One")!;
+    const now = new Date().toISOString();
+    const integrationId = randomUUID();
+    await db.insertInto("integrations").values({
+      id: integrationId, kind: "audiobookshelf", name: "ABS", settings: JSON.stringify({ url: "http://127.0.0.1:9" }),
+      enabled: 1, last_health: null, last_health_at: null, created_at: now, updated_at: now,
+    } as never).execute();
+    const publish = (body: unknown) => api("POST", `/podcasts/${showId}/episodes/${episode.identityId}/publish`, body);
+    try {
+      // nothing downloaded yet
+      expect((await publish({ integrationId })).statusCode).toBe(400);
+      const fileId = randomUUID();
+      const filePath = path.join(tmp, "Publish Show", "episode-publish.mp3");
+      await db.insertInto("file_assets").values({
+        id: fileId, path: filePath, size_bytes: 13, mtime: now, media_info: null, discovered_at: now,
+        verified_at: now, missing_since: null, created_at: now, updated_at: now, device_id: null, inode: null,
+        link_count: null, quick_hash: null, import_quality: null, post_processing_until: null,
+      }).execute();
+      await db.updateTable("podcast_episodes").set({ file_asset_id: fileId, updated_at: now })
+        .where("identity_id", "=", episode.identityId).execute();
+      try {
+        expect((await publish({ integrationId: "unknown" })).statusCode).toBe(400);
+        const queued = await publish({ integrationId });
+        expect(queued.statusCode, queued.body).toBe(202);
+        expect(queued.json()).toMatchObject({ queued: true, folder: path.dirname(filePath) });
+        const job = await db.selectFrom("jobs").select(["type", "payload", "resource_ref"])
+          .where("id", "=", queued.json<{ jobId: string }>().jobId).executeTakeFirstOrThrow();
+        expect(job.type).toBe("podcasts.publish");
+        expect(job.resource_ref).toBe(`podcast-episode:${episode.identityId}`);
+        expect(JSON.parse(job.payload)).toEqual({
+          episodeId: episode.identityId, integrationId, folder: path.dirname(filePath),
+        });
+        // a second click while it is queued is the same job
+        expect((await publish({ integrationId })).json<{ jobId: string }>().jobId).toBe(queued.json<{ jobId: string }>().jobId);
+      } finally {
+        await db.updateTable("podcast_episodes").set({ file_asset_id: null })
+          .where("identity_id", "=", episode.identityId).execute();
+        await db.deleteFrom("jobs").where("type", "=", "podcasts.publish").execute();
+        await db.deleteFrom("file_assets").where("id", "=", fileId).execute();
+      }
+    } finally {
+      await db.deleteFrom("integrations").where("id", "=", integrationId).execute();
+    }
+  });
+
   it("routes episode-file deletion through the journal, records a tombstone, and blocks re-download", async () => {
     const episode = (await api("GET", `/podcasts/${showId}?filter=all&sort=oldest`))
       .json<{ episodes: { identityId: string; title: string }[] }>()

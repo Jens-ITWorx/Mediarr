@@ -150,6 +150,24 @@ describe("download client path validation", () => {
     await expect(validateClientPaths(adapter, config, options)).rejects.toThrow("native request failed");
   });
 
+  it("accepts a built-in client's own writable folder without jobs, but not a missing one", async () => {
+    const local = mkdtempSync(path.join(tmpdir(), "mediarr-own-"));
+    roots.push(local);
+    const { adapter, config } = setup([], []);
+    const own = { ...config, kind: "getcomics", settings: { downloadDir: local } };
+    const result = await validateClientPaths(adapter, own);
+    expect(result).toMatchObject({ verdict: "ok", jobsInspected: 0, observed: [] });
+    expect(result.summary).toContain(local);
+
+    const missing = { ...own, settings: { downloadDir: path.join(local, "gone") } };
+    expect(await validateClientPaths(adapter, missing)).toMatchObject({ verdict: "problems" });
+    // An extra mapping means a remote side exists after all, so it still needs job evidence.
+    const mapped = { ...own, settings: { downloadDir: local, pathMappings: [{ remotePrefix: "/r", localPrefix: local }] } };
+    expect(await validateClientPaths(adapter, mapped)).toMatchObject({ verdict: "no_evidence" });
+    // Other kinds keep needing evidence.
+    expect(await validateClientPaths(adapter, { ...config, settings: { downloadDir: local } })).toMatchObject({ verdict: "no_evidence" });
+  });
+
   it("reports no evidence rather than success when the client has no jobs", async () => {
     const { adapter, config } = setup([], []);
     const result = await validateClientPaths(adapter, config);

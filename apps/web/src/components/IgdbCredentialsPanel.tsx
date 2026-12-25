@@ -37,7 +37,7 @@ export function IgdbCredentialsPanel() {
     <section
       id="igdb-credentials"
       aria-labelledby="igdb-title"
-      className="rounded-panel border border-rule bg-raised p-3 text-meta text-ink-2"
+      className="border-t border-rule py-4 text-meta text-ink-2"
     >
       <h2 id="igdb-title" className="font-medium">{t("igdbCredentialsPanel.igdbGameCovers", { value: provider.isPending
           ? t("residual.checking_credentials_69f03f")

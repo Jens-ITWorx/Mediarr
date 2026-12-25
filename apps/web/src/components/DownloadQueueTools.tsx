@@ -56,15 +56,10 @@ function HeldGrabsBanner({ scope }: { scope: readonly unknown[] }) {
 function GlobalDownloadPause() {
   const qc = useQueryClient();
   const observe = useObserveMode();
-  const [review, setReview] = useState<DownloadGlobalPauseReview | null>(null);
   const [summary, setSummary] = useState<GlobalPauseSummary | null>(null);
   const load = useMutation({
     mutationFn: async (action: "pause" | "resume") =>
       readGlobalPauseReview(await api<unknown>(`/downloads/pause-all?action=${action}`), action),
-    onSuccess: (data) => {
-      setSummary(null);
-      setReview(data);
-    },
   });
   const apply = useMutation({
     mutationFn: async (current: DownloadGlobalPauseReview) => {
@@ -74,18 +69,29 @@ function GlobalDownloadPause() {
     },
     onSuccess: (data) => {
       setSummary(data);
-      setReview(null);
+      load.reset();
       void qc.invalidateQueries({ queryKey: ["downloads"] });
     },
   });
+  // Only the latest successful review is actionable. A new review replaces it even if it fails.
+  const review = load.isSuccess ? load.data : null;
+  const startReview = (action: "pause" | "resume") => {
+    setSummary(null);
+    apply.reset();
+    load.mutate(action);
+  };
+  const cancelReview = () => {
+    apply.reset();
+    load.reset();
+  };
   const blocked = !observe.mutationsAllowed;
   return (
-    <section aria-labelledby="global-pause-heading" className="rounded-control border border-rule bg-raised px-3 py-2 text-meta">
+    <section aria-labelledby="global-pause-heading" className="border-t border-rule py-4 text-meta">
       <h2 id="global-pause-heading" className="text-ui font-semibold">{t("globalPause.title")}</h2>
       <p className="text-ink-2">{t("globalPause.explain")}</p>
       <div className="mt-2 flex flex-wrap gap-2">
-        <Button variant="secondary" disabled={load.isPending || apply.isPending} onClick={() => load.mutate("pause")}>{t("globalPause.reviewPause")}</Button>
-        <Button variant="secondary" disabled={load.isPending || apply.isPending} onClick={() => load.mutate("resume")}>{t("globalPause.reviewResume")}</Button>
+        <Button variant="secondary" disabled={load.isPending || apply.isPending} onClick={() => startReview("pause")}>{t("globalPause.reviewPause")}</Button>
+        <Button variant="secondary" disabled={load.isPending || apply.isPending} onClick={() => startReview("resume")}>{t("globalPause.reviewResume")}</Button>
       </div>
       {load.isPending && <p role="status" className="mt-2">{t("globalPause.reviewing")}</p>}
       {load.isError && <QueryErrorState error={load.error} code="GLOBAL-PAUSE" />}
@@ -104,7 +110,7 @@ function GlobalDownloadPause() {
             <Button disabled={blocked || apply.isPending || review.items.length === 0} onClick={() => apply.mutate(review)}>
               {t(review.action === "pause" ? "globalPause.confirmPause" : "globalPause.confirmResume", { count: review.items.length })}
             </Button>
-            <Button variant="ghost" disabled={apply.isPending} onClick={() => setReview(null)}>{t("globalPause.cancel")}</Button>
+            <Button variant="ghost" disabled={apply.isPending} onClick={cancelReview}>{t("globalPause.cancel")}</Button>
           </div>
           {blocked && <p>{t("globalPause.observeBlocked")}</p>}
         </div>
@@ -141,7 +147,7 @@ function FollowedPriorityPanel() {
   });
   const blocked = !observe.mutationsAllowed;
   return (
-    <section aria-labelledby="followed-priority-heading" className="rounded-control border border-rule bg-raised px-3 py-2 text-meta">
+    <section aria-labelledby="followed-priority-heading" className="border-t border-rule py-4 text-meta">
       <h2 id="followed-priority-heading" className="text-ui font-semibold">{t("followedPriority.title")}</h2>
       <p className="text-ink-2">{t("followedPriority.explain")}</p>
       <Button variant="ghost" aria-expanded={open} onClick={() => setOpen((value) => !value)}>

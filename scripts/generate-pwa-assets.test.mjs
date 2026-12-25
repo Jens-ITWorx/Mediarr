@@ -18,7 +18,7 @@ it("defines exact portrait/landscape matches without a catch-all stretched bitma
 });
 it("verifies the shipped PNG dimensions, source/token hashes, manifest and generated HTML with built-ins only", async () => {
   const result = await verifyPwaAssets(root); expect(result.assets).toBe(45); expect(result.bytes).toBeLessThan(2 * 1024 * 1024);
-  expect(await readFile(path.join(root, "apps/web/public/icon.svg"), "utf8")).toContain("TEMPORARY PLACEHOLDER");
+  expect(await readFile(path.join(root, "apps/web/public/icon.svg"), "utf8")).toContain("The Mediarr mark");
 });
 it("rejects broken startup links, corrupted assets and unregenerated source changes", async () => {
   const fixture = await mkdtemp(path.join(tmpdir(), "mediarr-pwa-assets-"));

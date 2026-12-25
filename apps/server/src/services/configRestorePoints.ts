@@ -46,6 +46,7 @@ export const CONFIG_RESTORE_NAMING_KEYS = [
   "artistFolder",
   "albumFolder",
   "trackFile",
+  "multiDiscTrackFile",
   "movieColon",
   "episodeColon",
   "multiEpisodeStyle",
@@ -906,7 +907,7 @@ async function validateTarget(db: Db, cell: Point["cells"][number]): Promise<voi
   } else if (cell.table === "app_settings" && cell.key === NAMING_MULTI_EPISODE_KEY) {
     if (!parseMultiEpisodeStyle(row.value)) conflict("The recorded multi-episode style is no longer valid.");
   } else if (cell.table === "app_settings" && cell.key.startsWith("naming.")) {
-    const domain = /^naming\.(artistFolder|albumFolder|trackFile)$/.test(cell.key)
+    const domain = /^naming\.(artistFolder|albumFolder|trackFile|multiDiscTrackFile)$/.test(cell.key)
       ? "music"
       : /^naming\.(authorFolder|bookFile)$/.test(cell.key)
         ? "book"
@@ -1047,7 +1048,7 @@ export async function restoreConfigPoint(
       point.cells.some(
         (cell) =>
           cell.table === "app_settings" &&
-          /^naming\.(artistFolder|albumFolder|trackFile)$/.test(cell.key)
+          /^naming\.(artistFolder|albumFolder|trackFile|multiDiscTrackFile)$/.test(cell.key)
       )
     )
       await withRepresentationWrite(trx, async () => {});

@@ -88,21 +88,26 @@ export function scoreCandidate(
       rejection: `HI=${candidate.hearingImpaired} violates mode "${requirement.hearingImpaired}"`,
     };
   }
+  let matchesEpisode = false;
   if (context.season != null && context.episode != null) {
-    const markers = [
-      ...candidate.releaseName.matchAll(/\bS(\d{1,3})[ ._-]*E(\d{1,4})((?:[ ._-]*E\d{1,4})*)\b/gi),
-    ];
-    if (
-      markers.length &&
-      !markers.some(
-        (marker) =>
-          Number(marker[1]) === context.season &&
-          [
-            Number(marker[2]),
-            ...[...marker[3]!.matchAll(/E(\d{1,4})/gi)].map((part) => Number(part[1])),
-          ].includes(context.episode!)
-      )
-    )
+    // Underscores separate release tokens. Limit 1x02-style seasons to two digits
+    // so ordinary dimensions such as 720x480 cannot veto a subtitle.
+    const markers = candidate.releaseName.matchAll(
+      /(?:^|[^a-z0-9])(?:S(\d{1,3})[ ._-]*E(\d{1,4})((?:[ ._-]*E\d{1,4})*)|(\d{1,2})x(\d{1,3}))(?![a-z0-9])/gi
+    );
+    let hasMarker = false;
+    for (const marker of markers) {
+      hasMarker = true;
+      if (Number(marker[1] ?? marker[4]) !== context.season) continue;
+      if (
+        Number(marker[2] ?? marker[5]) === context.episode ||
+        [...(marker[3] ?? "").matchAll(/E(\d{1,4})/gi)].some((part) => Number(part[1]) === context.episode)
+      ) {
+        matchesEpisode = true;
+        break;
+      }
+    }
+    if (hasMarker && !matchesEpisode)
       return {
         candidate,
         score: 0,
@@ -121,8 +126,9 @@ export function scoreCandidate(
   if (candidate.hashMatch) add("file hash match", 100);
   const normalize = (s: string): string =>
     s
+      .normalize("NFC")
       .toLowerCase()
-      .replace(/[^a-z0-9]+/g, " ")
+      .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
       .trim();
   const candidateRelease = normalize(candidate.releaseName);
   const mediaRelease = normalize(context.releaseTitle);
@@ -135,13 +141,7 @@ export function scoreCandidate(
     ) {
       add("release group match", 25);
     }
-    if (context.season != null && context.episode != null) {
-      const marker = new RegExp(
-        `\\bs0*${context.season}[ ._-]*e0*${context.episode}(?:\\b|e\\d)`,
-        "i"
-      );
-      if (marker.test(candidate.releaseName)) add("season/episode match", 20);
-    }
+    if (matchesEpisode) add("season/episode match", 20);
     const mediaTokens = new Set(mediaRelease.split(" "));
     const overlap = candidateRelease
       .split(" ")

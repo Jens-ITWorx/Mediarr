@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { nowIso, sql, type Db } from "@mediarr/database";
 import { containPath, WorkbenchRepairService, type RegisteredRoot } from "@mediarr/workbench";
-import { isWithinLibraryRoot, scanLibraryRoots } from "./libraryScan.js";
+import { isWithinLibraryRoot, proveMissingAttachment } from "./libraryScan.js";
 import { RepresentationGapRepairError } from "./representationGapRepair.js";
 
 const POSTGRES_PODCAST_GAP_LOCK = 0x50474752; // "PGGR"
@@ -291,8 +291,7 @@ export class PodcastGapReconciliationService {
         (!contained.relativePath && parent !== path.resolve(root.path))
       )
         throw new Error("parent containment changed");
-      const scan = await scanLibraryRoots([parent]);
-      if ((await scan.classify(assetPath, deviceId)) === "missing") return;
+      if (await proveMissingAttachment(assetPath, deviceId)) return;
     } catch {
       // Convert filesystem detail to a path-free, fail-closed review error.
     }

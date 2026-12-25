@@ -17,6 +17,8 @@ export type ReadingConfigurationDraft = {
   apiKey: string;
   userId: string;
   enabled: boolean;
+  /** ask the server to rescan the library holding each imported book (off unless chosen) */
+  refreshAfterImport: boolean;
   pathMappings: { mediarrPath: string; serverPath: string }[];
 };
 export type ReadingConfigurationRow = {
@@ -38,6 +40,7 @@ export function readerConfigurationDraft(
       apiKey: "",
       userId: "",
       enabled: true,
+      refreshAfterImport: false,
       pathMappings: [],
     };
   if (
@@ -45,7 +48,8 @@ export function readerConfigurationDraft(
     !uuid.safeParse(row.id).success ||
     !hash.safeParse(row.revision).success ||
     typeof row.settings.url !== "string" ||
-    (row.settings.userId !== undefined && typeof row.settings.userId !== "string")
+    (row.settings.userId !== undefined && typeof row.settings.userId !== "string") ||
+    (row.settings.refreshAfterImport !== undefined && typeof row.settings.refreshAfterImport !== "boolean")
   )
     return null;
   const mappings = z
@@ -59,6 +63,7 @@ export function readerConfigurationDraft(
     apiKey: "",
     userId: typeof row.settings.userId === "string" ? row.settings.userId : "",
     enabled: row.enabled,
+    refreshAfterImport: row.settings.refreshAfterImport === true,
     pathMappings: mappings.data,
   };
 }
@@ -113,7 +118,13 @@ export function buildReadingConfiguration(
   return {
     name,
     enabled: draft.enabled,
-    settings: { url, userId, pathMappings: mappings.data, ...(apiKey ? { apiKey } : {}) },
+    settings: {
+      url,
+      userId,
+      refreshAfterImport: draft.refreshAfterImport,
+      pathMappings: mappings.data,
+      ...(apiKey ? { apiKey } : {}),
+    },
     ...(revision !== null ? { expectedRevision: revision } : {}),
   };
 }

@@ -2747,7 +2747,8 @@ export async function reconcileImportedFiles(
     if (existing) {
       const current = { id: existing.id, path: row.target_path, device_id: identity.deviceId, inode: identity.inode, size_bytes: identity.sizeBytes, mtime: identity.mtime };
       const changed = existing.path !== current.path || existing.device_id !== current.device_id || existing.inode !== current.inode || Number(existing.size_bytes) !== current.size_bytes || existing.mtime !== current.mtime;
-      await db.updateTable("file_assets").set({ ...values, ...(changed && documentAnalysisIsStale(existing.media_info, current) ? { media_info: null } : {}) }).where("id", "=", existing.id).execute();
+      // A new file at a reused path (a same-path upgrade) no longer matches the recorded quick hash.
+      await db.updateTable("file_assets").set({ ...values, ...(changed ? { quick_hash: null } : {}), ...(changed && documentAnalysisIsStale(existing.media_info, current) ? { media_info: null } : {}) }).where("id", "=", existing.id).execute();
     } else {
       await db
         .insertInto("file_assets")

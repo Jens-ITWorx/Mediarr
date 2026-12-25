@@ -11,6 +11,8 @@ export interface IgdbCandidate {
 export interface UnmatchedGame {
   id: string;
   title: string;
+  /** the title without file-name tags; absent on older servers */
+  displayTitle?: string;
   platform: string;
   searchable: boolean;
   blocked: "locked" | "platform" | null;

@@ -20,6 +20,8 @@ import {
 } from "../components/ui/index.js";
 import { useObserveMode } from "../lib/observe-mode.js";
 import { filterExclusions } from "../lib/list-exclusions.js";
+import { EMPTY_IMPORT_LIST_FORM, importListRequest } from "../lib/import-list-form.js";
+import { ImportListRoutingFields } from "../components/ImportListRoutingFields.js";
 import { t, t as tr } from "../i18n/messages.js";
 
 /**
@@ -156,22 +158,7 @@ export function ImportListsPage() {
   const [previewFor, setPreviewFor] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [form, setForm] = useState({
-    name: "",
-    kind: "url",
-    domain: "movie",
-    url: "",
-    intervalMinutes: 360,
-    maxAdditionsPerRun: 25,
-    monitorMode: "all",
-    onRemoval: "nothing",
-    targetRoot: "",
-    qualityProfileId: "",
-    minYear: "",
-    maxYear: "",
-    titleContains: "",
-    excludeTitleContains: "",
-  });
+  const [form, setForm] = useState(EMPTY_IMPORT_LIST_FORM);
   const [formBaseline, setFormBaseline] = useState(() => JSON.stringify(form));
   const [acquisitionForm, setAcquisitionForm] = useState({
     scopeType: "global" as AcquisitionExclusion["scopeType"],
@@ -251,25 +238,7 @@ export function ImportListsPage() {
     mutationFn: () =>
       api<{ id: string }>(editingId ? `/import-lists/${editingId}` : "/import-lists", {
         method: editingId ? "PUT" : "POST",
-        body: JSON.stringify({
-          name: form.name,
-          kind: form.kind,
-          domain: form.domain,
-          url: form.url.trim() || null,
-          intervalMinutes: Number(form.intervalMinutes),
-          maxAdditionsPerRun: Number(form.maxAdditionsPerRun),
-          monitorMode: form.monitorMode,
-          onRemoval: form.onRemoval,
-          targetRoot: form.targetRoot.trim() || null,
-          qualityProfileId: form.qualityProfileId.trim() || null,
-          filters: {
-            minYear: form.minYear ? Number(form.minYear) : null,
-            maxYear: form.maxYear ? Number(form.maxYear) : null,
-            titleContains: form.titleContains.trim() || null,
-            excludeTitleContains: form.excludeTitleContains.trim() || null,
-          },
-          ...(!editingId ? { enabled: false } : {}),
-        }),
+        body: JSON.stringify(importListRequest(form, Boolean(editingId))),
       }),
     onSuccess: async (result) => {
       setCreating(false);
@@ -393,24 +362,8 @@ export function ImportListsPage() {
             onClick={() => {
               setEditingId(null);
               setCreating((v) => !v);
-              const nextForm = {
-                name: "",
-                kind: "url",
-                domain: "movie",
-                url: "",
-                intervalMinutes: 360,
-                maxAdditionsPerRun: 25,
-                monitorMode: "all",
-                onRemoval: "nothing",
-                targetRoot: "",
-                qualityProfileId: "",
-                minYear: "",
-                maxYear: "",
-                titleContains: "",
-                excludeTitleContains: "",
-              };
-              setForm(nextForm);
-              setFormBaseline(JSON.stringify(nextForm));
+              setForm(EMPTY_IMPORT_LIST_FORM);
+              setFormBaseline(JSON.stringify(EMPTY_IMPORT_LIST_FORM));
             }}
             disabled={!creating && listEffectsDisabled}
             title={!creating && listEffectsDisabled ? disabledReason : undefined}
@@ -470,7 +423,8 @@ export function ImportListsPage() {
                 id="list-domain"
                 disabled={Boolean(editingId)}
                 value={form.domain}
-                onChange={(e) => setForm({ ...form, domain: e.target.value })}
+                // a folder belongs to one media type, so it does not carry over
+                onChange={(e) => setForm({ ...form, domain: e.target.value, targetRoot: "" })}
               >
                 {(lists.data?.supportedDomains ?? []).map((d) => (
                   <option key={d} value={d}>
@@ -529,6 +483,12 @@ export function ImportListsPage() {
                 <option value="none">{tr("importListsPage.addWithoutMonitoring")}</option>
               </SelectInput>
             </FormField>
+            <ImportListRoutingFields
+              domain={form.domain}
+              targetRoot={form.targetRoot}
+              qualityProfileId={form.qualityProfileId}
+              onChange={(patch) => setForm({ ...form, ...patch })}
+            />
             <FormField
               label={tr("st063.onRemoval")}
               htmlFor="list-on-removal"

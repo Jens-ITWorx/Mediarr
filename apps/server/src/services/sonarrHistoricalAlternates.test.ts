@@ -59,8 +59,9 @@ it("counts only exact already-linked historical Sonarr variants without changing
     }
     const beforeAssets = await db.selectFrom("file_assets").selectAll().orderBy("id").execute();
     const beforeLinks = await db.selectFrom("episode_file_mappings").selectAll().orderBy("file_asset_id").execute();
-    const inspect = (historicalImports = history, stat = async (file: string) => files.get(file) ?? null) => verifySonarrFileEvidence(db, snapshot, {
-      mode: "apply", historicalImports, stat, rootExists: async dir => dir === "/Series",
+    const inspect = (historicalImports = history, stat = async (file: string) => files.get(file) ?? null,
+      mode: "preview" | "apply" = "apply") => verifySonarrFileEvidence(db, snapshot, {
+      mode, historicalImports, stat, rootExists: async dir => dir === "/Series",
     });
     expect(await inspect()).toMatchObject({
       sonarrIdentity: { retained: 2, linked: 0, held: 3 }, sonarrHistoricalAlternates: 1,
@@ -78,8 +79,16 @@ it("counts only exact already-linked historical Sonarr variants without changing
       return evidence;
     })).toMatchObject({ sonarrIdentity: { retained: 1, held: 4 }, sonarrHistoricalAlternates: 0 });
     files.set(active, { ...files.get(active)!, inode: "replacement" });
-    expect(await inspect()).toMatchObject({ sonarrIdentity: { retained: 0, held: 5 }, sonarrHistoricalAlternates: 0 });
+    expect(await inspect(history, undefined, "preview"))
+      .toMatchObject({ sonarrIdentity: { retained: 0, held: 5 }, sonarrHistoricalAlternates: 0 });
     expect(await db.selectFrom("file_assets").selectAll().orderBy("id").execute()).toEqual(beforeAssets);
+    expect(await db.selectFrom("episode_file_mappings").selectAll().orderBy("file_asset_id").execute()).toEqual(beforeLinks);
+    // Applying brings the replaced file's record up to date first, so its old variant counts again.
+    expect(await inspect()).toMatchObject({
+      sonarrIdentity: { retained: 2, held: 3 }, sonarrHistoricalAlternates: 1, changes: { assetsUpdated: 1, linksCreated: 0 },
+    });
+    expect(await db.selectFrom("file_assets").select("inode").where("path", "=", active).executeTakeFirst())
+      .toEqual({ inode: "replacement" });
     expect(await db.selectFrom("episode_file_mappings").selectAll().orderBy("file_asset_id").execute()).toEqual(beforeLinks);
   } finally { await ctx.cleanup(); }
 });

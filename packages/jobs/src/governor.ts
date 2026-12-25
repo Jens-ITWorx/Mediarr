@@ -120,10 +120,13 @@ const TYPE_WORKLOAD: Record<string, WorkloadName> = {
   "creator.acquire": "archival",
   "audiobooks.m4b": "archival",
   "library.scan-existing": "archival",
+  "library.scan-sweep": "integrity",
   "music.dedup-scan": "integrity",
   "music.dedup-execute": "integrity",
   "library.integrity": "integrity",
   "comics.library-scan": "integrity",
+  "comics.adopt": "integrity",
+  "migration.source-sync": "integrity",
   "ownership.reconcile": "integrity",
   "backup.create": "integrity",
   "retention.prune": "integrity",
@@ -143,6 +146,7 @@ const TYPE_WORKLOAD: Record<string, WorkloadName> = {
   "podcasts.publish": "import",
   "ownership.client-sync": "import",
   "clients.bandwidth": "import",
+  "downloads.seed-handoff": "import",
   "clients.remote-stream": "import",
   "notifications.sweep": "new-release",
   "recovery.rehunt-sweep": "new-release",
@@ -154,17 +158,23 @@ const TYPE_WORKLOAD: Record<string, WorkloadName> = {
   "monitor.backfill": "hunt",
   "periodicals.sweep": "hunt",
   "adult.search-wanted": "hunt",
+  "music.wanted-sweep": "hunt",
+  "music.album-acquire": "hunt",
   "subtitles.sweep": "hunt",
+  "subtitles.search-files": "import",
   "subtitles.place": "import",
   "subtitles.extract": "import",
   "subtitles.sync": "import",
   "series.sync-episodes": "enrichment",
+  "library.import-series-folder": "import",
   "series.refresh-sweep": "enrichment",
   "series.trial-follow": "enrichment",
   "series.scene-mappings": "enrichment",
   "music.metadata-review": "enrichment",
   "music.add-verify": "enrichment",
   "music.catalog-page": "enrichment",
+  "music.follow-sweep": "enrichment",
+  "music.follow-adopt": "enrichment",
   "music.resolve-tracks": "enrichment",
   "library.enrich": "enrichment",
   "library.enrich-sweep": "enrichment",
@@ -177,6 +187,8 @@ const TYPE_WORKLOAD: Record<string, WorkloadName> = {
   "mediaserver.play-state": "enrichment",
   "comics.artwork-sweep": "enrichment",
   "games.libretro-boxart": "enrichment",
+  // RomM handoff: one bounded request per RomM connection after games were registered
+  "romm.scan": "enrichment",
   "trakt.watched-sync": "enrichment",
   "trakt.collection-report": "enrichment",
   "updates.auto-check": "enrichment",
@@ -240,7 +252,10 @@ const TYPE_CLASS: Record<string, ResourceClass> = {
   "library.rename-recover": "disk",
   "library.integrity": "disk",
   "comics.library-scan": "disk",
+  "comics.adopt": "disk",
+  "migration.source-sync": "net",
   "library.scan-existing": "disk",
+  "library.scan-sweep": "disk",
   "music.dedup-scan": "disk",
   "music.dedup-execute": "disk",
   "ownership.reconcile": "disk",
@@ -269,6 +284,7 @@ const TYPE_CLASS: Record<string, ResourceClass> = {
   "podcasts.publish": "mixed",
   "ownership.client-sync": "net",
   "clients.bandwidth": "net",
+  "downloads.seed-handoff": "net",
   "clients.remote-stream": "net",
   "notifications.sweep": "net",
   "recovery.rehunt-sweep": "net",
@@ -281,11 +297,15 @@ const TYPE_CLASS: Record<string, ResourceClass> = {
   "monitor.backfill": "net",
   "periodicals.sweep": "net",
   "adult.search-wanted": "net",
+  "music.wanted-sweep": "net",
+  "music.album-acquire": "net",
   "subtitles.sweep": "net",
+  "subtitles.search-files": "net",
   "subtitles.place": "disk",
   "subtitles.extract": "cpu",
   "subtitles.sync": "cpu",
   "series.sync-episodes": "net",
+  "library.import-series-folder": "disk",
   "series.refresh-sweep": "net",
   "series.trial-follow": "mixed",
   "series.scene-mappings": "net",
@@ -295,6 +315,8 @@ const TYPE_CLASS: Record<string, ResourceClass> = {
   "music.metadata-review": "net",
   "music.add-verify": "net",
   "music.catalog-page": "net",
+  "music.follow-sweep": "net",
+  "music.follow-adopt": "mixed",
   "music.resolve-tracks": "net",
   "library.enrich": "net",
   "library.enrich-sweep": "net",
@@ -307,6 +329,7 @@ const TYPE_CLASS: Record<string, ResourceClass> = {
   "mediaserver.play-state": "net",
   "comics.artwork-sweep": "net",
   "games.libretro-boxart": "net",
+  "romm.scan": "net",
   "trakt.watched-sync": "net",
   "trakt.collection-report": "net",
   "updates.auto-check": "net",
@@ -375,6 +398,9 @@ export const PRESSURE_DEFERRED_WORKLOADS: readonly WorkloadName[] = [
 /** Returns why the storage host is busy (e.g. a parity check), or null when it is idle. */
 export type ExternalPressureProbe = () => Promise<string | null>;
 
+const emptyCounts: ReadonlyMap<string, number> = new Map();
+const noLeases = { total: 0, workloads: emptyCounts, pools: emptyCounts, keys: emptyCounts };
+
 export class ResourceGovernor {
   #policy: ResourcePolicy;
   #pressure: {
@@ -428,7 +454,7 @@ export class ResourceGovernor {
   async claimFilter(at = new Date()): Promise<ClaimFilter | null> {
     const leases = await this.#liveLeases();
     const p = this.#policy;
-    const total = leases.length;
+    const total = leases.total;
     const workload = this.#workloadSql();
     // Each refusal carries admit()'s exact reason, so the recorded waiting reason stays stable.
     const refusals: ClaimRefusal[] = [];
@@ -460,7 +486,7 @@ export class ResourceGovernor {
     const agedBefore = new Date(at.getTime() - p.aging.promoteAfterSeconds * 1000).toISOString();
     for (const [name, wl] of Object.entries(p.workloads)) {
       if (wl.concurrency == null) continue;
-      const count = leases.filter((lease) => lease.workload === name).length;
+      const count = leases.workloads.get(name) ?? 0;
       if (count < wl.concurrency) continue;
       const agingHeadroom =
         count < wl.concurrency + 1 && total < p.global.maxConcurrent - p.global.reservedInteractive;
@@ -477,7 +503,7 @@ export class ResourceGovernor {
       const key = `workload:${name}`,
         limit = p.keyLimits[key];
       if (limit == null) continue;
-      const used = leases.filter((lease) => lease.keys.includes(key)).length;
+      const used = leases.keys.get(key) ?? 0;
       if (used >= limit)
         refusals.push({
           when: sql<boolean>`${workload} = ${name}`,
@@ -490,7 +516,7 @@ export class ResourceGovernor {
     for (const [field, prefix] of PAYLOAD_RESOURCE_KEYS) {
       for (const [key, limit] of Object.entries(p.keyLimits)) {
         if (!key.startsWith(`${prefix}:`) || limit == null) continue;
-        const used = leases.filter((lease) => lease.keys.includes(key)).length;
+        const used = leases.keys.get(key) ?? 0;
         if (used < limit) continue;
         payloadRefusals = true;
         refusals.push({
@@ -502,7 +528,7 @@ export class ResourceGovernor {
     const resourceClass = this.#resourceClassSql();
     for (const [name, limit] of Object.entries(p.pools)) {
       if (limit == null) continue;
-      const used = leases.filter((lease) => lease.resource_class === name).length;
+      const used = leases.pools.get(name) ?? 0;
       if (used >= limit)
         refusals.push({
           // A duplicate earlier payload key could be admit()'s first refusal. Do not replace
@@ -637,9 +663,7 @@ export class ResourceGovernor {
   }
 
   /** Occupied leases, including expired resource heartbeats owned by a live execution. */
-  async #liveLeases(
-    exec: Executor = this.db
-  ): Promise<{ workload: string; resource_class: string; keys: string[] }[]> {
+  async #liveLeases(exec: Executor = this.db) {
     const now = nowIso();
     const rows = await exec
       .selectFrom("resource_leases")
@@ -647,11 +671,26 @@ export class ResourceGovernor {
       .where("released_at", "is", null)
       .where((eb) => eb.or([eb("expires_at", ">", now), this.#hasLiveExecution(now)]))
       .execute();
-    return rows.map((r) => ({
-      workload: r.workload,
-      resource_class: r.resource_class,
-      keys: JSON.parse(r.keys) as string[],
-    }));
+    if (!rows.length) return noLeases;
+    // One snapshot per admission decision. No lease data survives the transaction.
+    const workloads = new Map<string, number>();
+    const pools = new Map<string, number>();
+    const keys = new Map<string, number>();
+    const counted = new Set<string>();
+    for (const row of rows) {
+      workloads.set(row.workload, (workloads.get(row.workload) ?? 0) + 1);
+      pools.set(row.resource_class, (pools.get(row.resource_class) ?? 0) + 1);
+      const values: unknown = JSON.parse(row.keys);
+      if (!Array.isArray(values)) throw new Error("Invalid resource lease keys");
+      counted.clear();
+      for (const key of values) {
+        if (typeof key !== "string") throw new Error("Invalid resource lease key");
+        if (counted.has(key)) continue;
+        counted.add(key);
+        keys.set(key, (keys.get(key) ?? 0) + 1);
+      }
+    }
+    return { total: rows.length, workloads, pools, keys };
   }
 
   /**
@@ -667,7 +706,7 @@ export class ResourceGovernor {
     const profile = this.profileFor(job);
     const leases = await this.#liveLeases(exec);
     const p = this.#policy;
-    const total = leases.length;
+    const total = leases.total;
 
     // global capacity: non-interactive work may not consume the reserved interactive slots. A20 —
     // aging never applies here: once only reserved slots remain there is no non-reserved slot to
@@ -703,7 +742,7 @@ export class ResourceGovernor {
     // per-workload concurrency (aging promotion: a long-waited job gets one extra slot, never into reserved)
     const wl = p.workloads[profile.workload];
     if (wl?.concurrency != null) {
-      const wlCount = leases.filter((l) => l.workload === profile.workload).length;
+      const wlCount = leases.workloads.get(profile.workload) ?? 0;
       if (wlCount >= wl.concurrency) {
         const waited = (at.getTime() - new Date(job.queued_at).getTime()) / 1000;
         const canAge =
@@ -719,14 +758,14 @@ export class ResourceGovernor {
     for (const key of profile.keys) {
       const limit = p.keyLimits[key];
       if (limit == null) continue;
-      const used = leases.filter((l) => l.keys.includes(key)).length;
+      const used = leases.keys.get(key) ?? 0;
       if (used >= limit) return refuse(profile, `${key} limit reached (${used}/${limit})`);
     }
 
     // per-pool (resource class) limit
     const pool = p.pools[profile.resourceClass];
     if (pool != null) {
-      const used = leases.filter((l) => l.resource_class === profile.resourceClass).length;
+      const used = leases.pools.get(profile.resourceClass) ?? 0;
       if (used >= pool)
         return refuse(profile, `${profile.resourceClass}-heavy pool full (${used}/${pool})`);
     }

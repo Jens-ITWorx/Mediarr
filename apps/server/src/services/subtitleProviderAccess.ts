@@ -26,12 +26,15 @@ import { openSettings } from "./secret-fields.js";
  * - `proxySecret`     JSON `{ username, password }` — sealed
  * - `cookie`          the cookie header value — sealed
  * - `cookieUpdatedAt` ISO timestamp of the last cookie change — sealed with it (key contains "cookie")
+ * - `accountSecret`   JSON `{ username, password }` of a provider account (OpenSubtitles login) —
+ *                     sealed and never returned, not even the username
  */
 export interface SubtitleProviderSettings {
   apiKey?: string;
   baseUrl?: string;
   proxyUrl?: string;
   proxySecret?: string;
+  accountSecret?: string;
   cookie?: string;
   cookieUpdatedAt?: string;
   /**
@@ -67,6 +70,22 @@ export function readProxySecret(settings: SubtitleProviderSettings): ProxyCreden
   }
 }
 
+/** The provider account (both fields, or none); a value that cannot be read counts as none. */
+export function readAccountSecret(
+  settings: SubtitleProviderSettings
+): { username: string; password: string } | null {
+  if (typeof settings.accountSecret !== "string" || !settings.accountSecret) return null;
+  try {
+    const parsed = JSON.parse(settings.accountSecret) as { username?: unknown; password?: unknown };
+    return typeof parsed.username === "string" && parsed.username &&
+      typeof parsed.password === "string" && parsed.password
+      ? { username: parsed.username, password: parsed.password }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /** A sealed envelope (or anything that is not plain text) is never a displayable value. */
 const SEALED_PREFIX = "enc:v1:";
 const plainValue = (value: unknown): string | null =>
@@ -87,6 +106,10 @@ export function providerAccessView(settings: SubtitleProviderSettings) {
             authConfigured: Boolean(credentials.username || credentials.password),
           }
         : null,
+    // only whether an account is stored: neither the username nor the password is ever returned
+    account: {
+      configured: typeof settings.accountSecret === "string" && settings.accountSecret.length > 0,
+    },
     cookie: {
       configured: typeof settings.cookie === "string" && settings.cookie.length > 0,
       updatedAt: plainValue(settings.cookieUpdatedAt),
@@ -275,7 +298,10 @@ export async function buildSubtitleProvider(
   let adapter: SubtitleProviderAdapter;
   if (row.kind === "opensubtitles") {
     if (!settings.apiKey) return null;
-    adapter = new OpenSubtitlesAdapter(access, { apiKey: settings.apiKey });
+    adapter = new OpenSubtitlesAdapter(access, {
+      apiKey: settings.apiKey,
+      account: readAccountSecret(settings),
+    });
   } else if (row.kind === "gestdown") {
     adapter = new GestdownAdapter(access, baseUrl ? { baseUrl } : {});
   } else if (row.kind === "podnapisi") {

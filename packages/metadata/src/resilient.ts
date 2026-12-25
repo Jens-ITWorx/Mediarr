@@ -5,6 +5,7 @@ import { CircuitOpenError as HttpCircuitOpenError, sanitizeForEgress } from "@me
 import type { MetadataProvider, ProviderFieldValues, RequestPriority } from "./orchestrator.js";
 import {
   CredentialMissingError,
+  CredentialRejectedError,
   MetadataNoMatchError,
   ProviderQueueFullError,
   type ProviderGovernor,
@@ -25,6 +26,11 @@ export interface ResilienceOptions {
   retries?: number;
   breakerThreshold?: number;
   breakerCooldownMs?: number;
+  /**
+   * How long a refused key keeps the circuit open. A refused key does not recover on its own, so
+   * retrying it every minute only fills the health history; saving new credentials closes it early.
+   */
+  credentialRejectedCooldownMs?: number;
   /** cache TTL for successful responses */
   cacheTtlMs?: number;
   /** serve cached data past its TTL when the provider is failing (stale-if-error) */
@@ -40,10 +46,14 @@ const DEFAULTS = {
   retries: 2,
   breakerThreshold: 5,
   breakerCooldownMs: 60_000,
+  credentialRejectedCooldownMs: 6 * 60 * 60 * 1000,
   cacheTtlMs: 24 * 60 * 60 * 1000,
   staleWhileError: true,
   staleWhileRevalidateMs: 6 * 60 * 60 * 1000,
 };
+
+/** Matches the message of CredentialRejectedError as stored in metadata_provider_health.last_error. */
+export const CREDENTIAL_REJECTED_RE = /rejected the configured credential/;
 
 export class ProviderHealthStore {
   constructor(private readonly db: Db) {}
@@ -83,12 +93,29 @@ export class ProviderHealthStore {
   }
 
   async breakerOpenUntil(provider: string): Promise<number | null> {
+    return (await this.breakerState(provider)).openUntil;
+  }
+
+  /** The open circuit and whether its recorded cause is a refused credential (survives restarts). */
+  async breakerState(provider: string): Promise<{ openUntil: number | null; credentialRejected: boolean }> {
     const row = await this.db
       .selectFrom("metadata_provider_health")
-      .select("breaker_open_until")
+      .select(["breaker_open_until", "last_error"])
       .where("provider", "=", provider)
       .executeTakeFirst();
-    return row?.breaker_open_until ? new Date(row.breaker_open_until).getTime() : null;
+    return {
+      openUntil: row?.breaker_open_until ? new Date(row.breaker_open_until).getTime() : null,
+      credentialRejected: CREDENTIAL_REJECTED_RE.test(row?.last_error ?? ""),
+    };
+  }
+
+  /** New credentials were saved or removed: let the next request try them at once. */
+  async resetBreaker(provider: string): Promise<void> {
+    await this.db
+      .updateTable("metadata_provider_health")
+      .set({ breaker_open_until: null, updated_at: nowIso() })
+      .where("provider", "=", provider)
+      .execute();
   }
 
   async recordSuccess(provider: string, latencyMs: number): Promise<void> {
@@ -192,9 +219,9 @@ export class MetadataCache {
   static key(
     provider: string,
     domain: string,
-    lookup: { aliasValue?: string; title?: string; year?: number }
+    lookup: { aliasValue?: string; tvdbId?: string; title?: string; year?: number }
   ): string {
-    const basis = `${provider}|${domain}|${lookup.aliasValue ?? ""}|${(lookup.title ?? "").toLowerCase()}|${lookup.year ?? ""}`;
+    const basis = `${provider}|${domain}|${lookup.aliasValue ?? ""}|${(lookup.title ?? "").toLowerCase()}|${lookup.year ?? ""}${lookup.tvdbId ? `|tvdb:${lookup.tvdbId}` : ""}`;
     return createHash("sha256").update(basis).digest("hex");
   }
 
@@ -295,6 +322,10 @@ export function makeResilient(
     subscribers: number;
   }
   const inFlight = new Map<string, InFlightEntry>();
+  // The provider's last answer was "this key is refused". The refusals open both circuits (this
+  // breaker and the HTTP client's own), so while one cools down the cause is still the key, not an
+  // outage. Any other answer from the provider clears it.
+  let credentialRejected = false;
 
   // one live attempt sequence (retry loop), optionally scheduled through the governor at the
   // caller's priority so interactive lookups preempt background enrichment.
@@ -315,6 +346,7 @@ export function makeResilient(
         if (err instanceof MetadataNoMatchError) return { fields: {}, noMatch: true };
         throw err;
       });
+      credentialRejected = false;
       await health.recordSuccess(provider.key, Date.now() - started);
       return result;
     };
@@ -329,11 +361,22 @@ export function makeResilient(
         if (err instanceof ProviderQueueFullError || signal?.aborted) throw err;
         // The HTTP client's own per-origin circuit is open: retrying inside its cooldown cannot help.
         if (err instanceof HttpCircuitOpenError) break;
+        // A refused key stays refused: report it once instead of hammering the login endpoint.
+        if (err instanceof CredentialRejectedError) break;
         if (attempt < opts.retries)
           await abortableDelay(200 * 2 ** attempt + Math.random() * 100, signal);
       }
     }
+    if (lastError instanceof HttpCircuitOpenError && credentialRejected)
+      throw new CredentialRejectedError(provider.key);
     const finalError = lastError instanceof Error ? lastError : new Error(String(lastError));
+    if (finalError instanceof CredentialRejectedError) credentialRejected = true;
+    else if (
+      !(finalError instanceof HttpCircuitOpenError) &&
+      !(finalError instanceof ProviderQueueFullError) &&
+      !signal?.aborted
+    )
+      credentialRejected = false;
     if (
       !(finalError instanceof CredentialMissingError) &&
       !(finalError instanceof ProviderQueueFullError) &&
@@ -342,11 +385,12 @@ export function makeResilient(
       !(finalError instanceof HttpCircuitOpenError) &&
       !signal?.aborted
     ) {
+      const rejected = finalError instanceof CredentialRejectedError;
       await health.recordFailure(
         provider.key,
         finalError.message,
-        opts.breakerThreshold,
-        opts.breakerCooldownMs
+        rejected ? 1 : opts.breakerThreshold,
+        rejected ? opts.credentialRejectedCooldownMs : opts.breakerCooldownMs
       );
     }
     throw finalError;
@@ -391,12 +435,17 @@ export function makeResilient(
       const cacheKey = MetadataCache.key(provider.key, lookup.domain, lookup);
 
       // circuit open → don't hammer a failing provider; serve cache if we have it
-      const openUntil = await health.breakerOpenUntil(provider.key);
+      const breaker = await health.breakerState(provider.key);
+      const openUntil = breaker.openUntil;
       if (openUntil && openUntil > Date.now()) {
-        if (callOpts?.fresh) throw new CircuitOpenError(provider.key);
+        const unavailable = () =>
+          credentialRejected || breaker.credentialRejected
+            ? new CredentialRejectedError(provider.key)
+            : new CircuitOpenError(provider.key);
+        if (callOpts?.fresh) throw unavailable();
         const cached = await cache.get(cacheKey);
         if (cached) return cached.payload;
-        throw new CircuitOpenError(provider.key);
+        throw unavailable();
       }
 
       // Reviewed fetches never hydrate or return old cache evidence, including outage fallbacks.

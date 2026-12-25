@@ -42,7 +42,7 @@ export interface SourceReadiness {
 }
 
 /** ST117: one condition of the cutover-day checklist (GET /migration/cutover-checklist). */
-export type ConditionId = "backup" | "client_paths" | "source_apps" | "connections" | "conflicts" | "takeover_mode";
+export type ConditionId = "backup" | "client_paths" | "download_incidents" | "source_apps" | "connections" | "conflicts" | "takeover_mode";
 export interface ChecklistCondition {
   id: ConditionId;
   status: "pass" | "fail" | "unknown";
@@ -143,6 +143,7 @@ export function parseSourceReadiness(value: unknown): SourceReadiness {
 const CONDITION_IDS: readonly ConditionId[] = [
   "backup",
   "client_paths",
+  "download_incidents",
   "source_apps",
   "connections",
   "conflicts",
@@ -199,6 +200,10 @@ export function blockerText(blocker: SourceBlocker, now: number = Date.now()): s
       return t("sourceReadiness.blocker.malformed", vars);
     case "prowlarr_reconcile_missing":
       return t("sourceReadiness.blocker.prowlarrMissing");
+    case "mylar_issues_incomplete":
+      return t("sourceReadiness.blocker.mylarIssues", vars);
+    case "mylar_files_missing":
+      return t("sourceReadiness.blocker.mylarFiles", vars);
     case "prowlarr_indexers_missing":
       return t("sourceReadiness.blocker.prowlarrIndexers", vars);
     default:
@@ -329,6 +334,18 @@ export function conditionText(
                 : t("cutoverChecklist.backup.ok", { newest, drilled }),
       };
     }
+    case "download_incidents":
+      return {
+        title: t("cutoverChecklist.incidents"),
+        detail: condition.status === "pass"
+          ? t("cutoverChecklist.incidents.ok")
+          : condition.status === "unknown"
+            ? t("cutoverChecklist.incidents.unknown")
+            : t("cutoverChecklist.incidents.review", {
+                incidents: detailNumber(d, "criticalIncidents"),
+                transfers: detailNumber(d, "unreconciledGrabs"),
+              }),
+      };
     case "client_paths": {
       const clients = Array.isArray(d.clients)
         ? (d.clients as { name?: unknown; verdict?: unknown }[])

@@ -546,6 +546,34 @@ describe("engine (db-backed)", () => {
     expect(second.providerErrors[0]!.error).toContain("throttled");
   });
 
+  it("places only the matching episode when a higher-priority provider reports a conflicting hash hit", async () => {
+    const engine = new SubtitleEngine(dbCtx.handle.db, undefined, testWriteAuthorizer());
+    const downloads: string[] = [];
+    for (const [priority, releaseName] of ["Show_S01E04_WEB", "Show.1x05.WEB"].entries()) {
+      engine.register(mockProvider(`provider-${priority}`, {
+        search: async () => [{
+          language: "en", forced: false, hearingImpaired: false, releaseName, format: "srt",
+          hashMatch: priority === 0, downloadRef: releaseName,
+        }],
+        download: async (ref) => {
+          downloads.push(ref);
+          return Buffer.from(`1\n00:00:01,000 --> 00:00:02,000\n${ref}\n`);
+        },
+      }), priority);
+    }
+    const report = await engine.search(
+      REQ_EN,
+      { releaseTitle: "Show.S01E05.WEBDL", releaseGroup: null, season: 1, episode: 5 },
+      PROFILE,
+      { mediaTitle: "Show", season: 1, episode: 5, fileHash: "0011223344556677" }
+    );
+    expect(report.providerErrors).toEqual([]);
+    expect(report.candidates.map((entry) => entry.eligible)).toEqual([true, false]);
+    const placed = await engine.downloadAndPlace(report.candidates[0]!, mediaAssetId, mediaPath, REQ_EN);
+    expect(downloads).toEqual(["Show.1x05.WEB"]);
+    expect(await fsp.readFile(placed.path, "utf8")).toContain("Show.1x05.WEB");
+  });
+
   it("protects original sidecars automatically and permits explicitly requested recoverable replacement", async () => {
     const engine = new SubtitleEngine(dbCtx.handle.db, undefined, testWriteAuthorizer());
     const download = vi.fn(async () => Buffer.from("replacement"));

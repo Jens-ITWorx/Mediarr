@@ -105,6 +105,8 @@ describe("archive extraction budget", () => {
     for (const entries of [
       [file("folder"), file("folder/movie.mkv")],
       [file("folder/movie.mkv"), file("folder")],
+      [file("a/\u039f\u03a3"), file("A\\\u03bf\u03c2\\disk\\page.png")],
+      [file("a/\u0130/a/b/c"), file("A/i\u0307")],
     ]) {
       const prefix = planArchiveExtraction(entries);
       expect(prefix.ok).toBe(false);

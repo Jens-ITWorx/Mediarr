@@ -21,6 +21,7 @@ import {
   FormField,
   LedgerRow,
   Panel,
+  SecretInput,
   SectionLabel,
   SelectInput,
   StateChip,
@@ -28,8 +29,17 @@ import {
   Toggle,
   type StateTone,
 } from "./ui/index.js";
+import { Tooltip } from "./ui/Tooltip.js";
 import { t } from "../i18n/messages.js";
 import { confirmDestructive } from "./ConfirmHost.js";
+import {
+  NOTIFICATION_FIELDS,
+  hasStoredSecret,
+  isNotificationKind,
+  missingNotificationFields,
+  notificationEditSettings,
+  notificationEditValues,
+} from "../lib/notification-fields.js";
 import { QuietHoursField } from "./QuietHoursField.js";
 import { formatQuietHours, parseQuietHours, quietHoursShort, type QuietHours } from "../lib/quiet-hours.js";
 
@@ -58,6 +68,8 @@ export interface NotificationTarget {
   pauseAfterFailures?: number;
   /** ST089: compact (title + one line) or extended (full message); absent on older servers */
   messageFormat?: "compact" | "extended";
+  /** provider settings; stored secrets arrive as the write-only marker */
+  settings?: Record<string, unknown>;
 }
 
 interface Rule {
@@ -372,6 +384,149 @@ function RuleRow({
   );
 }
 
+/**
+ * Edit a target's name, whether it sends, and its provider settings. Secrets are write-only: a
+ * stored secret is never shown and a blank secret field keeps it.
+ */
+function TargetEditForm({
+  target,
+  disabled,
+  disabledReason,
+  onDone,
+}: {
+  target: NotificationTarget;
+  disabled: boolean;
+  disabledReason: string;
+  onDone: () => void;
+}) {
+  const qc = useQueryClient();
+  const [name, setName] = useState(target.name);
+  const [enabled, setEnabled] = useState(target.enabled);
+  const [values, setValues] = useState<Record<string, string>>(() => notificationEditValues(target.kind, target.settings));
+  const [problem, setProblem] = useState<string | null>(null);
+  const fields = isNotificationKind(target.kind) ? NOTIFICATION_FIELDS[target.kind] : [];
+  const save = useMutation({
+    mutationFn: () =>
+      api(`/notifications/targets/${encodeURIComponent(target.id)}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          name: name.trim(),
+          enabled,
+          ...(fields.length > 0 && target.settings
+            ? { settings: notificationEditSettings(target.kind, target.settings, values) }
+            : {}),
+        }),
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["notification-targets"] });
+      void qc.invalidateQueries({ queryKey: ["notification-preview", target.id] });
+      onDone();
+    },
+  });
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (disabled || save.isPending) return;
+    const missing = [
+      ...(name.trim() ? [] : [t("notificationEdit.name")]),
+      ...(target.settings ? missingNotificationFields(target.kind, target.settings, values) : []),
+    ];
+    if (missing.length > 0) {
+      setProblem(t("notificationEdit.missing", { fields: missing.join(", ") }));
+      return;
+    }
+    setProblem(null);
+    save.mutate();
+  };
+  return (
+    <form onSubmit={submit} className="mb-3 grid gap-3 border border-rule p-3" aria-label={t("notificationEdit.title", { name: target.name })}>
+      <div className="grid gap-3 md:grid-cols-2">
+        <FormField label={t("notificationEdit.name")} htmlFor={`notification-edit-${target.id}-name`}>
+          <TextInput
+            id={`notification-edit-${target.id}-name`}
+            value={name}
+            maxLength={80}
+            onChange={(event) => setName(event.target.value)}
+            disabled={disabled}
+          />
+        </FormField>
+        <div className="flex items-end">
+          <Toggle
+            id={`notification-edit-${target.id}-enabled`}
+            label={t("notificationEdit.enabled")}
+            checked={enabled}
+            onChange={setEnabled}
+            disabled={disabled}
+          />
+        </div>
+      </div>
+      {fields.length > 0 && target.settings && (
+        <div className="grid gap-3 md:grid-cols-2">
+          {fields.map((field) => {
+            const id = `notification-edit-${target.id}-${field.key}`;
+            const stored = hasStoredSecret(target.settings, field.key);
+            const change = (value: string) => setValues((current) => ({ ...current, [field.key]: value }));
+            return (
+              <FormField
+                key={field.key}
+                label={field.label}
+                htmlFor={id}
+                hint={stored ? t("notificationEdit.secretKept") : undefined}
+              >
+                {field.options ? (
+                  <SelectInput
+                    id={id}
+                    value={values[field.key] || field.options[0]!.value}
+                    onChange={(event) => change(event.target.value)}
+                    disabled={disabled}
+                  >
+                    {field.options.map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </SelectInput>
+                ) : stored || field.type === "password" ? (
+                  <SecretInput
+                    id={id}
+                    value={values[field.key] ?? ""}
+                    autoComplete="off"
+                    placeholder={stored ? t("notificationEdit.secretPlaceholder") : field.placeholder}
+                    onChange={(event) => change(event.target.value)}
+                    disabled={disabled}
+                  />
+                ) : (
+                  <TextInput
+                    id={id}
+                    type={field.type ?? "text"}
+                    value={values[field.key] ?? ""}
+                    placeholder={field.placeholder}
+                    onChange={(event) => change(event.target.value)}
+                    disabled={disabled}
+                  />
+                )}
+              </FormField>
+            );
+          })}
+        </div>
+      )}
+      {disabled && <p className="text-meta text-warning">{disabledReason}</p>}
+      {(problem || save.isError) && (
+        <p role="alert" className="text-meta text-danger">
+          {problem ?? (save.error instanceof Error ? save.error.message : t("settings.error.request"))}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Tooltip content={disabled ? disabledReason : undefined}>
+          <Button type="submit" variant="primary" disabled={disabled || save.isPending}>
+            {save.isPending ? t("notificationEdit.saving") : t("notificationEdit.save")}
+          </Button>
+        </Tooltip>
+        <Button variant="ghost" disabled={save.isPending} onClick={onDone}>
+          {t("notificationEdit.cancel")}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 function TargetCard({
   target,
   rules,
@@ -445,6 +600,7 @@ function TargetCard({
   });
 
   const mine = rules.filter((r) => r.targetId === target.id);
+  const [editing, setEditing] = useState(false);
 
   return (
     <Panel
@@ -491,6 +647,11 @@ function TargetCard({
             </Button>
           )}
           <Button
+            variant="ghost"
+            aria-expanded={editing}
+            onClick={() => setEditing((value) => !value)}
+          >{t("notificationEdit.edit")}</Button>
+          <Button
             onClick={() => addRule.mutate()}
             disabled={cardDisabled || addRule.isPending}
             title={cardDisabled ? cardReason : undefined}
@@ -509,6 +670,15 @@ function TargetCard({
           >{t("notificationCenter.removeTarget")}</Button>
         </span>
       </div>
+
+      {editing && (
+        <TargetEditForm
+          target={target}
+          disabled={cardDisabled}
+          disabledReason={cardReason}
+          onDone={() => setEditing(false)}
+        />
+      )}
 
       {pause.kind === "paused" ? (
         <div className="mb-3 flex flex-wrap items-center gap-3 border-l-4 border-warning bg-warning/10 px-3 py-2" role="status">

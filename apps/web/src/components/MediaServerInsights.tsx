@@ -176,7 +176,7 @@ export function MediaServerInsights({ servers }: { servers: readonly ServerRow[]
   const enabled = servers.filter((server) => server.enabled);
   if (enabled.length === 0) return null;
   return (
-    <section aria-labelledby={headingId} className="mt-4 grid gap-4 rounded-panel border border-rule bg-raised p-4">
+    <section aria-labelledby={headingId} className="mt-4 grid gap-4 border-t border-rule py-4">
       <h3 id={headingId} className="text-ui font-semibold">{t("mediaServerInsights.title")}</h3>
       {enabled.map((server) => (
         <div key={server.id} className="grid gap-4 border-t border-rule pt-3 first:border-t-0 first:pt-0">

@@ -5,6 +5,7 @@ import { BackupDownloadButton } from "../components/BackupDownloadButton.js";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { HealthResponse, VersionResponse } from "@mediarr/contracts";
 import { api } from "../lib/api.js";
+import { OBSERVE_QUERY_KEY, RUNTIME_STATE_STALE_MS, useObserveMode, type ObserveState } from "../lib/observe-mode.js";
 import { OffsiteBackupStatus, type OffsiteView } from "../components/OffsiteBackupStatus.js";
 import { CompletionMonitorSettings } from "../components/CompletionMonitorSettings.js";
 import { ConfigTransfer } from "../components/ConfigTransfer.js";
@@ -17,6 +18,7 @@ import { TimePreferencesPanel } from "../components/TimePreferencesPanel.js";
 import { DeviceSpeedPanel } from "../components/DeviceSpeedPanel.js";
 import { ScheduleTimeline } from "../components/ScheduleTimeline.js";
 import { AdminSystemDiagnostics } from "../components/SystemDiagnostics.js";
+import { SystemLogViewer } from "../components/SystemLogViewer.js";
 import { Link, useSearch } from "@tanstack/react-router";
 import type { SystemSearch } from "../lib/home-signals.js";
 import { isCurrentMixedReadScope, mixedReadScope, useSession } from "../auth.js";
@@ -35,6 +37,7 @@ export function SystemPage() {
     queryFn: () => api<VersionResponse>("/system/version"),
     staleTime: Infinity,
   });
+  const isAdmin = useSession().data?.user.role === "admin";
 
   return (
     <div className="mx-auto max-w-5xl px-5 pb-16 md:px-8">
@@ -125,19 +128,25 @@ export function SystemPage() {
       <section id="advanced" className="mt-8 scroll-mt-6">
         <SectionLabel>{t("system.resources")}</SectionLabel>
         <ResourcePolicyPanel />
-        <LedgerRow metrics="/api/v1/system/metrics">
-          <span className="text-ui">{t("system.metrics")}</span>
-          <p className="text-meta text-ink-3">{t("system.metrics.hint")}</p>
-        </LedgerRow>
-        <LedgerRow metrics="/api/v1/openapi.json">
+        {isAdmin && (
+          <LedgerRow metrics={<a className="underline" href="/api/v1/system/metrics" target="_blank" rel="noopener">{t("system.openLink")}</a>}>
+            <span className="text-ui">{t("system.metrics")}</span>
+            <p className="text-meta text-ink-3">{t("system.metrics.hint")}</p>
+          </LedgerRow>
+        )}
+        <LedgerRow metrics={<a className="underline" href="/api/v1/openapi.json" target="_blank" rel="noopener">{t("system.openLink")}</a>}>
           <span className="text-ui">{t("system.openapi")}</span>
           <p className="text-meta text-ink-3">{t("system.openapi.hint")}</p>
         </LedgerRow>
-        <LedgerRow metrics="/api/v1/system/support-bundle">
-          <span className="text-ui">{t("system.supportBundle")}</span>
-          <p className="text-meta text-ink-3">{t("system.supportBundle.hint")}</p>
-        </LedgerRow>
+        {isAdmin && (
+          <LedgerRow metrics={<a className="underline" href="/api/v1/system/support-bundle" download>{t("system.downloadLink")}</a>}>
+            <span className="text-ui">{t("system.supportBundle")}</span>
+            <p className="text-meta text-ink-3">{t("system.supportBundle.hint")}</p>
+          </LedgerRow>
+        )}
       </section>
+
+      <SystemLogViewer />
 
       <BackupsSection />
       <CompletionMonitorSettings />
@@ -247,6 +256,7 @@ export function BackupsSection() {
 
 function ScopedBackupsSection({ scope }: { scope: readonly [string, boolean] }) {
   const qc = useQueryClient();
+  const mode = useObserveMode();
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const current = () => alive.current && isCurrentMixedReadScope(qc, scope) && qc.getQueryData<{ user: { role: string } }>(["session"])?.user.role === "admin";
@@ -292,9 +302,29 @@ function ScopedBackupsSection({ scope }: { scope: readonly [string, boolean] }) 
     },
   });
   const create = useMutation({
-    mutationFn: () => { if (!current()) throw new Error(t("common.error")); return api<BackupRow>("/system/backups", { method: "POST" }); },
+    retry: false,
+    mutationFn: async () => {
+      if (!current()) throw new Error(t("common.error"));
+      const state = qc.getQueryState<ObserveState>(OBSERVE_QUERY_KEY);
+      const age = state ? Date.now() - state.dataUpdatedAt : NaN;
+      if (!mode.known || state?.status !== "success" || state.isInvalidated ||
+          state.data?.observe !== mode.observing || !(age >= 0 && age < RUNTIME_STATE_STALE_MS))
+        throw new Error(t("restrictions.inspector.modeUnknown"));
+      // Observe permits an isolated recovery snapshot, never a transition or retention pruning.
+      const path = mode.observing ? "/migration/takeover/backup" : "/system/backups";
+      const result = await api<{ name: string }>(path, { method: "POST" });
+      if (typeof result?.name !== "string" || !result.name.trim()) throw new Error(t("backupAuto.invalidEvidence"));
+      return result;
+    },
     onSettled: () => current() ? qc.invalidateQueries({ queryKey }) : undefined,
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["system", "updates"] }),
+    onSuccess: async () => {
+      if (!current()) return;
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["system", "updates"] }),
+        qc.invalidateQueries({ queryKey: ["migration-takeover"] }),
+        qc.invalidateQueries({ queryKey: ["cutover-checklist", scope[0]] }),
+      ]);
+    },
   });
   const verify = useMutation({
     mutationFn: (name: string) =>
@@ -425,16 +455,17 @@ function ScopedBackupsSection({ scope }: { scope: readonly [string, boolean] }) 
       </div>
       {inventory && ["sqlite", "postgres"].includes(inventory.driver) && (
         <div className="mt-2 flex flex-wrap gap-2">
-          <Button onClick={() => create.mutate()} disabled={busy} variant="primary">
+          <Button onClick={() => create.mutate()} disabled={busy || !mode.known} variant="primary">
             {create.isPending ? t("systemPage.creatingBackup") : t("system.backups.create")}
           </Button>
           <Button
             onClick={() => setConfirmPrune(true)}
-            disabled={busy || inventory.backups.length <= 1}
+            disabled={busy || !mode.mutationsAllowed || inventory.backups.length <= 1}
           >{t("systemPage.pruneOldBackups")}</Button>
         </div>
       )}
-      {confirmPrune && (
+      {!mode.known && inventory && <p role="status" className="mt-2 text-sm">{t("restrictions.inspector.modeUnknown")}</p>}
+      {confirmPrune && mode.mutationsAllowed && (
         <div className="mt-2 rounded-control border border-rule p-3 text-sm">
           <p>{t("st104.pruneConfirm")}</p>
           <Button onClick={() => prune.mutate()} disabled={busy}>
@@ -443,7 +474,7 @@ function ScopedBackupsSection({ scope }: { scope: readonly [string, boolean] }) 
           <Button onClick={() => setConfirmPrune(false)} disabled={busy}>{t("systemPage.cancel")}</Button>
         </div>
       )}
-      {busy && (
+      {(create.isPending || verify.isPending || drill.isPending || prune.isPending) && (
         <p role="status" className="mt-2 text-sm">
           {create.isPending
             ? t("systemPage.creatingBackup")

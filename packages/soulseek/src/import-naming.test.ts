@@ -30,6 +30,7 @@ describe.each(await testDialects())("stored Music naming [$name]", ({ name, crea
         artistFolder: DEFAULT_TEMPLATES.artistFolder,
         albumFolder: DEFAULT_TEMPLATES.albumFolder,
         trackFile: DEFAULT_TEMPLATES.trackFile,
+        multiDiscTrackFile: DEFAULT_TEMPLATES.multiDiscTrackFile,
       };
       expect(await readMusicImportTemplates(db)).toEqual(defaults);
       await db

@@ -5,7 +5,8 @@ import { DirtyFormActions } from "../components/DirtyFormActions.js";
 import { useSettingsChangeReview } from "../components/SettingsChangeReview.js";
 import { IndexerDefinitionsPanel } from "../components/IndexerDefinitionsPanel.js";
 import { IndexerCatalogPicker } from "../components/IndexerCatalogPicker.js";
-import type { IndexerPreset } from "../lib/indexer-catalog.js";
+import { IndexerDefinitionSettings } from "../components/IndexerDefinitionSettings.js";
+import type { IndexerCatalogEntry, IndexerPreset } from "../lib/indexer-catalog.js";
 import { IndexerBudgetUsage } from "../components/IndexerBudgetUsage.js";
 import { IndexerValuePanel } from "../components/IndexerValuePanel.js";
 import { DownloadScorecardPanel } from "../components/DownloadScorecardPanel.js";
@@ -48,7 +49,7 @@ import {
   SecretInput,
 } from "../components/ui/index.js";
 import { useObserveMode } from "../lib/observe-mode.js";
-import { confirmDestructive } from "../components/ConfirmHost.js";
+import { confirmAction, confirmDestructive } from "../components/ConfirmHost.js";
 import { confirmationWithDependencies } from "../lib/source-dependencies.js";
 
 type IndexerState =
@@ -59,8 +60,8 @@ type IndexerState =
   | "failed"
   | "disabled"
   | "disabled_temporarily";
-type IndexerProtocol = "torznab" | "newznab" | "rss" | "definition";
-type ReleaseProtocol = "torrent" | "usenet" | "unknown";
+type IndexerProtocol = "torznab" | "newznab" | "rss" | "definition" | "getcomics";
+type ReleaseProtocol = "torrent" | "usenet" | "direct" | "unknown";
 
 const STATES: readonly IndexerState[] = ["untested", "healthy", "degraded", "rate_limited", "failed", "disabled"];
 
@@ -138,6 +139,12 @@ interface IndexerDraft {
   priority: string;
   categories: string;
   definitionId: string;
+  /** changed settings of the chosen definition; a stored value that is not listed here stays */
+  definitionSettings: Record<string, string>;
+  /** the same for passwords and keys: an empty one keeps what is stored */
+  definitionSecrets: Record<string, string>;
+  /** take the account an administrator prepared on the server */
+  preparedAccount: boolean;
   requestDelayMs: string;
   requestTimeoutMs: string;
   rateLimitPerHour: string;
@@ -163,6 +170,9 @@ function draftFor(row?: IndexerRow): IndexerDraft {
     priority: String(row?.priority ?? 0),
     categories: row?.categories.join(", ") ?? "",
     definitionId: row?.definitionId ?? "",
+    definitionSettings: {},
+    definitionSecrets: {},
+    preparedAccount: false,
     requestDelayMs: row?.requestDelayMs == null ? "" : String(row.requestDelayMs),
     requestTimeoutMs: row?.requestTimeoutMs == null ? "" : String(row.requestTimeoutMs),
     rateLimitPerHour: row?.rateLimitPerHour == null ? "" : String(row.rateLimitPerHour),
@@ -252,10 +262,16 @@ export function IndexerEditor({
         categories: parseCategories(draft.categories),
         ...(draft.protocol === "definition" && draft.definitionId.trim() ? { definitionId: draft.definitionId.trim() } : {}),
       };
+      const definitionSettings: Record<string, string | null> = {
+        ...Object.fromEntries(Object.entries(draft.definitionSettings).map(([name, value]) => [name, value === "" ? null : value])),
+        ...Object.fromEntries(Object.entries(draft.definitionSecrets).filter(([, value]) => value !== "")),
+      };
+      if (draft.protocol === "definition" && Object.keys(definitionSettings).length > 0) common.definitionSettings = definitionSettings;
+      if (editing && draft.protocol === "definition" && draft.preparedAccount) common.preparedAccount = true;
       if (draft.protocol === "rss" && (editing || draft.releaseProtocol !== "unknown")) {
         common.releaseProtocol = draft.releaseProtocol === "unknown" ? null : draft.releaseProtocol;
       }
-      if (draft.protocol !== "rss" && draft.apiKey.trim()) common.apiKey = draft.apiKey.trim();
+      if (draft.protocol !== "rss" && draft.protocol !== "getcomics" && draft.apiKey.trim()) common.apiKey = draft.apiKey.trim();
       if (editing && draft.clearApiKey) common.apiKey = null;
       if (draft.proxyKind === "flaresolverr") {
         common.proxy = { kind: "flaresolverr", url: draft.proxyUrl.trim(), acknowledgeRisk: draft.acknowledgeRisk };
@@ -296,6 +312,21 @@ export function IndexerEditor({
     },
   });
 
+  const definitions = useQuery({
+    queryKey: ["indexer-definitions", "catalog"],
+    queryFn: () => api<{ entries: IndexerCatalogEntry[] }>("/indexers/definitions/catalog"),
+    enabled: draft.protocol === "definition",
+  });
+  const disabling = row?.enabled === true && !draft.enabled;
+  const impact = useQuery({
+    queryKey: ["indexer-disable-impact", row?.id],
+    enabled: disabling && !effectsDisabled,
+    queryFn: () => confirmationWithDependencies(
+      t("indexersPage.confirmDisable", { name: row!.name }),
+      `/indexers/${encodeURIComponent(row!.id)}/dependencies`,
+      "indexer"
+    ),
+  });
   const review = useSettingsChangeReview({
     authority: session.data?.user
       ? { actor: session.data.user.id, role: session.data.user.role }
@@ -309,9 +340,11 @@ export function IndexerEditor({
       session.data?.user.role,
       observe.data?.observe,
       JSON.stringify(draft),
+      disabling ? impact.data : null,
       effectsDisabled,
     ],
     canConfirm:
+      (!disabling || (!impact.isFetching && !!impact.data)) &&
       !effectsDisabled &&
       session.isSuccess &&
       session.data?.user.role === "admin" &&
@@ -330,6 +363,9 @@ export function IndexerEditor({
         priority: "priority",
         categories: "categories",
         definitionId: "definitionId",
+        definitionSettings: "definitionSettings",
+        definitionSecrets: "definitionSecrets",
+        preparedAccount: "preparedAccount",
         requestDelayMs: "requestDelayMs",
         requestTimeoutMs: "requestTimeoutMs",
         rateLimitPerHour: "rateLimitPerHour",
@@ -345,6 +381,7 @@ export function IndexerEditor({
       } as const).map(([field, key]) => [field, t(`indexersPage.${key}`)])
     ),
     title: t("settings.changeReview.title"),
+    notice: disabling ? impact.data : undefined,
     confirmLabel: t("settings.changeReview.confirm"),
     cancelLabel: t("settings.changeReview.cancel"),
     unchangedLabel: t("settings.changeReview.unchanged"),
@@ -363,12 +400,20 @@ export function IndexerEditor({
         <FormField deepLink label={t("indexersPage.protocol")} htmlFor={`${row?.id ?? "new"}-protocol`}>
           <SelectInput id={`${row?.id ?? "new"}-protocol`} value={draft.protocol} onChange={(event) => {
             const protocol = event.target.value as IndexerProtocol;
-            setDraft((current) => ({ ...current, protocol, releaseProtocol: protocol === current.protocol ? current.releaseProtocol : "unknown" }));
+            setDraft((current) => ({
+              ...current,
+              protocol,
+              releaseProtocol: protocol === current.protocol ? current.releaseProtocol : "unknown",
+              // GetComics has one address and serves only comics: prefill both when empty.
+              ...(protocol === "getcomics" && !current.url.trim() ? { url: "https://getcomics.org" } : {}),
+              ...(protocol === "getcomics" && !current.categories.trim() ? { categories: "7030" } : {}),
+            }));
           }} disabled={effectsDisabled}>
             <option value="torznab">{t("indexersPage.torznab")}</option>
             <option value="newznab">{t("indexersPage.newznab")}</option>
             <option value="rss">{t("indexersPage.rssFeed")}</option>
             <option value="definition">{t("indexersPage.declarativeDefinition")}</option>
+            <option value="getcomics">{t("indexersPage.getcomics")}</option>
           </SelectInput>
         </FormField>
         <FormField deepLink label={t("indexersPage.name")} htmlFor={`${row?.id ?? "new"}-name`}>
@@ -379,9 +424,22 @@ export function IndexerEditor({
         </FormField>
         {draft.protocol === "definition" ? (
           <FormField deepLink label={t("indexersPage.definitionId")} htmlFor={`${row?.id ?? "new"}-definition`} hint={t("indexersPage.importDefinitionsSeparatelyThisField")}>
-            <TextInput id={`${row?.id ?? "new"}-definition`} value={draft.definitionId} onChange={(event) => set("definitionId", event.target.value)} disabled={effectsDisabled} />
+            <SelectInput id={`${row?.id ?? "new"}-definition`} value={draft.definitionId} onChange={(event) => {
+              const chosen = definitions.data?.entries.find((entry) => entry.id === event.target.value);
+              setDraft((current) => ({
+                ...current, definitionId: event.target.value, definitionSettings: {}, definitionSecrets: {},
+                // an indexer that went through a proxy still has the proxy's address
+                ...(chosen?.url && current.definitionId !== chosen.id ? { url: chosen.url } : {}),
+              }));
+            }} disabled={effectsDisabled}>
+              <option value="">{t("indexersPage.chooseDefinition")}</option>
+              {draft.definitionId !== "" && !definitions.data?.entries.some((entry) => entry.id === draft.definitionId) && (
+                <option value={draft.definitionId}>{draft.definitionId}</option>
+              )}
+              {definitions.data?.entries.map((entry) => <option key={entry.id} value={entry.id}>{entry.name === entry.id ? entry.name : `${entry.name} (${entry.id})`}</option>)}
+            </SelectInput>
           </FormField>
-        ) : draft.protocol !== "rss" ? (
+        ) : draft.protocol !== "rss" && draft.protocol !== "getcomics" ? (
           <FormField deepLink label={t("indexersPage.apiKey")} htmlFor={`${row?.id ?? "new"}-key`} hint={editing && row?.hasApiKey ? t("indexersPage.credentialAlreadyStoredLeaveBlank") : t("indexersPage.storedEncryptedAndNeverReturned")}>
             <SecretInput id={`${row?.id ?? "new"}-key`} autoComplete="off" value={draft.apiKey} onChange={(event) => set("apiKey", event.target.value)} placeholder={editing && row?.hasApiKey ? t("indexersPage.storedUnchanged") : t("indexersPage.optional")} disabled={effectsDisabled || draft.clearApiKey} />
           </FormField>
@@ -399,9 +457,27 @@ export function IndexerEditor({
           </SelectInput>
         </FormField>
       )}
+      {draft.protocol === "getcomics" && (
+        <p className="text-meta text-ink-2">{t("indexersPage.getcomicsHint")}</p>
+      )}
       {draft.protocol === "definition" && (
-        <p className="text-meta text-ink-2">{t("indexersPage.releaseTransportToEnableAcquisition", { releaseProtocol: row?.releaseProtocol ?? t("comicsPage.unknown") })}<code>{t("indexersPage.protocolTorrent")}</code>{t("indexersPage.or")}<code>{t("indexersPage.protocolUsenet")}</code>.
-        </p>
+        <>
+          <IndexerDefinitionSettings
+            idPrefix={row?.id ?? "new"}
+            definitionId={draft.definitionId.trim()}
+            indexerId={row?.id}
+            values={{ ...draft.definitionSettings, ...draft.definitionSecrets }}
+            onChange={(name, value, secret) => setDraft((current) => {
+              const part = secret ? "definitionSecrets" : "definitionSettings";
+              return { ...current, [part]: { ...current[part], [name]: value } };
+            })}
+            onPickUrl={(url) => set("url", url)}
+            usePrepared={draft.preparedAccount}
+            onUsePrepared={(use) => set("preparedAccount", use)}
+            disabled={effectsDisabled}
+          />
+          <p className="text-meta text-ink-2">{t("indexersPage.definitionTransport", { releaseProtocol: row?.releaseProtocol ?? t("comicsPage.unknown") })}</p>
+        </>
       )}
 
       <div className="grid gap-3 md:grid-cols-3">
@@ -481,7 +557,7 @@ export function IndexerEditor({
         <p role="alert" className="text-meta text-danger">{save.error.message}</p>
       )}
 <DirtyFormActions dirty={JSON.stringify(draft) !== actionBaseline} revision={JSON.stringify(draft)} busy={save.isPending} label={draft.name.trim() || t("nav.indexers")} {...(!editing ? { onCancel: () => { setDraft(draftFor()); setAdvanced(false); save.reset(); } } : {})} className="flex flex-wrap gap-2">
-        <Button type="submit" variant="primary" disabled={effectsDisabled || save.isPending || !draft.name.trim() || !draft.url.trim() || !proxyReady(draft)} title={effectsDisabled ? disabledReason : undefined}>
+        <Button type="submit" variant="primary" disabled={effectsDisabled || save.isPending || (disabling && impact.isFetching) || !draft.name.trim() || !draft.url.trim() || !proxyReady(draft)} title={effectsDisabled ? disabledReason : undefined}>
           {save.isPending ? t("indexersPage.saving") : editing ? t("indexersPage.saveIndexer") : t("indexersPage.addIndexer")}
         </Button>
         {editing && (
@@ -550,7 +626,14 @@ function IndexerHealthRow({ indexer, effectsDisabled, disabledReason, parentRead
               <Button aria-expanded={editing} onClick={() => setEditing((value) => !value)} disabled={effectsDisabled || websiteProtected} title={effectsDisabled ? disabledReason : undefined}>{editing ? t("indexersPage.closeEditor") : t("indexersPage.edit")}</Button>
               {indexer.enabled ? (
                 DISABLE_CHOICES.map((hours) => (
-                  <Button key={String(hours)} onClick={() => toggle.mutate(hours)} disabled={effectsDisabled || websiteProtected || toggle.isPending}>
+                  <Button key={String(hours)} onClick={async () => {
+                    const message = await confirmationWithDependencies(
+                      t("indexersPage.confirmDisable", { name: indexer.name }),
+                      `/indexers/${encodeURIComponent(indexer.id)}/dependencies`,
+                      "indexer"
+                    );
+                    if (await confirmAction(message, { confirmLabel: t("indexersPage.disable") })) toggle.mutate(hours);
+                  }} disabled={effectsDisabled || websiteProtected || toggle.isPending}>
                     {hours === null ? t("indexerAdmin.disableUntilOn") : t("indexerAdmin.disableFor", { duration: t(hours === 24 ? "indexerAdmin.duration.day" : "indexerAdmin.duration.week") })}
                   </Button>
                 ))
@@ -737,7 +820,7 @@ function IndexerPriorityOrder({ rows, disabled }: { rows: IndexerRow[]; disabled
   });
   const ordered = priorityOrder(rows);
   return (
-    <details className="mt-5 rounded-panel border border-rule bg-raised px-4 py-3">
+    <details className="mt-5 border-t border-rule py-4">
       <summary className="cursor-pointer text-ui font-semibold">{t("indexerAdmin.order.title")}</summary>
       <p className="mt-1 text-meta text-ink-3">{t("indexerAdmin.order.hint")}</p>
       <ol className="mt-2 space-y-1" aria-label={t("indexerAdmin.order.title")}>
@@ -809,7 +892,7 @@ export function IndexersPage() {
 
       {/* ST046: per domain, how many healthy indexers search it (only from the complete list) */}
       {stateFilter === "all" && indexers.data && indexers.data.indexers.length === indexers.data.total && indexers.data.total > 0 && (
-        <section aria-labelledby="indexer-coverage-title" className="mt-5 rounded-panel border border-rule bg-raised px-4 py-3">
+        <section aria-labelledby="indexer-coverage-title" className="mt-5 border-t border-rule py-4">
           <h2 id="indexer-coverage-title" className="text-ui font-semibold">{t("indexerCoverage.title")}</h2>
           <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1.5">
             {indexerCoverage(indexers.data.indexers).map((entry) => (

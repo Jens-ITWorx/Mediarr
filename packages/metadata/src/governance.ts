@@ -120,6 +120,29 @@ export class CredentialMissingError extends Error {
   }
 }
 
+/**
+ * The provider answered, but refused the configured credential (HTTP 401/403 at login). Retrying
+ * cannot help until the operator replaces the key, so the resilient wrapper records it once (health
+ * shows the real cause) without retrying, and the orchestrator reports the provider as skipped.
+ */
+export class CredentialRejectedError extends Error {
+  constructor(readonly provider: string) {
+    super(`metadata provider "${provider}" rejected the configured credential (check the API key / PIN)`);
+    this.name = "CredentialRejectedError";
+  }
+}
+
+/**
+ * Two catalogs disagree about which series this is (TMDB's entry names another TheTVDB id, or the
+ * TheTVDB id maps to several TMDB entries). An answer for the operator to review, not an outage.
+ */
+export class ProviderIdentityConflictError extends Error {
+  constructor(readonly provider: string, detail: string) {
+    super(`${provider}: ${detail}`);
+    this.name = "ProviderIdentityConflictError";
+  }
+}
+
 /** A successful catalog lookup with no result, not provider downtime. */
 export class MetadataNoMatchError extends Error {
   constructor(readonly provider: string) {

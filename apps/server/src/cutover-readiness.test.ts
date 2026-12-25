@@ -17,6 +17,7 @@ import {
 } from "./services/cutoverReadiness.js";
 import { MigrationTakeoverService, sourceTakeoverBlockers } from "./services/migrationTakeover.js";
 import { createRuntime } from "./services/runtime.js";
+import { AttentionInbox } from "./services/operations.js";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -311,7 +312,7 @@ describe("GET /migration/source-readiness (ST115/ST116)", () => {
     expect(await read()).toMatchObject({ verdict: "optional" });
   });
 
-  it("judges Bazarr and Mylar like any donor once applied; neither needs a file reconciliation", async () => {
+  it("reports a failed Mylar apply before judging the library against that import", async () => {
     const f = await fixture();
     await report(f.db, { app: "bazarr", mode: "apply", location: "http://bazarr", result: { failed: [] } });
     await report(f.db, { app: "mylar", mode: "apply", location: "http://mylar", result: { failed: [{ name: "series" }] } });
@@ -320,6 +321,16 @@ describe("GET /migration/source-readiness (ST115/ST116)", () => {
     expect(app("bazarr")).toMatchObject({ verdict: "ready", instances: [{ optedIn: true, blockers: [] }] });
     expect(app("mylar").verdict).toBe("not_ready");
     expect(app("mylar").instances[0]!.blockers.map((b) => b.code)).toEqual(["config_apply_failed"]);
+  });
+
+  it("blocks an apparently successful Mylar migration with missing issue evidence", async () => {
+    const f = await fixture();
+    await report(f.db, { app: "mylar", mode: "apply", location: "http://mylar", result: { failed: [] },
+      plan: { items: [{ kind: "comic-series", payload: { comicVineId: "123", issues: [] } }] } });
+    const summary = await sourceReadiness(f.db);
+    expect(summary.apps.find(row => row.app === "mylar")).toMatchObject({
+      verdict: "not_ready", instances: [{ blockers: [{ code: "mylar_issues_incomplete", count: 1 }] }],
+    });
   });
 
   it("keeps donor instances apart: one unready opted-in instance makes the app unready", async () => {
@@ -397,11 +408,28 @@ describe("GET /migration/cutover-checklist (ST117)", () => {
     expect(list.conditions.map((c) => [c.id, c.status, c.fixAt])).toEqual([
       ["backup", "fail", "/system#backup-restore"],
       ["client_paths", "fail", "/settings#download-clients"],
+      ["download_incidents", "pass", "/operations#attention"],
       ["source_apps", "fail", "/migration#source-readiness"],
       ["connections", "pass", "/integrations#media-servers"],
       ["conflicts", "fail", "/migration#migration-source"],
       ["takeover_mode", "fail", "/migration#takeover"],
     ]);
+  });
+
+  it("holds the checklist for a critical incident even after a transfer leaves the queue", async () => {
+    const f = await readyFixture();
+    const backup = await createBackup(f.db, f.config);
+    recordRestoreDrill(f.config, backup.name, { ok: true, detail: "fixture", counts: {} });
+    await new AttentionInbox(f.db).raise({
+      fingerprint: "test:unknown-dispatch", kind: "download-reconciliation", severity: "critical",
+      title: "Private release title", source: "download-recovery", affected: { grabId: "private-id" },
+    });
+    const result = await cutoverChecklist(f.db, f.config, okClient);
+    expect(result.ready).toBe(false);
+    expect(result.conditions.filter(c => c.status !== "pass")).toEqual([{
+      id: "download_incidents", status: "fail", fixAt: "/operations#attention",
+      detail: { criticalIncidents: 1, unreconciledGrabs: 0 },
+    }]);
   });
 
   it("requires a Mediarr media-server integration for every donor library update on import", async () => {
@@ -437,10 +465,33 @@ describe("GET /migration/cutover-checklist (ST117)", () => {
     expect((await connectionsCondition()).status).toBe("fail");
     await f.db.updateTable("integrations").set({ kind: "plex", enabled: 0 }).execute();
     expect((await connectionsCondition()).status).toBe("fail");
-    await f.db.updateTable("integrations").set({ enabled: 1 }).execute();
+    const url = "http://192.0.2.5:32400";
+    await f.db.updateTable("integrations").set({ enabled: 1, settings: JSON.stringify({ url }) }).execute();
+    expect((await connectionsCondition()).status).toBe("fail");
+    const checked = async (probe: () => Promise<boolean>) =>
+      (await cutoverChecklist(f.db, f.config, okClient, Date.now(), probe))
+        .conditions.find(c => c.id === "connections")!.status;
+    expect(await checked(async () => true)).toBe("pass");
+    await f.db.updateTable("integrations").set({ last_health_at: now, last_health: '{"ok":false}' }).execute();
+    expect((await connectionsCondition()).status).toBe("fail");
+    await f.db.updateTable("integrations").set({
+      last_health: '{"ok":true}', settings: JSON.stringify({ url: "http://other.fixture:32400" }),
+    }).execute();
+    expect((await connectionsCondition()).status).toBe("fail");
+    await f.db.updateTable("integrations").set({
+      settings: JSON.stringify({ url }), last_health_at: minutesAgo(1),
+    }).execute();
+    expect((await connectionsCondition()).status).toBe("fail");
+    await f.db.updateTable("integrations").set({ last_health_at: now }).execute();
     expect(await connectionsCondition()).toMatchObject({
       status: "pass", detail: { mediaServers: [{ name: "Plex", replaced: true }] },
     });
+    expect(await checked(async () => { throw new Error("offline"); })).toBe("fail");
+    await f.db.updateTable("integrations").set({ settings: JSON.stringify({ url: "https://plex.fixture:443" }) }).execute();
+    await f.db.updateTable("migration_reports").set({ plan: JSON.stringify(connections([
+      { kind: "plex", name: "Plex", host: "plex.fixture:443", onImport: true },
+    ])) }).where("source_app", "=", "radarr").execute();
+    expect(await checked(async () => true)).toBe("pass");
   });
 
   it("goes green only when every condition holds, and never changes the takeover state", async () => {

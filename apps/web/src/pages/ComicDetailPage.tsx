@@ -7,6 +7,7 @@ import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useParams } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSession, canOperate } from "../auth.js";
+import { PagedWantedSearch } from "../components/PagedWantedSearch.js";
 import { api } from "../lib/api.js";
 import { MediaSearchActions } from "../components/MediaSearchActions.js";
 import { formatBytes, formatDate, formatDateTime } from "../lib/format.js";
@@ -76,10 +77,6 @@ interface ComicIssueDetail extends ComicSeriesIssue {
     discoveredAt: string;
   } | null;
 }
-interface AcquireResult {
-  grabbed: boolean;
-}
-
 function issueState(issue: ComicSeriesIssue, wantedIds: Set<string>) {
   const wanted = issue.availability === "recorded-missing"
     ? issue.wanted
@@ -198,14 +195,12 @@ export function ComicDetailPage() {
     enabled: Boolean(selectedIssue),
   });
   const observe = useObserveMode({ enabled: canOperate(session.data?.user.role) });
-  const effectsDisabled =
-    !isAdmin || observe.isPending || observe.isError || observe.data?.observe === true;
+
+  const effectsDisabled = !isAdmin || !observe.mutationsAllowed;
   // a metadata refresh is operational: operators may run it (TODO 322)
   const refreshDisabled =
     !canOperate(session.data?.user.role) ||
-    observe.isPending ||
-    observe.isError ||
-    observe.data?.observe === true;
+    !observe.mutationsAllowed;
   const disabledReason = !isAdmin
     ? t("comicDetailPage.administratorAccessIsRequiredFor")
     : observe.data?.observe
@@ -224,7 +219,7 @@ export function ComicDetailPage() {
   const refresh = useMutation({
     mutationFn: () => api(`/comics/series/${id}/refresh`, { method: "POST" }),
     onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: ["comics", "series", id] });
+      await qc.invalidateQueries({ queryKey: ["comics"] });
       setNotice(t("residual.metadata_refresh_completed_4aedc9"));
     },
     onError: (error: Error) => setNotice(error.message),
@@ -243,33 +238,6 @@ export function ComicDetailPage() {
     },
     onError: (error: Error) => setNotice(error.message),
   });
-  const searchWanted = useMutation({
-    mutationFn: async (issues: ComicIssue[]) => {
-      const bounded = issues.slice(0, 25);
-      let grabbed = 0;
-      let noMatch = 0;
-      let failed = 0;
-      for (const issue of bounded) {
-        try {
-          const result = await api<AcquireResult>("/search/acquire", {
-            method: "POST",
-            body: JSON.stringify({ resourceRef: `comic-issue:${issue.identityId}` }),
-          });
-          if (result.grabbed) grabbed += 1;
-          else noMatch += 1;
-        } catch {
-          failed += 1;
-        }
-      }
-      return { requested: bounded.length, grabbed, noMatch, failed };
-    },
-    onSuccess: (result) =>
-      setNotice(
-        t("residual.wanted_search_value0_grabbed_value1_no_match_value2__b36389", { value0: result.grabbed, value1: result.noMatch, value2: result.failed, value3: result.requested === 25 ? t("residual.first_25_processed_4888c7") : "" })
-      ),
-    onError: (error: Error) => setNotice(error.message),
-  });
-
   if (detail.isPending)
     return (
       <div className="mx-auto px-4 py-10 text-ink-3 md:px-5">{t("comicDetailPage.loadingComicSeries")}</div>
@@ -377,16 +345,9 @@ export function ComicDetailPage() {
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <SizeSort value={sizeOrder} onChange={setSizeOrder} label={t("comicDetailPage.sortIssues")} />
-            <Button
-              variant="primary"
-              disabled={effectsDisabled || wantedIssues.length === 0 || searchWanted.isPending}
-              title={effectsDisabled ? disabledReason : wantedIssues.length === 0 ? t("comicDetailPage.noWantedIssues") : undefined}
-              onClick={() => searchWanted.mutate(wantedIssues)}
-            >
-              {searchWanted.isPending
-                ? t("comicDetailPage.searchingWanted")
-                : t("residual.automatic_search_wanted_value0_2786d3", { value0: wantedIssues.length ? ` (${Math.min(25, wantedIssues.length)})` : "" })}
-            </Button>
+            <PagedWantedSearch queryKey={["comics", "wanted", id]} source={wanted.data}
+              reason={disabledReason} targets={wantedIssues.map(issue => ({ resourceRef: `comic-issue:${issue.identityId}`, title: `#${issue.issueIdentifier}` }))}
+              disabled={effectsDisabled || !wanted.isSuccess || wanted.isFetching || monitor.isPending || refresh.isPending || addIssue.isPending} />
             <Button
               variant="secondary"
               disabled={effectsDisabled}

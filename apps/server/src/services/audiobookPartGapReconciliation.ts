@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { nowIso, sql, type Db } from "@mediarr/database";
 import { containPath, WorkbenchRepairService, type RegisteredRoot } from "@mediarr/workbench";
-import { isWithinLibraryRoot, scanLibraryRoots } from "./libraryScan.js";
+import { isWithinLibraryRoot, proveMissingAttachment } from "./libraryScan.js";
 import { RepresentationGapRepairError } from "./representationGapRepair.js";
 
 const POSTGRES_AUDIOBOOK_GAP_LOCK = 0x41424752; // "ABGR"
@@ -377,8 +377,7 @@ export class AudiobookPartGapReconciliationService {
       const parent = path.dirname(assetPath);
       const contained = await containPath(parent, [root]);
       if (contained.root.id !== root.id) throw new Error("parent containment changed");
-      const scan = await scanLibraryRoots([parent]);
-      if ((await scan.classify(assetPath, deviceId)) === "missing") return;
+      if (await proveMissingAttachment(assetPath, deviceId)) return;
     } catch {
       // Filesystem details stay server-side; any uncertainty fails closed.
     }

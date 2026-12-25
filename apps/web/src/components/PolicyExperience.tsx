@@ -18,6 +18,7 @@ import { partitionArchivedProfiles } from "../lib/profile-archive-flow.js";
 import { regexIsValid, regexPreview, specPatterns } from "../lib/regex-preview.js";
 import { createRequestId } from "../lib/request-id.js";
 import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
+import { invalidScoreFields, scoreFieldText, typedScore } from "../lib/format-score-input.js";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { policyTabFromHash } from "../lib/settings-navigation.js";
@@ -1631,6 +1632,12 @@ export function ProfileEditor({
   useEffect(() => {
     onDraftChange?.(draft !== null || lifecycleBusy || save.isPending);
   }, [draft, lifecycleBusy, onDraftChange, save.isPending]);
+  // Typed custom-format scores (a lone "-" is kept while a negative score is typed).
+  const [scoreText, setScoreText] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (draft === null) setScoreText({});
+  }, [draft]);
+  const scoreError = invalidScoreFields(scoreText).length > 0;
   const active = draft ?? profile;
   const comicPolicy = comicArchivePolicySchema.safeParse(active?.comicPolicy);
   const audioError =
@@ -1833,24 +1840,34 @@ export function ProfileEditor({
           <TextInput
             disabled={!draft}
             className="min-w-0"
-            type="number"
-            value={active.formatScores[format.id] ?? 0}
-            onChange={(event) =>
+            type="text"
+            inputMode="text"
+            autoComplete="off"
+            aria-invalid={invalidScoreFields(scoreText).includes(format.id) || undefined}
+            value={scoreFieldText(scoreText, format.id, active.formatScores[format.id])}
+            onChange={(event) => {
+              const text = event.target.value;
+              setScoreText((current) => ({ ...current, [format.id]: text }));
+              const score = typedScore(text);
+              if (score === null) return;
               setDraft((current) =>
                 current
                   ? {
                       ...current,
                       formatScores: {
                         ...current.formatScores,
-                        [format.id]: Number(event.target.value),
+                        [format.id]: score,
                       },
                     }
                   : current
-              )
-            }
+              );
+            }}
           />
         </label>
       ))}
+      {scoreError && (
+        <p role="alert" className="mt-2 text-meta text-danger">{t("policyExperience.scoreInvalid")}</p>
+      )}
       {!workspace ? impactPreview : null}
     </div>
   );
@@ -2315,6 +2332,7 @@ export function ProfileEditor({
                 audioError ||
                 !draft.allowed.length ||
                 !draft.allowed.includes(draft.cutoff) ||
+                scoreError ||
                 save.isPending
               }
               title={effectsDisabled ? disabledReason : undefined}
@@ -2323,7 +2341,7 @@ export function ProfileEditor({
             >{t("policyExperience.saveProfile")}</Button>
             {isAdmin && observe.data?.observe === true && (
               <Button
-                disabled={!draft.name.trim() || rangeError || audioError || saveAsDraft.isPending}
+                disabled={!draft.name.trim() || rangeError || audioError || scoreError || saveAsDraft.isPending}
                 onClick={() => saveAsDraft.mutate(draft)}
               >{t("configDrafts.saveAsDraft")}</Button>
             )}

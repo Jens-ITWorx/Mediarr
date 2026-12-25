@@ -15,7 +15,7 @@ export interface Candidate {
   indexers: string[];
   sizeBytes: number | null;
   seeders: number | null;
-  protocol?: "torrent" | "usenet" | "unknown";
+  protocol?: "torrent" | "usenet" | "direct" | "unknown";
   parsed: {
     quality: { source: string; resolution: number | null };
     videoCodec: string | null;
@@ -184,6 +184,7 @@ export function CandidateRow({
   onToggle,
   onCopy,
   onAcquire,
+  onAcquireAnyway,
   acquiring,
   acquireDisabled = false,
   audioReviewReady = false,
@@ -205,6 +206,8 @@ export function CandidateRow({
   onToggle: (groupKey: string) => void;
   onCopy: (title: string) => void;
   onAcquire: (candidate: Candidate) => void;
+  /** "Grab anyway" for a refused release (Radarr/Sonarr manual override); absent = not offered. */
+  onAcquireAnyway?: ((candidate: Candidate) => void) | undefined;
   acquiring: boolean;
   acquireDisabled?: boolean;
   acquireDisabledLabel?: string | undefined;
@@ -317,9 +320,9 @@ export function CandidateRow({
               <dt className="inline text-ink-3">{t("candidateRow.protocol")}</dt>
               {/* VI006: a small protocol glyph with the name in plain case, not shouted capitals */}
               <dd className="inline-flex items-center gap-0.5 align-bottom">
-                {candidate.protocol === "torrent" || candidate.protocol === "usenet" ? (
+                {candidate.protocol === "torrent" || candidate.protocol === "usenet" || candidate.protocol === "direct" ? (
                   <>
-                    <UiIcon name={candidate.protocol === "torrent" ? "hub" : "newspaper"} className="text-meta text-ink-3" />
+                    <UiIcon name={candidate.protocol === "torrent" ? "hub" : candidate.protocol === "direct" ? "download" : "newspaper"} className="text-meta text-ink-3" />
                     {t(`candidateRow.protocolName.${candidate.protocol}`)}
                   </>
                 ) : (
@@ -454,6 +457,9 @@ export function CandidateRow({
                   ? acquireDisabledLabel ?? t("candidateRow.observeActive")
                   : t("candidateRow.acquire")}
           </Button>
+          {onAcquireAnyway && (!candidate.accepted || candidate.pending) && !acquiring && !acquireDisabled ? (
+            <Button variant="secondary" onClick={() => onAcquireAnyway(candidate)}>{t("candidateRow.acquireAnyway")}</Button>
+          ) : null}
         </div>
       </div>
 
@@ -542,7 +548,7 @@ export function CandidateRow({
                       return (
                         <li
                           key={`${item.ruleId}:${item.configurationDigest}`}
-                          className="min-w-0 rounded-panel border border-rule bg-raised px-3 py-2"
+                          className="min-w-0 border-t border-rule py-4"
                         >
                           <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
                             <p className="min-w-0 break-words [overflow-wrap:anywhere] text-meta font-medium">
@@ -594,7 +600,7 @@ export function CandidateRow({
               {candidate.provenance.map((source) => (
                 <li
                   key={`${source.indexerId}:${source.publishDate ?? "unknown"}`}
-                  className="rounded-panel border border-rule bg-raised px-3 py-2"
+                  className="border-t border-rule py-4"
                 >
                   <p className="text-meta font-medium">{source.indexerName}</p>
                   <p className="mt-1 text-meta text-ink-3">

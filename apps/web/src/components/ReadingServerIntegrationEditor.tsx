@@ -246,6 +246,15 @@ function ScopedReadingServerEditor({
               checked={draft.enabled}
               onChange={(enabled) => change({ enabled })}
             />
+            <div className="grid gap-1 sm:col-span-2">
+              <Toggle
+                id={`${base}-refresh`}
+                label={t("readerRefresh.toggle")}
+                checked={draft.refreshAfterImport}
+                onChange={(refreshAfterImport) => change({ refreshAfterImport })}
+              />
+              <p className="text-meta text-ink-3">{t("readerRefresh.toggleHint")}</p>
+            </div>
           </fieldset>
           <p className="text-meta text-ink-3">{t("readerConfig.mappings")}</p>
           {draft.pathMappings.map((mapping, index) => (

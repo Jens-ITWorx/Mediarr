@@ -17,6 +17,8 @@ import {
   type FilePriorityUpdate,
   type NormalizedJobState,
   type SeedPolicyUpdate,
+  type SeedGoal,
+  type SeedHandoffResult,
   type TransferLimits,
   type AlternativeSpeedLimits,
 } from "./types.js";
@@ -606,6 +608,35 @@ export class QBittorrentAdapter implements DownloadClientAdapter {
       form.shareLimitAction = policy.removeAtRatio === true ? "Remove" : "Stop";
     }
     await this.#call(config, "/api/v2/torrents/setShareLimits", { method: "POST", form });
+  }
+
+  async applySeedGoal(
+    cap: EffectCapability,
+    config: ClientConfig,
+    externalId: string,
+    goal: SeedGoal
+  ): Promise<SeedHandoffResult> {
+    assertCapability(cap, "EXTERNAL_MUTATION", "download.setSeedPolicy");
+    if (goal.minRatio != null && !(goal.minRatio > 0)) throw new Error("seed ratio goal must be greater than 0");
+    if (goal.minSeedTimeSeconds != null && !(goal.minSeedTimeSeconds > 0))
+      throw new Error("seed time goal must be greater than 0");
+    // qBittorrent stops at whichever share limit is reached FIRST, so it can hold one dimension
+    // exactly; a goal with ratio AND time lifts both limits (-1) and Mediarr's cleanup gate decides.
+    // -1 (not -2 "global") everywhere: a lower global limit must never cut a tracker goal short.
+    const single = (goal.minRatio == null) !== (goal.minSeedTimeSeconds == null);
+    const ratioLimit = single && goal.minRatio != null ? goal.minRatio : -1;
+    const seedingTimeLimit =
+      single && goal.minSeedTimeSeconds != null ? Math.ceil(goal.minSeedTimeSeconds / 60) : -1;
+    const native = {
+      ratioLimit,
+      seedingTimeLimit,
+      inactiveSeedingTimeLimit: -1,
+      // never "Remove": Mediarr owns cleanup after import (qBittorrent 5+, ignored by older)
+      shareLimitAction: "Stop",
+    };
+    const form = Object.fromEntries(Object.entries({ hashes: externalId, ...native }).map(([k, v]) => [k, String(v)]));
+    await this.#call(config, "/api/v2/torrents/setShareLimits", { method: "POST", form });
+    return { enforcement: single ? "stops-at-goal" : "keeps-seeding", native };
   }
 
   async getTrackers(config: ClientConfig, externalId: string): Promise<ClientTracker[]> {

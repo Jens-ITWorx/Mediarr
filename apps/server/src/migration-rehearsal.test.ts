@@ -348,6 +348,7 @@ describe("migration adoption and takeover rehearsal", () => {
             plan: JSON.stringify({
               source: snapshot.source,
               capturedMovies: snapshot.movies.length,
+              connections: [],
             }),
             result: JSON.stringify({ failed: [], created: 0 }),
             created_at: evidenceTime,

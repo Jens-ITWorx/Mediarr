@@ -372,6 +372,20 @@ async function fixtureProtect(kind: "movie" | "series", id: string) {
   await sql`insert into video_upgrade_protection(kind,parent_id,protected,revision,updated_at,actor_id) values(${kind},${id},1,${"a".repeat(64)},${nowIso()},'fixture-admin') on conflict(kind,parent_id) do update set protected=1`.execute(dbCtx.handle.db);
 }
 describe("movie vertical slice (G02)", () => {
+  it("a torrent grab without a recorded seed contract still keeps its source at import", async () => {
+    const movieId = await new MovieRepository(dbCtx.handle.db).create({ title: "Arrival", year: 2016, status: "released" });
+    releases = [release("Arrival.2016.1080p.BluRay.x264-GRP")];
+    const result = await orchestrator.acquire(`movie:${movieId}`, POLICY);
+    expect(result.grabbed).toBe(true);
+    // an adopted intent or an interrupted dispatch: no contract was ever recorded
+    await dbCtx.handle.db.deleteFrom("seed_contracts").where("grab_id", "=", result.grabId!).execute();
+    await completeDownload(result.grabId!, { "Arrival.2016.1080p.BluRay.x264-GRP.mkv": "arrival" });
+    const imported = await orchestrator.importCompleted(result.grabId!);
+    expect(imported.status).toBe("imported");
+    const journal = await dbCtx.handle.db.selectFrom("import_plans").select("plan")
+      .where("id", "=", imported.planId!).executeTakeFirstOrThrow();
+    expect((JSON.parse(journal.plan) as { preserveSource: boolean }).preserveSource).toBe(true);
+  });
   it("names prefetched dispatch metadata by its verified transport without changing its bytes", async () => {
     const added = vi.spyOn(fake, "add");
     for (const protocol of ["torrent", "usenet"] as const) {
@@ -729,6 +743,27 @@ describe("movie vertical slice (G02)", () => {
     expect(third.grabbed).toBe(false);
   });
 
+  it("a PROPER movie that lands on the same file name replaces the old file", async () => {
+    const movies = new MovieRepository(dbCtx.handle.db);
+    const movieId = await movies.create({ title: "Dune", year: 2021 });
+    releases = [release("Dune.2021.720p.WEB-DL.x264-GRP")];
+    const first = await orchestrator.acquire(`movie:${movieId}`, POLICY);
+    await completeDownload(first.grabId!, { "Dune.2021.720p.WEB-DL.x264-GRP.mkv": "original" });
+    const original = await orchestrator.importCompleted(first.grabId!);
+    expect(original.status, original.reason ?? "").toBe("imported");
+    const target = original.importedFiles[0]!;
+    releases = [release("Dune.2021.PROPER.720p.WEB-DL.x264-GRP")];
+    const proper = await orchestrator.acquire(`movie:${movieId}`, POLICY);
+    expect(proper.grabbed, proper.reason ?? "").toBe(true);
+    await completeDownload(proper.grabId!, { "Dune.2021.PROPER.720p.WEB-DL.x264-GRP.mkv": "proper" });
+    const upgraded = await orchestrator.importCompleted(proper.grabId!);
+    expect(upgraded.status, upgraded.reason ?? "").toBe("imported");
+    expect(upgraded.importedFiles).toEqual([target]);
+    expect(await fsp.readFile(target, "utf8")).toBe("proper".repeat(500));
+    expect((await movies.get(movieId))!.editions.flatMap((e) => e.files).map((f) => f.path)).toEqual([target]);
+    expect(await dbCtx.handle.db.selectFrom("recycle_items").select("original_path").execute()).toEqual([{ original_path: target }]);
+  });
+
   it("C1 (deny-all/Safe Mode): upgrade-replace does NOT recycle the old file when destructive is disabled", async () => {
     const movies = new MovieRepository(dbCtx.handle.db);
     const movieId = await movies.create({ title: "Sunshine", year: 2007 });
@@ -1080,7 +1115,10 @@ describe("series vertical slices", () => {
       const dispatch = new AcquisitionOrchestrator({ ...orchestratorDependencies, fetchReleaseFile });
 
       const result = await dispatch.acquire(reference, POLICY);
-      expect(fetchReleaseFile).toHaveBeenCalledWith(candidate.downloadUrl, { captureMagnet: true });
+      expect(fetchReleaseFile).toHaveBeenCalledWith(candidate.downloadUrl, {
+        captureMagnet: true,
+        indexerId: candidate.indexerId,
+      });
       if (identity !== "matching") {
         expect(result.grabbed).toBe(false);
         expect(clientAdd).not.toHaveBeenCalled();
@@ -1292,12 +1330,223 @@ describe("series vertical slices", () => {
     expect(imported.importedFiles[0]).toContain("2024-03-16");
   });
 
+  it("an interrupted multi-file move resumes its own journal and attaches every file", async () => {
+    const db = dbCtx.handle.db;
+    const { seriesId } = await makeSeries();
+    releases = [release("The.Office.S01.1080p.WEB-DL.x264-MOVE", { categories: [5000] })];
+    const result = await orchestrator.acquire(`season:${seriesId}:1`, POLICY);
+    expect(result.grabbed, result.reason ?? "").toBe(true);
+    // a usenet download: the import moves the files instead of keeping them for seeding
+    await db.deleteFrom("seed_contracts").where("grab_id", "=", result.grabId!).execute();
+    fake.capabilities.protocol = "usenet";
+    const names = [1, 2, 3].map((e) => `The.Office.S01E0${e}.1080p.WEB-DL.x264-MOVE.mkv`);
+    const outDir = await completeDownload(result.grabId!, Object.fromEntries(names.map((name) => [name, name])));
+    const moving = { preferHardlink: false, allowReflink: false, allowMove: true };
+    const stop = new AbortController();
+    let secondTargetChecks = 0;
+    const stopping = new AcquisitionOrchestrator({
+      ...orchestratorDependencies,
+      importPolicy: moving,
+      // planning checks each target once; the executor checks it again right before placing it
+      verifyTarget: async (target) => {
+        if (target.includes("S01E02") && ++secondTargetChecks === 2) stop.abort(new Error("engine stopping"));
+        return true;
+      },
+    });
+    await expect(stopping.importCompleted(result.grabId!, { signal: stop.signal })).rejects.toThrow("engine stopping");
+    await expect(fsp.stat(path.join(outDir, names[0]!))).rejects.toThrow(); // moved before the stop
+    expect(await fsp.readFile(path.join(outDir, names[1]!), "utf8")).toBe(names[1]!.repeat(500));
+    const resumed = await new AcquisitionOrchestrator({ ...orchestratorDependencies, importPolicy: moving })
+      .importCompleted(result.grabId!);
+    expect(resumed.status, resumed.reason ?? "").toBe("imported");
+    expect(resumed.importedFiles).toHaveLength(3);
+    for (const name of names) await expect(fsp.stat(path.join(outDir, name))).rejects.toThrow();
+    const episodes = (await new SeriesRepository(db).get(seriesId))!.seasons[0]!.episodes;
+    expect(episodes.map((episode) => episode.files.length)).toEqual([1, 1, 1]);
+    expect((await db.selectFrom("grabs").select(["status", "import_plan_id"]).where("id", "=", result.grabId!).executeTakeFirstOrThrow()))
+      .toEqual({ status: "imported", import_plan_id: resumed.planId });
+    expect(await db.selectFrom("import_plans").select("id").execute()).toHaveLength(1);
+  });
+
+  it("a failed multi-file move is retryable and the retry resumes its own journal", async () => {
+    const db = dbCtx.handle.db;
+    const { seriesId } = await makeSeries();
+    releases = [release("The.Office.S01.1080p.WEB-DL.x264-RETRY", { categories: [5000] })];
+    const result = await orchestrator.acquire(`season:${seriesId}:1`, POLICY);
+    expect(result.grabbed, result.reason ?? "").toBe(true);
+    await db.deleteFrom("seed_contracts").where("grab_id", "=", result.grabId!).execute();
+    fake.capabilities.protocol = "usenet";
+    const names = [1, 2, 3].map((e) => `The.Office.S01E0${e}.1080p.WEB-DL.x264-RETRY.mkv`);
+    const outDir = await completeDownload(result.grabId!, Object.fromEntries(names.map((name) => [name, name])));
+    const moving = { preferHardlink: false, allowReflink: false, allowMove: true };
+    let secondTargetChecks = 0;
+    const failing = new AcquisitionOrchestrator({
+      ...orchestratorDependencies,
+      importPolicy: moving,
+      verifyTarget: async (target) => {
+        if (target.includes("S01E02") && ++secondTargetChecks === 2) throw new Error("library volume went away");
+        return true;
+      },
+    });
+    const failed = await failing.importCompleted(result.grabId!);
+    expect(failed).toMatchObject({ status: "failed", retryable: true });
+    await expect(fsp.stat(path.join(outDir, names[0]!))).rejects.toThrow(); // moved before the failure
+    expect((await db.selectFrom("grabs").select("status").where("id", "=", result.grabId!).executeTakeFirstOrThrow()).status).toBe("completed");
+    const retried = await new AcquisitionOrchestrator({ ...orchestratorDependencies, importPolicy: moving })
+      .importCompleted(result.grabId!);
+    expect(retried.status, retried.reason ?? "").toBe("imported");
+    expect(retried.importedFiles).toHaveLength(3);
+    const episodes = (await new SeriesRepository(db).get(seriesId))!.seasons[0]!.episodes;
+    expect(episodes.map((episode) => episode.files.length)).toEqual([1, 1, 1]);
+    expect(await db.selectFrom("import_plans").select("id").execute()).toHaveLength(1);
+  });
+
+  it("a PROPER that lands on the same file name replaces the old file through the recycle bin", async () => {
+    const db = dbCtx.handle.db;
+    const { seriesId, episodeIds } = await makeSeries();
+    releases = [release("The.Office.S01E01.720p.WEB-DL.x264-GRP", { categories: [5000] })];
+    const first = await orchestrator.acquire(`episode:${episodeIds[0]}`, POLICY);
+    expect(first.grabbed, first.reason ?? "").toBe(true);
+    await completeDownload(first.grabId!, { "The.Office.S01E01.720p.WEB-DL.x264-GRP.mkv": "original" });
+    const original = await orchestrator.importCompleted(first.grabId!);
+    expect(original.status, original.reason ?? "").toBe("imported");
+    const target = original.importedFiles[0]!;
+
+    releases = [release("The.Office.S01E01.PROPER.720p.WEB-DL.x264-GRP", { categories: [5000] })];
+    const proper = await orchestrator.acquire(`episode:${episodeIds[0]}`, POLICY);
+    expect(proper.grabbed, proper.reason ?? "").toBe(true);
+    await completeDownload(proper.grabId!, { "The.Office.S01E01.PROPER.720p.WEB-DL.x264-GRP.mkv": "proper" });
+    const upgraded = await orchestrator.importCompleted(proper.grabId!);
+    expect(upgraded.status, upgraded.reason ?? "").toBe("imported");
+    expect(upgraded.importedFiles).toEqual([target]);
+    expect(upgraded.replacedFiles).toEqual([target]);
+    expect(await fsp.readFile(target, "utf8")).toBe("proper".repeat(500));
+    const recycled = await db.selectFrom("recycle_items").select(["original_path", "reason", "restored_at"]).execute();
+    expect(recycled).toEqual([{ original_path: target, reason: "replaced by upgrade: The.Office.S01E01.PROPER.720p.WEB-DL.x264-GRP", restored_at: null }]);
+    const episode = (await new SeriesRepository(db).get(seriesId))!.seasons[0]!.episodes[0]!;
+    expect(episode.files.map((file) => file.path)).toEqual([target]);
+    expect((await db.selectFrom("grabs").select("status").where("id", "=", proper.grabId!).executeTakeFirstOrThrow()).status).toBe("imported");
+  });
+
+  it("a same-path upgrade stopped after recycling gets the old file back when a later attempt fails", async () => {
+    const db = dbCtx.handle.db;
+    const { episodeIds } = await makeSeries();
+    releases = [release("The.Office.S01E01.720p.WEB-DL.x264-GRP", { categories: [5000] })];
+    const first = await orchestrator.acquire(`episode:${episodeIds[0]}`, POLICY);
+    expect(first.grabbed, first.reason ?? "").toBe(true);
+    await completeDownload(first.grabId!, { "The.Office.S01E01.720p.WEB-DL.x264-GRP.mkv": "original" });
+    const original = await orchestrator.importCompleted(first.grabId!);
+    expect(original.status, original.reason ?? "").toBe("imported");
+    const target = original.importedFiles[0]!;
+
+    releases = [release("The.Office.S01E01.PROPER.720p.WEB-DL.x264-GRP", { categories: [5000] })];
+    const proper = await orchestrator.acquire(`episode:${episodeIds[0]}`, POLICY);
+    expect(proper.grabbed, proper.reason ?? "").toBe(true);
+    await completeDownload(proper.grabId!, { "The.Office.S01E01.PROPER.720p.WEB-DL.x264-GRP.mkv": "proper" });
+    // planning checks the target once, the executor again before placing it
+    const stop = new AbortController();
+    let stopChecks = 0;
+    const stopping = new AcquisitionOrchestrator({
+      ...orchestratorDependencies,
+      verifyTarget: async (checked) => {
+        if (checked === target && ++stopChecks === 2) stop.abort(new Error("engine stopping"));
+        return true;
+      },
+    });
+    await expect(stopping.importCompleted(proper.grabId!, { signal: stop.signal })).rejects.toThrow("engine stopping");
+    await expect(fsp.stat(target)).rejects.toThrow(); // recycled, the new file not placed yet
+
+    let failChecks = 0;
+    const failing = new AcquisitionOrchestrator({
+      ...orchestratorDependencies,
+      verifyTarget: async (checked) => {
+        if (checked === target && ++failChecks === 2) throw new Error("library volume went away");
+        return true;
+      },
+    });
+    const failed = await failing.importCompleted(proper.grabId!);
+    expect(failed.status).toBe("failed");
+    expect(await fsp.readFile(target, "utf8")).toBe("original".repeat(500));
+    const recycled = await db.selectFrom("recycle_items").select(["original_path", "restored_at"]).execute();
+    expect(recycled).toHaveLength(1);
+    expect(recycled[0]!.original_path).toBe(target);
+    expect(recycled[0]!.restored_at).not.toBeNull();
+  });
+
+  it("a season pack fills the missing episode and keeps the better files of the others", async () => {
+    const db = dbCtx.handle.db;
+    const series = new SeriesRepository(db);
+    const seriesId = await series.create({ title: "The Wire", year: 2002 });
+    await series.addSeason(seriesId, 1);
+    const assets = new FileAssetRepository(db);
+    const existing: string[] = [];
+    for (let e = 1; e <= 10; e++) {
+      const episodeId = await series.addEpisode(seriesId, { seasonNumber: 1, episodeNumber: e, title: `Episode ${e}` });
+      if (e === 10) continue;
+      const file = path.join(tmp, "library", "tv", "The Wire (2002)", "Season 01", `The Wire - S01E${String(e).padStart(2, "0")} - Episode ${e} - Remux-1080p.mkv`);
+      await fsp.mkdir(path.dirname(file), { recursive: true });
+      await fsp.writeFile(file, "remux");
+      const asset = await assets.upsertByPath({ path: file, sizeBytes: 5 });
+      await db.updateTable("file_assets").set({ import_quality: "Remux-1080p" }).where("id", "=", asset.id).execute();
+      await series.mapFileToEpisodes(asset.id, [episodeId]);
+      existing.push(file);
+    }
+    releases = [release("The.Wire.S01.720p.WEB-DL.x264-PACK", { categories: [5000] })];
+    const result = await orchestrator.acquire(`season:${seriesId}:1`, POLICY);
+    expect(result.grabbed, result.reason ?? "").toBe(true);
+    await completeDownload(result.grabId!, Object.fromEntries(Array.from({ length: 10 }, (_, i) =>
+      [`The.Wire.S01E${String(i + 1).padStart(2, "0")}.720p.WEB-DL.x264-PACK.mkv`, `web-${i + 1}`])));
+    const imported = await orchestrator.importCompleted(result.grabId!);
+    expect(imported.status, imported.reason ?? "").toBe("imported");
+    expect(imported.importedFiles).toHaveLength(1);
+    expect(imported.importedFiles[0]).toContain("S01E10");
+    expect(imported.replacedFiles).toEqual([]);
+    for (const file of existing) expect(await fsp.readFile(file, "utf8")).toBe("remux");
+    const episodes = (await series.get(seriesId))!.seasons[0]!.episodes;
+    expect(episodes.map((episode) => episode.files.map((file) => file.path))).toEqual([
+      ...existing.map((file) => [file]),
+      [imported.importedFiles[0]],
+    ]);
+    expect(await db.selectFrom("events").select("id").where("type", "=", "import.pack_episode_skipped").execute()).toHaveLength(9);
+    expect(await db.selectFrom("recycle_items").selectAll().execute()).toEqual([]);
+  });
+
   it("does not infer an anime release source from resolution and absolute numbering", async () => {
     const { episodeIds } = await makeSeries({ anime: true });
     releases = [release("[SubsPlease] One Piece - 1072 (1080p) [ABCD1234]", { categories: [5070] })];
     const result = await orchestrator.acquire(`episode:${episodeIds[1]}`, POLICY);
     expect(result.grabbed).toBe(false);
     expect(fake.added).toHaveLength(0);
+  });
+
+  it("RSS sync maps absolute-numbered anime releases to aired-order episodes", async () => {
+    const db = dbCtx.handle.db;
+    const { seriesId, episodeIds } = await makeSeries({ anime: true });
+    // the scene numbers the third episode (provider absolute 1073) as 1234
+    await db.insertInto("scene_mappings").values({ episode_identity_id: episodeIds[2]!, series_identity_id: seriesId, scene_season: null, scene_episode: null, scene_absolute: 1234, source: "fixture", fetched_at: nowIso() }).execute();
+    releases = [
+      release("[SubsPlease] One Piece - 1072 (1080p WEB-DL) [ABCD1234]", { categories: [5070] }),
+      release("[SubsPlease] One Piece - 1234 (1080p WEB-DL) [EF567890]", { categories: [5070] }),
+      release("[SubsPlease] One Piece - 1099 (1080p WEB-DL) [00000000]", { categories: [5070] }),
+    ];
+    const report = await orchestrator.rssSyncOnce(POLICY);
+    expect(report.grabbed, JSON.stringify(report)).toBe(2);
+    const refs = (await db.selectFrom("grabs").select("resource_ref").execute()).map((row) => row.resource_ref).sort();
+    expect(refs).toEqual([`episode:${episodeIds[1]}`, `episode:${episodeIds[2]}`].sort());
+    expect(report.skipped.filter((skip) => /multi-season/.test(skip.reason))).toEqual([]);
+  });
+
+  it("RSS sync refuses an absolute number that names two episodes", async () => {
+    const db = dbCtx.handle.db;
+    const { seriesId, episodeIds } = await makeSeries({ anime: true });
+    // provider absolute 1072 is the second episode, but the scene calls the third episode 1072
+    await db.insertInto("scene_mappings").values({ episode_identity_id: episodeIds[2]!, series_identity_id: seriesId, scene_season: null, scene_episode: null, scene_absolute: 1072, source: "fixture", fetched_at: nowIso() }).execute();
+    releases = [release("[SubsPlease] One Piece - 1072 (1080p WEB-DL) [ABCD1234]", { categories: [5070] })];
+    const report = await orchestrator.rssSyncOnce(POLICY);
+    expect(report.grabbed).toBe(0);
+    expect(report.skipped.map((skip) => skip.reason)).toContain(
+      "ambiguous absolute episode number: it names more than one episode of the series"
+    );
   });
 
   it("anime absolute numbering maps to the right episode with a known source", async () => {

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
 import fsp from "node:fs/promises";
 import { assertCapability, type EffectCapability } from "@mediarr/effects";
 import os from "node:os";
@@ -8,7 +9,7 @@ import { nowIso } from "@mediarr/database";
 import { ImportExecutor, planImport, type Recycler } from "@mediarr/storage";
 import { normalizeToUtf8 } from "./charset.js";
 import { ProviderChallengeError, ProviderHealthRegistry } from "./access.js";
-import { captionsToSrt, captionToPgm, isPgsCodec, iteratePgs, tesseractLanguage } from "./pgs.js";
+import { captionsToSrt, captionToPgm, isPgsCodec, streamPgs, tesseractLanguage } from "./pgs.js";
 
 /** A whole PGS track is a few MiB; anything far larger is not a subtitle stream. */
 const MAX_PGS_BYTES = 256 * 1024 * 1024;
@@ -28,6 +29,7 @@ import {
 } from "./languages.js";
 import {
   MAX_SUBTITLE_BYTES,
+  previewSubtitleBytes,
   synchronizeSubtitleText,
   synchronizedSubtitlePath,
   type SubtitleSyncPreview,
@@ -577,13 +579,12 @@ export class SubtitleEngine {
     if (!source.isFile()) throw new Error("Subtitle source is not a regular file");
     if (source.size > MAX_SUBTITLE_BYTES)
       throw new Error("Subtitle source exceeds the 16 MiB safety limit");
-    const content = normalizeToUtf8(await fsp.readFile(artifact.path));
-    const preview = synchronizeSubtitleText(
-      content.text,
+    const preview = previewSubtitleBytes(
+      await fsp.readFile(artifact.path),
       offsetMs,
       artifact.format ?? path.extname(artifact.path),
       options
-    ).preview;
+    );
     const current = await fsp.lstat(artifact.path);
     if (
       current.dev !== source.dev ||
@@ -819,7 +820,8 @@ export class SubtitleEngine {
       // One caption canvas at a time: recognised, then released before the next is drawn.
       const recognised: { startMs: number; endMs: number | null; text: string }[] = [];
       let index = 0;
-      for (const caption of iteratePgs(await fsp.readFile(supPath))) {
+      const source = createReadStream(supPath, { signal: deps.signal });
+      for await (const caption of streamPgs(source, MAX_PGS_BYTES, deps.signal)) {
         deps.signal?.throwIfAborted();
         const imagePath = path.join(work, `caption-${index++}.pgm`);
         await fsp.writeFile(imagePath, captionToPgm(caption));

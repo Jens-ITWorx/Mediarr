@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { SESSION_COOKIE } from "../services/sessions.js";
-import { performAttentionAction,performLegacyAttentionMetadataAction } from "../services/attentionActions.js";
+import { delugeRejectionReviewSchema, performAttentionAction, performLegacyAttentionMetadataAction, reviewDelugeRejection } from "../services/attentionActions.js";
 import { AppError, ErrorCode, observeReleasePreviewQuerySchema, observeReleasePreviewResponseSchema, attentionPageSchema, attentionActionReceiptSchema, qualityProfileImpactResponseSchema } from "@mediarr/contracts";
 import { applicationMessage } from "@mediarr/contracts/api-messages";
 import {
@@ -291,6 +291,19 @@ export function registerOperationsRoutes(app: FastifyInstance, db: Db, runtime: 
       await performLegacyAttentionMetadataAction(db,runtime,req,(req.params as {id:string}).id,"snooze",req.body);
       return {ok:true as const};
     }
+  );
+
+  app.post(
+    "/operations/attention/:id/resolve-deluge-rejection",
+    {
+      schema: {
+        params: z.object({ id: z.string().uuid() }),
+        body: delugeRejectionReviewSchema,
+        response: { 200: attentionActionReceiptSchema },
+        tags: ["operations"],
+      },
+    },
+    async (req) => reviewDelugeRejection(db, runtime, req, (req.params as { id: string }).id, req.body)
   );
 
   /** Invoke an incident action — must route to EXISTING functionality (never a hidden one-off repair). */

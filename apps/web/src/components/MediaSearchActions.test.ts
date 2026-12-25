@@ -254,6 +254,9 @@ describe("MediaSearchActions canonical outcome presentation", () => {
     harness.state = { isError: true, error: new Error("indexer unavailable") };
     expect(render()).toContain("Search failed");
     expect(render(false)).toContain("indexer unavailable");
+    // the fence can be lifted explicitly, by someone who may search
+    expect(render(false)).toContain("Allow a new search");
+    expect(render(false, client("viewer", false))).not.toContain("Allow a new search");
   });
 
   it.each([

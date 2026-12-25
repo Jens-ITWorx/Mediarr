@@ -58,6 +58,9 @@ const UUID_PATH = "[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0
  * deliberately absent: those classes may never bypass DENY_ALL.
  */
 const EXEMPTIONS = [
+  parameterized("/api/v1/operations/attention/:id/resolve-deluge-rejection",
+    new RegExp(`^/api/v1/operations/attention/${UUID_PATH}/resolve-deluge-rejection$`, "i"),
+    "OPERATIONAL_AUDIT", "Current administrator reviews one stale public incident after a proven terminal Deluge rejection. Only the incident and receipt change."),
   exact("/api/v1/tokens", "SECURITY_CONTROL",
     "during Observe and Partial, current administrators may provision one Seerr library scope; compat writes remain separately guarded"),
   parameterized("/api/v1/tokens/:id/revoke", new RegExp(`^/api/v1/tokens/${UUID_PATH}/revoke$`, "i"),
@@ -736,6 +739,11 @@ const EXEMPTIONS = [
     "admin-only key replacement for exact verified existing Prowlarr feeds without jobs, media or upstream changes"
   ),
   exact(
+    "/api/v1/migration/prowlarr/takeover",
+    "CONFIGURATION_IMPORT",
+    "admin-only add of reviewed missing Prowlarr feeds as proxy indexers in Mediarr's own table; Prowlarr is only read and no job or search starts"
+  ),
+  exact(
     "/api/v1/library/empty-movie-root",
     "CONFIGURATION_IMPORT",
     "admin-only reviewed destination settings for a single empty movie slot; no file transfer or job"
@@ -744,6 +752,32 @@ const EXEMPTIONS = [
     "/api/v1/migration/shadow/compare",
     "LIBRARY_TRUTH_OBSERVATION",
     "admin-only bounded Radarr/Sonarr history observation plus normal Mediarr search/decision evidence; persists a secret-free comparison report and never acquires or mutates the donor"
+  ),
+  exact(
+    "/api/v1/migration/source-links",
+    "CONFIGURATION_IMPORT",
+    "owner decision 2026-12-16: admin-only keep of an already-applied donor's sealed API key and path mappings in Mediarr's own table so the import can be repeated; no file, external request or job"
+  ),
+  exact(
+    "/api/v1/migration/source-links/local",
+    "CONFIGURATION_IMPORT",
+    "admin-only keep of donor keys a local administrator prepared in the container's private tmpfs, for the reviewed revision only; same sealed table write as a kept link, then the prepared file is removed; no external request or job"
+  ),
+  parameterized(
+    "/api/v1/migration/source-links/:id",
+    new RegExp(`^/api/v1/migration/source-links/${UUID_PATH}$`, "i"),
+    "CONFIGURATION_IMPORT",
+    "owner decision 2026-12-16: pause, resume, re-map or forget a kept donor link in Mediarr's own table; nothing imported changes"
+  ),
+  exact(
+    "/api/v1/migration/source-links/sync",
+    "CONFIGURATION_IMPORT",
+    "owner decision 2026-12-16: enqueue the source sync, which repeats only the reviewed *arr import (migration.arr.backup / migration.arr.apply) and the read-only file and Prowlarr comparisons"
+  ),
+  exact(
+    "/api/v1/migration/source-items/review",
+    "CONFIGURATION_IMPORT",
+    "owner rule 2026-12-16: admin review of an item a kept donor no longer lists; keeps it or clears only its monitored flag, the way the donor import sets it; never deletes, moves or searches"
   ),
   exact(
     "/api/v1/migration/arr/files/reconcile",
@@ -801,6 +835,7 @@ export const DENY_ALL_EXEMPTION_INVENTORY: readonly DenyAllExemption[] = EXEMPTI
 
 export const GATED_EFFECTFUL_TEST_ENDPOINTS = [
   /\/indexers\/[^/]+\/test$/,
+  /\/indexers\/definitions\/[^/]+\/test$/,
   /\/integrations\/[^/]+\/test$/,
   /\/notifications\/targets\/[^/]+\/test$/,
   /\/subtitles\/providers\/[^/]+\/test$/,

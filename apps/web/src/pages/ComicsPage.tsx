@@ -723,8 +723,10 @@ function ComicLibraryPage() {
               </div>
             </form>
       </WorkspaceDialog>
-      <ComicCreatorIndex />
-      <ComicImportSettings disabled={effectsDisabled} />
+      <div className="mx-auto grid max-w-[1600px] gap-4 px-3 pb-8 md:px-4">
+        <ComicCreatorIndex />
+        <ComicImportSettings disabled={effectsDisabled} />
+      </div>
     </>
   );
 }

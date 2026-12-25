@@ -92,7 +92,7 @@ export function SettingsHistory() {
         <p className="py-3 text-ui text-ink-2">{t(area ? "settingsHistory.emptyArea" : "settingsHistory.empty")}</p>
       )}
       {entries.length > 0 && (
-        <ul className="mt-2 rounded-panel border border-rule bg-raised px-4">
+        <ul className="mt-2 border-t border-rule">
           {entries.map((entry) => (
             <HistoryRow key={entry.id} entry={entry} now={now} />
           ))}

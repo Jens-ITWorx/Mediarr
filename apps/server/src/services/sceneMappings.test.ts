@@ -74,6 +74,8 @@ describe("TheXEM scene mappings", () => {
           namespace: "series",
           value: tvdb,
         });
+      // TheTVDB's cross references on the same series are not TheTVDB ids.
+      await identities.setExternalAlias(anime, { provider: "tvdb", namespace: "tmdb", value: "777" });
       await series.addSeason(anime, 1);
       const ids: Record<number, string> = {};
       for (const episode of [12, 13, 14])

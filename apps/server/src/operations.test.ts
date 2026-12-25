@@ -154,6 +154,26 @@ for (const dialect of await testDialects()) {
       expect(diagnosis).toContain("[REDACTED]");
     });
 
+    it("names a metadata provider whose stored key is refused, until it answers again", async () => {
+      const now = nowIso();
+      await ctx.handle.db
+        .insertInto("metadata_provider_health")
+        .values({
+          provider: "tvdb", ok_count: 0, fail_count: 1201, consecutive_failures: 1201, last_ok_at: null,
+          last_fail_at: now, last_error: 'metadata provider "tvdb" rejected the configured credential (check the API key / PIN)',
+          last_latency_ms: null, breaker_open_until: null, updated_at: now,
+        })
+        .execute();
+      const ids = (await new HealthCoach(ctx.handle.db).diagnose()).map((d) => d.id);
+      expect(ids).toContain("metadata-credential:tvdb");
+      await ctx.handle.db
+        .updateTable("metadata_provider_health")
+        .set({ consecutive_failures: 0, last_ok_at: new Date(Date.now() + 1000).toISOString() })
+        .where("provider", "=", "tvdb")
+        .execute();
+      expect((await new HealthCoach(ctx.handle.db).diagnose()).map((d) => d.id)).not.toContain("metadata-credential:tvdb");
+    });
+
     it("MutationGuard centrally enforces mode semantics (R5) incl. the observe deny-all profile", async () => {
       const modes = new RuntimeModeService(ctx.handle.db);
       let denyAll = false;

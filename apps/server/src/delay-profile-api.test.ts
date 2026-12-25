@@ -137,6 +137,45 @@ for (const dialect of await testDialects())
       expect(removed.json().profiles.some((p: Profile) => p.id === cloneId)).toBe(false);
     });
 
+    it("editing the implicit default pins it so the donor source sync cannot overwrite it", async () => {
+      const pinned = await db
+        .selectFrom("app_settings")
+        .select("value")
+        .where("key", "=", "delay.activeProfileId")
+        .executeTakeFirst();
+      await db.deleteFrom("app_settings").where("key", "=", "delay.activeProfileId").execute();
+      try {
+        const current = await list();
+        const implicit = current.profiles.find((p) => p.id === current.activeProfileId)!;
+        const edit = await request("PUT", `/${implicit.id}`, {
+          name: implicit.name,
+          preferredProtocol: "torrent",
+          torrentDelayMinutes: 90,
+          usenetDelayMinutes: 0,
+          bypassAboveFormatScore: 250,
+          expectedRevision: current.revision,
+        });
+        expect(edit.statusCode, edit.body).toBe(200);
+        const active = await db
+          .selectFrom("app_settings")
+          .select("value")
+          .where("key", "=", "delay.activeProfileId")
+          .executeTakeFirst();
+        expect(active?.value).toBe(implicit.id);
+      } finally {
+        await db.deleteFrom("app_settings").where("key", "=", "delay.activeProfileId").execute();
+        if (pinned)
+          await db
+            .insertInto("app_settings")
+            .values({
+              key: "delay.activeProfileId",
+              value: pinned.value,
+              updated_at: new Date().toISOString(),
+            })
+            .execute();
+      }
+    });
+
     it("serializes racing edit, activation, and deletion against one revision", async () => {
       const current = await create();
       const id = current.createdId!;

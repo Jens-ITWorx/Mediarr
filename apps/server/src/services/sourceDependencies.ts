@@ -1,4 +1,4 @@
-import type { Db, DownloadClientsTable } from "@mediarr/database";
+import type { Db, DownloadClientsTable, IndexersTable } from "@mediarr/database";
 import { sql } from "@mediarr/database";
 import { LIVE_GRAB_STATES } from "./duplicateGrabs.js";
 
@@ -53,22 +53,29 @@ export async function clientDependencies(
   return { enabled: client.enabled === 1, ...(await grabCounts(db, "download_client_id", id)), lastOfItsKind };
 }
 
-/** Usenet indexers serve the usenet protocol; every other indexer kind serves torrents. */
-const indexerProtocol = (protocol: string): "usenet" | "torrent" => (protocol === "newznab" ? "usenet" : "torrent");
-
-export async function indexerDependencies(db: Db, id: string): Promise<SourceDependencies | null> {
-  const indexer = await db.selectFrom("indexers").select(["protocol", "enabled"]).where("id", "=", id).executeTakeFirst();
+/** Use the same transport as the search listing, including RSS settings and imported definitions. */
+export async function indexerDependencies(
+  db: Db,
+  id: string,
+  protocolOf: (row: IndexersTable) => Promise<"torrent" | "usenet" | "direct" | "unknown">
+): Promise<SourceDependencies | null> {
+  const indexer = await db.selectFrom("indexers").selectAll().where("id", "=", id).executeTakeFirst();
   if (!indexer) return null;
-  const others = await db
-    .selectFrom("indexers")
-    .select("protocol")
-    .where("enabled", "=", 1)
-    .where("id", "!=", id)
-    .execute();
-  const kind = indexerProtocol(indexer.protocol);
-  return {
-    enabled: indexer.enabled === 1,
-    ...(await grabCounts(db, "indexer_id", id)),
-    lastOfItsKind: !others.some((other) => indexerProtocol(other.protocol) === kind),
-  };
+  const resolve = (row: IndexersTable) => protocolOf(row).catch(() => null);
+  const protocol = await resolve(indexer);
+  let lastOfItsKind: boolean | null = null;
+  if (protocol && protocol !== "unknown") {
+    const others = await db.selectFrom("indexers").selectAll().where("enabled", "=", 1).where("id", "!=", id).execute();
+    lastOfItsKind = true;
+    for (const other of others) {
+      const replacement = await resolve(other);
+      // Undeclared transports are review-only. A read failure leaves the answer uncertain.
+      if (replacement === null) lastOfItsKind = null;
+      if (replacement === protocol) {
+        lastOfItsKind = false;
+        break;
+      }
+    }
+  }
+  return { enabled: indexer.enabled === 1, ...(await grabCounts(db, "indexer_id", id)), lastOfItsKind };
 }

@@ -33,6 +33,8 @@ export interface SearchIntent {
   absoluteEpisode?: number;
   ids?: { imdb?: string; tmdb?: string; tvdb?: string };
   categories?: number[];
+  /** Comic issue identifier: handed to issue-aware sources only, never folded into the text. */
+  issue?: string;
 }
 
 export interface PlannedQuery {
@@ -207,23 +209,37 @@ export class SearchPlanner implements IndexedReleaseSource {
       }
     }
 
+    // A provider can offer a dedicated mode without accepting free text in it.
+    // Keep ID-only lookups above, but never invent generic search support.
+    const supportsText = (mode: IndexerCapabilities["search"]) =>
+      mode.available && mode.params.includes("q");
+    const titleMode =
+      movie && supportsText(caps.movieSearch) ? "movie" :
+      tv && supportsText(caps.tvSearch) ? "tvsearch" :
+      intent.domain === "music" && supportsText(caps.musicSearch) ? "music" :
+      (intent.domain === "book" || intent.domain === "audiobook") && supportsText(caps.bookSearch) ? "book" :
+      supportsText(caps.search) ? "search" : null;
+
     // 2. canonical title query in the best available mode
     const titleQuery = (title: string): IndexerQuery => {
+      if (titleMode === "music" || titleMode === "book") return withCats({ mode: titleMode, q: title });
       if (tv && intent.absoluteEpisode !== undefined) {
         const q = `${title} ${String(intent.absoluteEpisode).padStart(3, "0")}`;
-        return withCats(caps.tvSearch.available && caps.tvSearch.params.includes("q") ? { mode: "tvsearch", q } : { mode: "search", q });
+        return withCats({ mode: titleMode === "tvsearch" ? "tvsearch" : "search", q });
       }
-      if (movie && caps.movieSearch.available && caps.movieSearch.params.includes("q")) {
+      if (titleMode === "movie") {
         return withCats({ mode: "movie", q: intent.year ? `${title} ${intent.year}` : title });
       }
-      if (tv && caps.tvSearch.available && caps.tvSearch.params.includes("q")) {
+      if (titleMode === "tvsearch") {
         const q: IndexerQuery = { mode: "tvsearch", q: title };
-        if (intent.season != null && caps.tvSearch.params.includes("season"))
-          q.season = intent.season;
-        if (intent.episode != null && caps.tvSearch.params.includes("ep")) q.ep = intent.episode;
-        // no structured season support → encode into the text query
-        if (intent.season != null && !caps.tvSearch.params.includes("season")) {
+        // Keep both coordinates together. A season-only search can bury the requested
+        // episode outside the first page, and an episode alone can hit every season.
+        if (intent.season != null && (!caps.tvSearch.params.includes("season") ||
+            (intent.episode != null && !caps.tvSearch.params.includes("ep")))) {
           q.q = `${title} ${sxxExx(intent.season, intent.episode)}`;
+        } else {
+          if (intent.season != null) q.season = intent.season;
+          if (intent.episode != null && caps.tvSearch.params.includes("ep")) q.ep = intent.episode;
         }
         return withCats(q);
       }
@@ -231,10 +247,11 @@ export class SearchPlanner implements IndexedReleaseSource {
       let q = title;
       if (movie && intent.year) q = `${title} ${intent.year}`;
       if (tv && intent.season != null) q = `${title} ${sxxExx(intent.season, intent.episode)}`;
-      return withCats({ mode: "search", q });
+      const issue = intent.domain === "comic" ? intent.issue?.trim() : undefined;
+      return withCats({ mode: "search", q, ...(issue ? { issue } : {}) });
     };
 
-    if ((caps.search.available || caps.movieSearch.available || caps.tvSearch.available) && (intent.absoluteEpisode === undefined || caps.search.available || caps.tvSearch.available && caps.tvSearch.params.includes("q"))) {
+    if (titleMode) {
       queries.push({ query: titleQuery(intent.title), strategy: "title" });
       const aliasLimit =
         intent.aliasQueryLimit === undefined || !Number.isFinite(intent.aliasQueryLimit)
@@ -467,7 +484,9 @@ export class SearchPlanner implements IndexedReleaseSource {
                 ? { ...release, protocol: "torrent" as const }
                 : indexer.protocol === "newznab"
                   ? { ...release, protocol: "usenet" as const }
-                  : release;
+                  : indexer.protocol === "getcomics"
+                    ? { ...release, protocol: "direct" as const }
+                    : release;
             const { group, isNewGroup } = deduper.add(normalized);
             (isNewGroup ? newGroups : updatedGroups).push(group);
           }

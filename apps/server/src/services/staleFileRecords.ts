@@ -76,6 +76,9 @@ export const BOOKKEEPING_FILE_ASSET_COLUMNS = [
   ["music_play_count_observations", "file_asset_id"],
   // FE063 is append-only only for an asset's lifetime; the import journal remains separate.
   ["video_file_release_claims", "file_asset_id"],
+  // Subtitle sweep order and the Wanted report's per-file rows; both cascade with the asset.
+  ["subtitle_search_state", "file_asset_id"],
+  ["subtitle_wanted", "file_asset_id"],
 ] as const;
 
 /** Immutable historical receipts, never current file use and never cascaded away. */

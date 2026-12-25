@@ -112,7 +112,7 @@ export function ShadowComparisonPage() {
         }}
       />
 
-      <section className="mt-4 rounded-panel border border-rule bg-raised p-4">
+      <section className="mt-4 border-t border-rule py-4">
         <SectionLabel>{t("shadow.compare.heading")}</SectionLabel>
         <p className="mt-1 max-w-4xl text-ui text-ink-3">
           {t("shadow.compare.intro")}
@@ -210,7 +210,7 @@ export function ShadowComparisonPage() {
             <Metric label={t("shadow.status.different")} value={report.counts.different_release} tone="warning" />
             <Metric label={t("shadow.metric.review")} value={reviewCount} tone={reviewCount > 0 ? "warning" : "neutral"} />
           </div>
-          <div className="mt-3 rounded-panel border border-rule bg-raised p-4">
+          <div className="mt-3 border-t border-rule py-4">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <SectionLabel>{t("shadow.evidence")}</SectionLabel>
@@ -279,7 +279,7 @@ function Metric({
   tone?: "success" | "warning" | "neutral";
 }) {
   return (
-    <div className="rounded-panel border border-rule bg-raised p-3">
+    <div className="border-t border-rule py-4">
       <p className="text-label uppercase tracking-label text-ink-3">{label}</p>
       <div className="mt-2 flex items-center justify-between">
         <span className="text-2xl">{value}</span>

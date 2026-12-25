@@ -7,6 +7,7 @@ import { NavidromeIntegrationEditor } from "../components/NavidromeIntegrationEd
 import { ReadingServerIntegrationEditor } from "../components/ReadingServerIntegrationEditor.js";
 import { withReadableQueryData } from "../lib/cached-read.js";
 import { DirtyFormActions } from "../components/DirtyFormActions.js";
+import { Tooltip } from "../components/ui/Tooltip.js";
 import { PlexLinkButton } from "../components/PlexLinkButton.js";
 import { LibretroBoxartToggle } from "../components/LibretroBoxartToggle.js";
 import { TraktPanel } from "../components/TraktPanel.js";
@@ -42,11 +43,13 @@ import { api } from "../lib/api.js";
 import { sweepLine, sweepSummary, type IntegrationSweepLine, type IntegrationTestResult } from "../lib/integration-sweep.js";
 import { formatDateTime } from "../lib/format.js";
 import { scanLine, type MediaServerScan } from "../lib/media-server-scan.js";
+import { CALIBRE_DEFAULT_MAX_MIB, CALIBRE_MAX_MIB, calibreLibraryChoices, calibreMaxMiB } from "../lib/calibre-handoff.js";
 import { issueTokenOnce } from "../lib/issued-token.js";
 import { useObserveMode } from "../lib/observe-mode.js";
 import { confirmDestructive } from "../components/ConfirmHost.js";
 import { useSettingsChangeReview } from "../components/SettingsChangeReview.js";
 import { useWorkspaceTab, WorkspacePanel, WorkspaceTabBar, type WorkspaceTab } from "../components/WorkspaceTabs.js";
+import { NOTIFICATION_FIELDS, NOTIFICATION_TARGET_CREATED_KEYS, type NotificationField, type NotificationKind } from "../lib/notification-fields.js";
 
 interface IntegrationRow {
   id: string;
@@ -60,6 +63,54 @@ interface IntegrationRow {
   status?: IntegrationStatus;
   /** ST079: the last scan Mediarr requested from this media server */
   lastScan?: MediaServerScan | null;
+  /** RomM: the last platform rescan Mediarr asked for and RomM's answer */
+  lastHandoff?: RommHandoff | null;
+}
+
+interface RommHandoff {
+  at: string;
+  state: "started" | "busy" | "no-worker" | "unsupported" | "no-matching-platform" | "failed";
+  platforms: string[];
+  unmatched: string[];
+  detail: string | null;
+}
+
+/** RomM: one plain sentence for the last handoff, and the platforms RomM did not know. */
+function RommHandoffLine({ integrationId, handoff, disabled, disabledReason }: { integrationId: string; handoff: RommHandoff | null | undefined; disabled: boolean; disabledReason: string }) {
+  const qc = useQueryClient();
+  const handOver = useMutation({
+    mutationFn: () => api<{ jobId: string; platforms: string[] }>(`/integrations/${integrationId}/romm/handoff`, { method: "POST" }),
+    onSettled: () => void qc.invalidateQueries({ queryKey: ["integrations"] }),
+  });
+  const when = handoff ? formatDateTime(handoff.at) : "";
+  const platforms = handoff?.platforms.join(", ") ?? "";
+  const sentence = !handoff
+    ? t("integrationsPage.rommNone")
+    : handoff.state === "started"
+      ? t("integrationsPage.rommStarted", { when, platforms })
+      : handoff.state === "busy"
+        ? t("integrationsPage.rommBusy", { when })
+        : handoff.state === "no-worker"
+          ? t("integrationsPage.rommNoWorker", { when })
+          : handoff.state === "unsupported"
+            ? t("integrationsPage.rommUnsupported", { when })
+            : handoff.state === "no-matching-platform"
+              ? t("integrationsPage.rommNoMatch", { when })
+              : t("integrationsPage.rommFailed", { when, detail: handoff.detail ?? "" });
+  const tone = !handoff || handoff.state === "started" ? "text-ink-3" : handoff.state === "failed" ? "text-danger" : "text-warning";
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <p className={`text-meta ${tone}`}>
+        {sentence}
+        {handoff && handoff.unmatched.length > 0 && <> {t("integrationsPage.rommUnmatched", { platforms: handoff.unmatched.join(", ") })}</>}
+      </p>
+      <Tooltip content={disabled ? disabledReason : undefined}><span className="inline-flex" tabIndex={disabled ? 0 : undefined}><Button onClick={() => handOver.mutate()} disabled={disabled || handOver.isPending}>
+        {handOver.isPending ? t("integrationsPage.rommHandingOff") : t("integrationsPage.rommHandoff")}
+      </Button></span></Tooltip>
+      {handOver.isSuccess && <p role="status" className="text-meta text-success">{t("integrationsPage.rommHandoffQueued", { platforms: handOver.data.platforms.join(", ") })}</p>}
+      {handOver.isError && <p role="alert" className="text-meta text-danger">{handOver.error.message}</p>}
+    </div>
+  );
 }
 
 /** The uniform per-integration status contract (TODO 318). */
@@ -80,10 +131,10 @@ const authLabel = (auth: IntegrationStatus["auth"]) =>
 function IntegrationStatusLine({ status }: { status: IntegrationStatus }) {
   const items: [string, string][] = [
     [t("ux.label.auth"), authLabel(status.auth)],
-    [t("ux.label.latency"), status.latencyMs === null ? "â€”" : `${status.latencyMs} ms`],
+    [t("ux.label.latency"), status.latencyMs === null ? "—" : `${status.latencyMs} ms`],
     [t("podcastDetailPage.lastSuccess"), status.lastSuccessAt ? formatDateTime(status.lastSuccessAt) : "never"],
     [t("residual.last_failure_3fec49"), status.lastFailureAt ? formatDateTime(status.lastFailureAt) : "none"],
-    [t("ux.label.capabilities"), status.capabilities.join(", ") || "â€”"],
+    [t("ux.label.capabilities"), status.capabilities.join(", ") || "—"],
   ];
   return (
     <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-meta">
@@ -97,13 +148,12 @@ function IntegrationStatusLine({ status }: { status: IntegrationStatus }) {
   );
 }
 
-type IntegrationKind = "seerr" | "tdarr" | "plex" | "jellyfin" | "emby" | "audiobookshelf" | "slskd" | "komga" | "kavita" | "navidrome" | "lastfm";
-type NotificationKind = "webhook" | "discord" | "slack" | "telegram" | "pushover" | "gotify" | "ntfy" | "smtp";
+type IntegrationKind = "seerr" | "tdarr" | "cross-seed" | "plex" | "jellyfin" | "emby" | "audiobookshelf" | "slskd" | "komga" | "kavita" | "navidrome" | "lastfm" | "romm" | "booklore" | "calibre";
 
 interface ProviderDescriptor {
   label: string;
   description: string;
-  credentialKey: "apiKey" | "token" | null;
+  credentialKey: "apiKey" | "token" | "password" | null;
   credentialLabel?: string;
   urlLabel?: string;
   supportsDetail: boolean;
@@ -115,6 +165,8 @@ const PROVIDERS: Record<IntegrationKind, ProviderDescriptor> = {
   navidrome: { label: "Navidrome", get description() { return t("musicCountConfig.description"); }, credentialKey: "apiKey", supportsDetail: false },
   komga: { label: "Komga", get description() { return t("readerConfig.komgaDescription"); }, credentialKey: "apiKey", supportsDetail: false },
   kavita: { label: "Kavita", get description() { return t("readerConfig.kavitaDescription"); }, credentialKey: "apiKey", supportsDetail: false },
+  booklore: { label: "BookLore", get description() { return t("readerRefresh.bookloreDescription"); }, credentialKey: "apiKey", get credentialLabel() { return t("readerRefresh.bookloreToken"); }, supportsDetail: true },
+  calibre: { label: "Calibre", get description() { return t("calibreHandoff.description"); }, credentialKey: "password", get credentialLabel() { return t("calibreHandoff.password"); }, get urlLabel() { return t("calibreHandoff.url"); }, supportsDetail: true },
   seerr: {
     get label() { return t("integrationsPage.seerr"); },
     get description() { return t("integrationsPage.requestIntakeAndReconciliationWithout"); },
@@ -125,6 +177,13 @@ const PROVIDERS: Record<IntegrationKind, ProviderDescriptor> = {
   tdarr: {
     get label() { return t("integrationsPage.tdarr"); },
     get description() { return t("integrationsPage.postProcessingAndRepresentationGeneratio"); },
+    credentialKey: "apiKey",
+    get credentialLabel() { return t("integrationsPage.apiKey"); },
+    supportsDetail: true,
+  },
+  "cross-seed": {
+    get label() { return t("integrationsPage.crossSeed"); },
+    get description() { return t("integrationsPage.crossSeedDescription"); },
     credentialKey: "apiKey",
     get credentialLabel() { return t("integrationsPage.apiKey"); },
     supportsDetail: true,
@@ -160,6 +219,13 @@ const PROVIDERS: Record<IntegrationKind, ProviderDescriptor> = {
     get credentialLabel() { return t("integrationsPage.apiKey"); },
     supportsDetail: true,
   },
+  romm: {
+    label: "RomM",
+    get description() { return t("integrationsPage.rommDescription"); },
+    credentialKey: "apiKey",
+    get credentialLabel() { return t("integrationsPage.rommToken"); },
+    supportsDetail: false,
+  },
   slskd: {
     label: "slskd / Soulseek",
     get description() { return t("integrationsPage.peerSearchAndIsolatedDownload"); },
@@ -169,11 +235,11 @@ const PROVIDERS: Record<IntegrationKind, ProviderDescriptor> = {
   },
 };
 
-const CONNECTION_KINDS = ["seerr", "tdarr", "slskd"] as const satisfies readonly IntegrationKind[];
+const CONNECTION_KINDS = ["seerr", "tdarr", "cross-seed", "slskd", "romm"] as const satisfies readonly IntegrationKind[];
 const MEDIA_SERVER_KINDS = ["plex", "jellyfin", "emby"] as const satisfies readonly IntegrationKind[];
 const LISTENING_SERVER_KINDS = ["lastfm"] as const satisfies readonly IntegrationKind[];
 const MUSIC_COUNT_SERVER_KINDS = ["navidrome"] as const satisfies readonly IntegrationKind[];
-const READING_SERVER_KINDS = ["komga", "kavita"] as const satisfies readonly IntegrationKind[];
+const READING_SERVER_KINDS = ["komga", "kavita", "booklore", "calibre"] as const satisfies readonly IntegrationKind[];
 const PUBLISHER_KINDS = ["audiobookshelf"] as const satisfies readonly IntegrationKind[];
 
 function textSetting(settings: Record<string, unknown>, key: string): string {
@@ -200,7 +266,13 @@ interface EditorDraft {
   mediarrPath: string;
   externalPath: string;
   remotePrefix: string;
+  /** slskd: take the key an administrator prepared on the server */
+  preparedKey: boolean;
   localPrefix: string;
+  /** Calibre: Content Server user (Basic auth), upload size cap and the owner's opt-in */
+  username: string;
+  maxSizeMiB: string;
+  addAfterImport: boolean;
   /** Tdarr secondary representation (TODO 49) */
   secondary: { libraryId: string; slotKey: string; stageDir: string; tdarrStageDir: string; outputDir: string; auto: boolean;
   };
@@ -235,13 +307,17 @@ function draftFor(kind: IntegrationKind, row?: IntegrationRow): EditorDraft {
         : typeof mapping.serverPath === "string"
           ? mapping.serverPath
           : "",
+    preparedKey: false,
     remotePrefix: typeof mapping.remotePrefix === "string" ? mapping.remotePrefix : "",
     localPrefix: typeof mapping.localPrefix === "string" ? mapping.localPrefix : "",
+    username: textSetting(row?.settings ?? {}, "username"),
+    maxSizeMiB: typeof row?.settings.maxSizeMiB === "number" ? String(row.settings.maxSizeMiB) : String(CALIBRE_DEFAULT_MAX_MIB),
+    addAfterImport: row?.settings.addAfterImport === true,
     secondary: secondaryDraft(row?.settings ?? {}),
   };
 }
 
-type IntegrationEditorProps = { kind: IntegrationKind; row?: IntegrationRow; effectsDisabled: boolean; disabledReason: string; onDone?: () => void; onProtectedChange?: (protectedState: boolean) => void };
+type IntegrationEditorProps = { kind: IntegrationKind; row?: IntegrationRow; effectsDisabled: boolean; disabledReason: string; onDone?: () => void; onProtectedChange?: (protectedState: boolean) => void; preparePlex?: boolean };
 function IntegrationEditor(props: IntegrationEditorProps) {
   if (props.kind === "lastfm") return <LastFmIntegrationEditor {...props} />;
   if (props.kind === "navidrome") return <NavidromeIntegrationEditor {...props} />;
@@ -255,13 +331,8 @@ function GenericIntegrationEditor({
   effectsDisabled,
   disabledReason,
   onDone,
-}: {
-  kind: IntegrationKind;
-  row?: IntegrationRow;
-  effectsDisabled: boolean;
-  disabledReason: string;
-  onDone?: () => void;
-}) {
+  preparePlex,
+}: IntegrationEditorProps) {
   const descriptor = PROVIDERS[kind];
   const qc = useQueryClient();
   const [draft, setDraft] = useState<EditorDraft>(() => draftFor(kind, row));
@@ -269,7 +340,26 @@ function GenericIntegrationEditor({
   const editing = Boolean(row);
   const mediaServer = (MEDIA_SERVER_KINDS as readonly IntegrationKind[]).includes(kind);
   const canPreview = mediaServer && !editing;
-  const previewFieldsDisabled = effectsDisabled && !canPreview;
+  const canPrepare = preparePlex && kind === "plex" && !editing;
+  const [verifiedPaths, setVerifiedPaths] = useState<{ mediarrPath: string; serverPath: string }[]>([]);
+  const prepare = useMutation({
+    retry: false,
+    gcTime: 0,
+    mutationFn: async () => {
+      if (!canPrepare || !verifiedPaths.length) throw new Error(t("integrationsPage.plexPreparationFailed"));
+      return api<{ id: string; backup: string }>("/migration/daily-services", {
+        method: "POST",
+        body: JSON.stringify({ kind: "plex", url: draft.url.trim(), token: draft.credential.trim(), pathMappings: verifiedPaths }),
+      });
+    },
+    onSuccess: async () => {
+      setVerifiedPaths([]);
+      setDraft(draftFor(kind));
+      preview.reset();
+      await qc.invalidateQueries({ queryKey: ["integrations"] });
+    },
+  });
+  const previewFieldsDisabled = (effectsDisabled && !canPreview) || prepare.isPending;
   const hasLocalPath = Boolean(draft.mediarrPath.trim());
   const hasServerPath = Boolean(draft.externalPath.trim());
   const preview = useMutation({
@@ -289,6 +379,8 @@ function GenericIntegrationEditor({
   });
   const set = <K extends keyof EditorDraft>(key: K, value: EditorDraft[K]) => {
     if (key === "url" || key === "credential" || key === "mediarrPath" || key === "externalPath") preview.reset();
+    if (key === "url" || key === "credential") setVerifiedPaths([]);
+    prepare.reset();
     setDraft((current) => ({ ...current, [key]: value }));
   };
 
@@ -317,6 +409,19 @@ function GenericIntegrationEditor({
       if (kind === "audiobookshelf") {
         settings.pathMappings = [{ mediarrPath: draft.mediarrPath.trim(), absPath: draft.externalPath.trim() }, ...(Array.isArray(row?.settings.pathMappings) ? row.settings.pathMappings.slice(1) : [])];
       }
+      if (kind === "calibre") {
+        // the library id stays blank for the server's default library
+        settings.username = draft.username.trim();
+        settings.libraryId = draft.libraryId.trim();
+        settings.maxSizeMiB = calibreMaxMiB(draft.maxSizeMiB) ?? CALIBRE_DEFAULT_MAX_MIB;
+        settings.addAfterImport = draft.addAfterImport;
+      }
+      if (kind === "booklore") {
+        // optional: how BookLore sees Mediarr's library, so the refresh finds the right library
+        if (draft.mediarrPath.trim() && draft.externalPath.trim())
+          settings.pathMappings = [{ mediarrPath: draft.mediarrPath.trim(), serverPath: draft.externalPath.trim() }];
+        else settings.pathMappings = [];
+      }
       if (mediaServer) {
         // optional: how the server sees Mediarr's library, for the drift check (TODO 339)
         const stored = Array.isArray(row?.settings.pathMappings) ? row.settings.pathMappings : null;
@@ -327,7 +432,10 @@ function GenericIntegrationEditor({
       if (kind === "slskd") {
         settings.pathMappings = [{ remotePrefix: draft.remotePrefix.trim(), localPrefix: draft.localPrefix.trim() }, ...(Array.isArray(row?.settings.pathMappings) ? row.settings.pathMappings.slice(1) : [])];
       }
-      const payload = { name: draft.name.trim(), settings, enabled: draft.enabled };
+      const payload = {
+        name: draft.name.trim(), settings, enabled: draft.enabled,
+        ...(kind === "slskd" && draft.preparedKey ? { preparedAccount: true as const } : {}),
+      };
       return api(editing ? `/integrations/${row!.id}` : "/integrations", {
         method: editing ? "PUT" : "POST",
         body: JSON.stringify(editing ? payload : { kind, ...payload }),
@@ -347,7 +455,16 @@ function GenericIntegrationEditor({
     ? !draft.mediarrPath.trim() || !draft.externalPath.trim()
     : kind === "slskd"
       ? !draft.remotePrefix.trim() || !draft.localPrefix.trim()
-      : mediaServer && hasLocalPath !== hasServerPath;
+      : kind === "calibre"
+        ? calibreMaxMiB(draft.maxSizeMiB) === null
+        : (mediaServer || kind === "booklore") && hasLocalPath !== hasServerPath;
+  const calibreLibraries = useQuery({
+    queryKey: ["integration-detail", row?.id],
+    queryFn: () => api<Record<string, unknown>>(`/integrations/${row!.id}/detail`),
+    enabled: kind === "calibre" && Boolean(row),
+    retry: false,
+  });
+  const calibreChoices = calibreLibraryChoices(calibreLibraries.data);
 
   return (
     <form
@@ -426,6 +543,45 @@ function GenericIntegrationEditor({
           </FormField>
         </div>
       )}
+      {kind === "calibre" && (
+        <div className="grid gap-3 md:grid-cols-2">
+          <p className="text-meta text-ink-3 md:col-span-2">{t("calibreHandoff.help")}</p>
+          <FormField label={t("calibreHandoff.username")} htmlFor={`${row?.id ?? kind}-username`} hint={t("calibreHandoff.usernameHint")}>
+            <TextInput id={`${row?.id ?? kind}-username`} autoComplete="off" value={draft.username} onChange={(event) => set("username", event.target.value)} disabled={effectsDisabled} />
+          </FormField>
+          <FormField label={t("calibreHandoff.library")} htmlFor={`${row?.id ?? kind}-calibre-library`} hint={calibreChoices ? t("calibreHandoff.libraryHint") : t("calibreHandoff.libraryHintUnsaved")}>
+            {calibreChoices ? (
+              <SelectInput id={`${row?.id ?? kind}-calibre-library`} value={draft.libraryId} onChange={(event) => set("libraryId", event.target.value)} disabled={effectsDisabled}>
+                <option value="">{t("calibreHandoff.defaultLibrary")}</option>
+                {draft.libraryId && !calibreChoices.some((library) => library.id === draft.libraryId) && <option value={draft.libraryId}>{draft.libraryId}</option>}
+                {calibreChoices.map((library) => <option key={library.id} value={library.id}>{library.default ? t("calibreHandoff.libraryIsDefault", { name: library.name }) : library.name}</option>)}
+              </SelectInput>
+            ) : (
+              <TextInput id={`${row?.id ?? kind}-calibre-library`} value={draft.libraryId} onChange={(event) => set("libraryId", event.target.value)} disabled={effectsDisabled} />
+            )}
+          </FormField>
+          <FormField label={t("calibreHandoff.maxSize")} htmlFor={`${row?.id ?? kind}-calibre-max`} hint={t("calibreHandoff.maxSizeHint", { max: CALIBRE_MAX_MIB })}>
+            <TextInput id={`${row?.id ?? kind}-calibre-max`} type="number" min={1} max={CALIBRE_MAX_MIB} step={1} value={draft.maxSizeMiB} onChange={(event) => set("maxSizeMiB", event.target.value)} disabled={effectsDisabled} />
+          </FormField>
+          <div className="grid gap-1 md:col-span-2">
+            <Toggle id={`${row?.id ?? kind}-calibre-add`} label={t("calibreHandoff.toggle")} checked={draft.addAfterImport} onChange={(value) => set("addAfterImport", value)} disabled={effectsDisabled} />
+            <p className="text-meta text-ink-3">{t("calibreHandoff.toggleHint")}</p>
+          </div>
+          {mappingMissing && <p className="text-meta text-warning md:col-span-2">{t("calibreHandoff.maxSizeInvalid", { max: CALIBRE_MAX_MIB })}</p>}
+        </div>
+      )}
+      {kind === "booklore" && (
+        <div className="grid gap-3 md:grid-cols-2">
+          <p className="text-meta text-ink-3 md:col-span-2">{t("readerRefresh.bookloreHelp")}</p>
+          <FormField label={t("integrationsPage.mediarrPathOptional")} htmlFor={`${row?.id ?? kind}-mediarr-path`} hint={t("readerRefresh.mappingHint")}>
+            <TextInput id={`${row?.id ?? kind}-mediarr-path`} value={draft.mediarrPath} onChange={(event) => set("mediarrPath", event.target.value)} placeholder="/media/books" disabled={effectsDisabled} />
+          </FormField>
+          <FormField label={t("integrationsPage.pathOptional", { label: descriptor.label })} htmlFor={`${row?.id ?? kind}-external-path`} hint={t("integrationsPage.theSameFolderAsThe")}>
+            <TextInput id={`${row?.id ?? kind}-external-path`} value={draft.externalPath} onChange={(event) => set("externalPath", event.target.value)} placeholder="/books" disabled={effectsDisabled} />
+          </FormField>
+          {mappingMissing && <p className="text-meta text-warning md:col-span-2">{t("integrationsPage.pathPairRequired")}</p>}
+        </div>
+      )}
       {kind === "slskd" && (
         <div className="grid gap-3 md:grid-cols-2">
           <FormField label={t("integrationsPage.slskdCompletedPath")} htmlFor={`${row?.id ?? kind}-remote`} hint={t("integrationsPage.prefixReportedBySlskdAfter")}>
@@ -434,6 +590,7 @@ function GenericIntegrationEditor({
           <FormField label={t("integrationsPage.mediarrVisiblePath")} htmlFor={`${row?.id ?? kind}-local`} hint={t("integrationsPage.theExactSameDirectoryAs")}>
             <TextInput id={`${row?.id ?? kind}-local`} value={draft.localPrefix} onChange={(event) => set("localPrefix", event.target.value)} placeholder="/downloads/slskd" disabled={effectsDisabled} />
           </FormField>
+          <Toggle id={`${row?.id ?? kind}-prepared`} label={t("integrationsPage.preparedKey")} checked={draft.preparedKey} onChange={(value) => set("preparedKey", value)} disabled={effectsDisabled} />
         </div>
       )}
 
@@ -460,11 +617,32 @@ function GenericIntegrationEditor({
           )}
         </div>
       )}
-      {effectsDisabled && <p className="text-meta text-warning">{disabledReason}</p>}
+      {canPrepare ? <div className="space-y-2 text-meta">
+        <p>{t("integrationsPage.plexPreparation")}</p>
+        <Button type="button" disabled={prepare.isPending || verifiedPaths.length >= 12 ||
+          !hasServerPath || !hasLocalPath ||
+          !preview.data?.roots.some(root => root.path === draft.mediarrPath.trim() && root.state === "covered") ||
+          verifiedPaths.some(pair => pair.mediarrPath === draft.mediarrPath.trim() || pair.serverPath === draft.externalPath.trim())}
+          onClick={() => {
+            setVerifiedPaths([...verifiedPaths, { mediarrPath: draft.mediarrPath.trim(), serverPath: draft.externalPath.trim() }]);
+            setDraft({ ...draft, mediarrPath: "", externalPath: "" });
+            preview.reset();
+          }}>{t("integrationsPage.plexIncludePath")}</Button>
+        {verifiedPaths.map(pair => <div key={pair.mediarrPath} className="flex flex-wrap items-center gap-2">
+          <span className="min-w-0 break-all">{pair.mediarrPath} → {pair.serverPath}</span>
+          <Button type="button" variant="ghost" disabled={prepare.isPending}
+            onClick={() => setVerifiedPaths(verifiedPaths.filter(item => item !== pair))}>{t("integrationsPage.plexOmitPath")}</Button>
+        </div>)}
+        <Button type="button" variant="primary"
+          disabled={!verifiedPaths.length || prepare.isPending || preview.isPending || hasLocalPath || hasServerPath}
+          onClick={() => prepare.mutate()}>{t("integrationsPage.plexPrepare")}</Button>
+        {prepare.isError && <p role="alert">{t("integrationsPage.plexPreparationFailed")}</p>}
+      </div> : effectsDisabled && <p className="text-meta text-warning">{disabledReason}</p>}
+      {prepare.isSuccess && <p role="status">{t("integrationsPage.plexPrepared", { backup: prepare.data.backup })}</p>}
       {save.isError && (
         <p role="alert" className="text-meta text-danger">{save.error.message}</p>
       )}
-      <DirtyFormActions dirty={JSON.stringify(draft) !== actionBaseline} revision={JSON.stringify(draft)} busy={save.isPending} label={draft.name.trim() || descriptor.label} {...(!editing ? { onCancel: () => { setDraft(draftFor(kind)); save.reset(); preview.reset(); } } : {})} className="flex flex-wrap gap-2">
+      <DirtyFormActions dirty={JSON.stringify(draft) !== actionBaseline} revision={JSON.stringify(draft)} busy={save.isPending || prepare.isPending} label={draft.name.trim() || descriptor.label} {...(!editing ? { onCancel: () => { setDraft(draftFor(kind)); setVerifiedPaths([]); prepare.reset(); save.reset(); preview.reset(); } } : {})} className="flex flex-wrap gap-2">
         <Button type="submit" variant="primary" disabled={effectsDisabled || save.isPending || !draft.name.trim() || !draft.url.trim() || mappingMissing} title={effectsDisabled ? disabledReason : undefined}>
           {save.isPending ? t("integrationsPage.saving") : editing ? t("integrationsPage.save", { label: descriptor.label }) : t("integrationsPage.add", { label: descriptor.label })}
         </Button>
@@ -512,6 +690,29 @@ function DetailPanel({ kind, data }: { kind: IntegrationKind; data: Record<strin
         ))}
         {data.nodes.length === 0 && (
           <p className="text-meta text-ink-3">{t("integrationsPage.noTdarrNodesReported")}</p>
+        )}
+      </div>
+    );
+  }
+  if (Array.isArray(data.notifications)) {
+    const outcomes: Record<string, string> = {
+      queued: t("integrationsPage.crossSeedOutcome.queued"),
+      rejected: t("integrationsPage.crossSeedOutcome.rejected"),
+      unauthorized: t("integrationsPage.crossSeedOutcome.unauthorized"),
+    };
+    return (
+      <div className="mt-3">
+        {(data.notifications as { at?: unknown; outcome?: unknown; infoHash?: unknown }[]).slice(0, 10).map((item, index) => (
+          <LedgerRow key={index}>
+            <span className="text-ui">{outcomes[String(item.outcome)] ?? String(item.outcome)}</span>
+            <span className="text-meta text-ink-3">
+              {typeof item.infoHash === "string" ? `${item.infoHash.slice(0, 12)}…` : ""}
+              {typeof item.at === "string" ? ` · ${formatDateTime(item.at)}` : ""}
+            </span>
+          </LedgerRow>
+        ))}
+        {data.notifications.length === 0 && (
+          <p className="text-meta text-ink-3">{t("integrationsPage.noCrossSeedNotifications")}</p>
         )}
       </div>
     );
@@ -585,7 +786,7 @@ function IntegrationCard({ row, effectsDisabled, disabledReason }: { row: Integr
   const scan = scanLine(row.lastScan, formatDateTime);
 
   return (
-    <Panel title={`${descriptor.label} Â· ${row.name}`} description={descriptor.description}>
+    <Panel title={`${descriptor.label} · ${row.name}`} description={descriptor.description}>
       <div className="flex flex-wrap items-center gap-2">
         <StateChip tone={!row.enabled ? "neutral" : health?.ok ? "success" : health ? "danger" : "neutral"}>
           {!row.enabled ? t("integrationsPage.disabled") : health?.ok ? t("integrationsPage.connected") : status?.state === "auth-failed" ? t("integrationsPage.authFailed") : health ? t("integrationsPage.failing") : t("integrationsPage.untested")}
@@ -613,6 +814,7 @@ function IntegrationCard({ row, effectsDisabled, disabledReason }: { row: Integr
         return !editing && !readerProtected && state?.status === "success" && !state.isInvalidated && state.data?.integrations.some(item => item.id === row.id && item.kind === row.kind && item.enabled) === true;
       }} />}
       {status && <IntegrationStatusLine status={status} />}
+      {row.kind === "romm" && row.enabled && <RommHandoffLine integrationId={row.id} handoff={row.lastHandoff} disabled={actionDisabled} disabledReason={disabledReason} />}
       {scan && (
         <p className={`mt-2 text-meta ${scan.tone === "danger" ? "text-danger" : scan.tone === "warning" ? "text-warning" : "text-ink-3"}`}>
           {scan.text}
@@ -658,8 +860,10 @@ function IntegrationGroup({
   rows,
   effectsDisabled,
   disabledReason,
+  preparePlex = false,
 }: {
   title: string;
+  preparePlex?: boolean;
   description: string;
   kinds: readonly IntegrationKind[];
   rows: IntegrationRow[];
@@ -689,7 +893,7 @@ function IntegrationGroup({
             </SelectInput>
           </FormField>
         </div>
-        <IntegrationEditor key={kind} kind={kind} effectsDisabled={effectsDisabled} disabledReason={disabledReason} onProtectedChange={setReaderProtected} />
+        <IntegrationEditor key={kind} kind={kind} effectsDisabled={effectsDisabled} disabledReason={disabledReason} preparePlex={preparePlex} onProtectedChange={setReaderProtected} />
       </Panel>
     </section>
   );
@@ -714,47 +918,19 @@ function SeerrPersonaSetup({ effectsDisabled, disabledReason }: { effectsDisable
   );
 }
 
-interface NotificationField {
-  key: string;
-  label: string;
-  type?: "text" | "password" | "url" | "number" | "email";
-  placeholder?: string;
-  required?: boolean;
+function notificationKindLabel(kind: NotificationKind): string {
+  switch (kind) {
+    case "smtp": return t("integrationsPage.emailSmtp");
+    case "arr-webhook": return t("integrationsPage.arrWebhook");
+    case "notifiarr": return "Notifiarr";
+    case "apprise": return "Apprise";
+    case "pushbullet": return "Pushbullet";
+    case "join": return "Join";
+    case "signal": return "Signal";
+    case "custom-script": return t("integrationsPage.customScript");
+    default: return kind;
+  }
 }
-
-const NOTIFICATION_FIELDS: Record<NotificationKind, readonly NotificationField[]> = {
-  webhook: [
-    { key: "url", get label() { return t("integrationsPage.webhookUrl"); }, type: "url", required: true, placeholder: "https://â€¦" },
-    { key: "authorizationHeader", get label() { return t("integrationsPage.authorizationHeader"); }, type: "password", get placeholder() { return t("integrationsPage.optionalEGBearer"); } },
-  ],
-  discord: [{ key: "webhookUrl", get label() { return t("integrationsPage.discordWebhookUrl"); }, type: "password", required: true }],
-  slack: [{ key: "webhookUrl", get label() { return t("integrationsPage.slackWebhookUrl"); }, type: "password", required: true }],
-  telegram: [
-    { key: "botToken", get label() { return t("integrationsPage.botToken"); }, type: "password", required: true },
-    { key: "chatId", get label() { return t("integrationsPage.chatId"); }, required: true },
-  ],
-  pushover: [
-    { key: "appToken", get label() { return t("integrationsPage.applicationToken"); }, type: "password", required: true },
-    { key: "userKey", get label() { return t("integrationsPage.userGroupKey"); }, type: "password", required: true },
-  ],
-  gotify: [
-    { key: "url", get label() { return t("integrationsPage.gotifyUrl"); }, type: "url", required: true, placeholder: "https://gotify.example" },
-    { key: "appToken", get label() { return t("integrationsPage.applicationToken"); }, type: "password", required: true },
-  ],
-  ntfy: [
-    { key: "url", label: "ntfy server URL", type: "url", required: true, placeholder: "https://ntfy.sh" },
-    { key: "topic", get label() { return t("integrationsPage.topic"); }, required: true },
-    { key: "authorizationHeader", get label() { return t("integrationsPage.authorizationHeader"); }, type: "password", get placeholder() { return t("integrationsPage.optional"); } },
-  ],
-  smtp: [
-    { key: "host", get label() { return t("integrationsPage.smtpHost"); }, required: true },
-    { key: "port", get label() { return t("integrationsPage.port"); }, type: "number", placeholder: "587" },
-    { key: "user", get label() { return t("integrationsPage.username"); } },
-    { key: "pass", get label() { return t("integrationsPage.password"); }, type: "password" },
-    { key: "from", get label() { return t("integrationsPage.fromAddress"); }, type: "email", required: true },
-    { key: "to", get label() { return t("integrationsPage.toAddress"); }, type: "email", required: true },
-  ],
-};
 
 function NotificationTargetCreate({ effectsDisabled, disabledReason }: { effectsDisabled: boolean; disabledReason: string;
 }) {
@@ -774,7 +950,7 @@ function NotificationTargetCreate({ effectsDisabled, disabledReason }: { effects
       setKind("webhook");
       setSecure(false);
       setFormGeneration((value) => value + 1);
-      void qc.invalidateQueries({ queryKey: ["notification-targets"] });
+      for (const queryKey of NOTIFICATION_TARGET_CREATED_KEYS) void qc.invalidateQueries({ queryKey });
     },
   });
   const sensitiveField = (key: string, type?: NotificationField["type"]) =>
@@ -818,7 +994,7 @@ function NotificationTargetCreate({ effectsDisabled, disabledReason }: { effects
       if (!name.trim()) return;
           const settings: Record<string, unknown> = {};
           for (const field of NOTIFICATION_FIELDS[kind]) {
-            const raw = (fieldValues[field.key] ?? "").trim();
+            const raw = (fieldValues[field.key] ?? field.options?.[0]?.value ?? "").trim();
             if (!raw) continue;
             settings[field.key] = field.type === "number" ? Number(raw) : raw;
           }
@@ -859,7 +1035,7 @@ function NotificationTargetCreate({ effectsDisabled, disabledReason }: { effects
                 setFieldValues({});
               }} disabled={effectsDisabled}>
               {(Object.keys(NOTIFICATION_FIELDS) as NotificationKind[]).map((candidate) => (
-                <option key={candidate} value={candidate}>{candidate === "smtp" ? t("integrationsPage.emailSmtp") : candidate}</option>))}
+                <option key={candidate} value={candidate}>{notificationKindLabel(candidate)}</option>))}
             </SelectInput>
           </FormField>
           <FormField label={t("integrationsPage.name")} htmlFor="notification-name">
@@ -872,11 +1048,20 @@ function NotificationTargetCreate({ effectsDisabled, disabledReason }: { effects
         <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
           {NOTIFICATION_FIELDS[kind].map((field) => (
             <FormField key={field.key} label={field.label} htmlFor={`notification-${field.key}`}>
+              {field.options ? (
+                <SelectInput id={`notification-${field.key}`} name={field.key}
+                  value={fieldValues[field.key] ?? field.options[0]!.value}
+                  onChange={(event) => setFieldValues((current) => ({ ...current, [field.key]: event.target.value }))}
+                  disabled={effectsDisabled}>
+                  {field.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </SelectInput>
+              ) : (
               <TextInput id={`notification-${field.key}`} name={field.key}
                 value={fieldValues[field.key] ?? ""}
                 onChange={(event) =>
                   setFieldValues((current) => ({ ...current, [field.key]: event.target.value }))
                 } type={field.type ?? "text"} placeholder={field.placeholder} required={field.required} autoComplete={field.type === "password" ? "off" : undefined} disabled={effectsDisabled} />
+              )}
             </FormField>
           ))}
         </div>
@@ -922,7 +1107,7 @@ function TestAllIntegrations({ rows, disabled, disabledReason }: { rows: Integra
   });
   if (rows.length === 0) return null;
   return (
-    <div className="rounded-panel border border-rule bg-raised p-4">
+    <div className="border-t border-rule py-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-meta text-ink-3">{t("integrationSweep.hint")}</p>
         <Button onClick={() => sweep.mutate()} disabled={disabled || sweep.isPending}>
@@ -953,6 +1138,42 @@ function TestAllIntegrations({ rows, disabled, disabledReason }: { rows: Integra
       )}
     </div>
   );
+}
+
+function LocalPlexSetup() {
+  const qc = useQueryClient();
+  type Review = { revision: string; origin: string; pathMappings: { mediarrPath: string; serverPath: string }[] };
+  const preview = useMutation({
+    retry: false,
+    mutationFn: () => api<{ review: Review | null }>("/migration/daily-services/plex"),
+  });
+  const save = useMutation({
+    retry: false,
+    mutationFn: (revision: string) => api("/migration/daily-services", {
+      method: "POST",
+      body: JSON.stringify({ kind: "local-plex", expectedRevision: revision, confirm: true }),
+    }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["integrations"] }),
+  });
+  const review = preview.data?.review;
+  return <details className="mb-4 space-y-3 rounded-panel border border-rule p-4 text-ui">
+    <summary className="cursor-pointer font-medium">{t("integrationsPage.plexLocal")}</summary>
+    <p>{t("integrationsPage.plexLocalHint")}</p>
+    <Button type="button" disabled={save.isPending || preview.isPending} onClick={() => {
+      save.reset();
+      preview.mutate();
+    }}>{t("integrationsPage.plexLocalReview")}</Button>
+    {preview.isSuccess && !review && <p role="status">{t("integrationsPage.plexLocalMissing")}</p>}
+    {review && <div className="space-y-2">
+      <p className="font-medium">{review.origin}</p>
+      {review.pathMappings.map(pair => <p key={pair.mediarrPath} className="break-all text-meta">
+        {pair.mediarrPath} → {pair.serverPath}
+      </p>)}
+      <Button type="button" variant="primary" disabled={!save.isIdle || preview.isPending}
+        onClick={() => save.mutate(review.revision)}>{t("integrationsPage.plexPrepare")}</Button>
+    </div>}
+    {(preview.isError || save.isError) && <p role="alert">{t("integrationsPage.plexPreparationFailed")}</p>}
+  </details>;
 }
 
 export function IntegrationsPage() {
@@ -1057,7 +1278,11 @@ export function IntegrationsPage() {
       <WorkspacePanel id="servers" active={activeTab}>
         <div className="space-y-8 pt-2">
           <section id="media-servers" className="scroll-mt-6">
-            <IntegrationGroup title={t("integrationsPage.mediaServers")} description={t("integrationsPage.connectPlexJellyfinOrEmby")} kinds={MEDIA_SERVER_KINDS} rows={groups.mediaServers} effectsDisabled={integrationEffectsDisabled} disabledReason={integrationDisabledReason} />
+            {isAdmin && observe.observing && observe.data?.takeoverMode === "observe" &&
+              integrationsRead.isSuccess && !groups.mediaServers.some(row => row.kind === "plex") &&
+              <LocalPlexSetup key={session.data?.user.id} />}
+            <IntegrationGroup title={t("integrationsPage.mediaServers")} description={t("integrationsPage.connectPlexJellyfinOrEmby")} kinds={MEDIA_SERVER_KINDS} rows={groups.mediaServers} effectsDisabled={integrationEffectsDisabled} disabledReason={integrationDisabledReason}
+              preparePlex={isAdmin && observe.observing && observe.data?.takeoverMode === "observe" && integrationsRead.isSuccess && !groups.mediaServers.some(row => row.kind === "plex")} />
             <MediaServerInsights servers={groups.mediaServers} />
           </section>
           <DisclosureSection

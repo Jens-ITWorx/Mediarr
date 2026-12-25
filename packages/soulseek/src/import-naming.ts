@@ -3,7 +3,7 @@ import { isPostgresDb, sql, type Db } from "@mediarr/database";
 import { DEFAULT_TEMPLATES, NamingEngine } from "@mediarr/naming";
 import { readMusicImportEditionName } from "./edition-naming.js";
 
-const keys = ["artistFolder", "albumFolder", "trackFile"] as const;
+const keys = ["artistFolder", "albumFolder", "trackFile", "multiDiscTrackFile"] as const;
 export type MusicImportTemplates = Record<(typeof keys)[number], string>;
 export class MusicImportNamingError extends Error {}
 const template = z
@@ -31,12 +31,13 @@ export async function readMusicImportTemplates(db: Db): Promise<MusicImportTempl
       "in",
       keys.map((key) => `naming.${key}`)
     )
-    .limit(4)
+    .limit(keys.length + 1)
     .execute();
   const result: MusicImportTemplates = {
     artistFolder: DEFAULT_TEMPLATES.artistFolder,
     albumFolder: DEFAULT_TEMPLATES.albumFolder,
     trackFile: DEFAULT_TEMPLATES.trackFile,
+    multiDiscTrackFile: DEFAULT_TEMPLATES.multiDiscTrackFile,
   };
   if (rows.length > keys.length) throw new MusicImportNamingError("Music naming requires review");
   for (const key of keys) {

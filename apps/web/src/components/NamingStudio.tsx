@@ -24,6 +24,7 @@ const NAMING_FIELDS = () => [
   ["artistFolder", t("residual.music_artist_folder_f8dd98"), "music"],
   ["albumFolder", t("residual.music_album_folder_925542"), "music"],
   ["trackFile", t("residual.music_track_filename_5a8d89"), "music"],
+  ["multiDiscTrackFile", t("namingMultiDisc.trackFile"), "music"],
   ["authorFolder", t("residual.book_author_folder_ad338a"), "book"],
   ["bookFile", t("residual.book_filename_77382b"), "book"],
 ] as const;
@@ -73,7 +74,7 @@ function musicNamingProjection(
   template: string
 ) {
   return JSON.stringify(
-    ["artistFolder", "albumFolder", "trackFile"].map((name) =>
+    ["artistFolder", "albumFolder", "trackFile", "multiDiscTrackFile"].map((name) =>
       name === key ? template : namingValue(name as NamingKey, templates, {})
     )
   );
@@ -269,7 +270,7 @@ export function NamingStudio() {
   return (
     <section
       id="media-management"
-      className="mt-3 scroll-mt-6 rounded-panel border border-rule bg-raised p-3"
+      className="mt-3 scroll-mt-6 border-t border-rule py-4"
     >
       <SectionLabel as="h2">{t("studio.naming")}</SectionLabel>
       {!online && (

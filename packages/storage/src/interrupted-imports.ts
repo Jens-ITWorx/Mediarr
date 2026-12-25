@@ -26,6 +26,33 @@ const LEGACY_STALE_MS = 6 * 60 * 60 * 1000;
 const LEASE_MIGRATION = "0135_import_execution_leases";
 const IMPORT_STEP_KINDS = new Set(["mkdir", "hardlink", "reflink", "copy", "verify", "place", "unlink"]);
 
+/** The error prefix of a plan whose execution stopped before it finished; executing it again resumes. */
+export const INTERRUPTED_EXECUTION = "INTERRUPTED_EXECUTION:";
+
+/**
+ * A plan its own job stopped (a deploy, a cancel, a timeout) is interrupted, not failed: it is
+ * recorded exactly as the sweep records a dead owner's plan, so the next import attempt resumes it.
+ */
+export async function markImportInterrupted(db: Db, planId: string, reason: string): Promise<void> {
+  const progressed = await db
+    .selectFrom("file_operations")
+    .select("id")
+    .where("plan_id", "=", planId)
+    .where("state", "in", ["in_progress", "done", "needs_review"])
+    .limit(1)
+    .executeTakeFirst();
+  await db
+    .updateTable("import_plans")
+    .set({
+      status: progressed ? "needs_review" : "failed",
+      updated_at: nowIso(),
+      error: `${INTERRUPTED_EXECUTION} ${reason}; execute the plan again to resume, or review it.`,
+    })
+    .where("id", "=", planId)
+    .where("status", "in", ["executing", "failed"])
+    .execute();
+}
+
 /** When the lease migration was applied: lease-less plans updated after it are never legacy. */
 async function leaseMigrationAppliedAt(db: Db): Promise<number | null> {
   try {
@@ -278,7 +305,7 @@ export async function sweepInterruptedImports(
               status: progressed ? "needs_review" : "failed",
               updated_at: nowIso(),
               error:
-                "INTERRUPTED_EXECUTION: the executing process stopped before the plan finished; its reservations were released. Execute the plan again to resume, or review it.",
+                `${INTERRUPTED_EXECUTION} the executing process stopped before the plan finished; its reservations were released. Execute the plan again to resume, or review it.`,
             })
             .where("id", "=", planId)
             .where("status", "=", "executing")

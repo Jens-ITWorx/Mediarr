@@ -6,7 +6,6 @@ import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { IdlePrefetch } from "./components/IdlePrefetch.js";
 import { useQuery } from "@tanstack/react-query";
 import { useAdultQueryPurge, useLogout, useSession, useSetupStatus } from "./auth.js";
-import { statusLabel } from "./lib/status-catalog.js";
 import { CredentialsPage } from "./pages/LoginPage.js";
 import { t, type MessageKey } from "./i18n/messages.js";
 import { CommandPalette, PALETTE_OPEN_EVENT } from "./components/CommandPalette.js";
@@ -45,9 +44,7 @@ import {
 } from "./lib/mobile-admin-navigation.js";
 import { UI_DENSITIES, useUiDensity } from "./lib/density.js";
 import { UI_LOCALES, readUiLocale, setUiLocale } from "./i18n/locale.js";
-import { modeCapabilities, useObserveMode, useRuntimeMode } from "./lib/observe-mode.js";
 import { isNewDeployment, takeReturnTo } from "./lib/shell-continuity.js";
-import { partialScopeDomain, takeoverDomainRows } from "./lib/takeover-domains.js";
 import { Avatar, Button, SelectInput } from "./components/ui/index.js";
 import { useLandscapeChromeHiding } from "./lib/landscape-chrome.js";
 import { NightThemeChoice } from "./components/NightThemeChoice.js";
@@ -59,9 +56,13 @@ import {
 } from "./lib/data-saver.js";
 import { StepUpStatus } from "./components/StepUpStatus.js";
 import { Tooltip } from "./components/ui/Tooltip.js";
-import { ConnectionNotice } from "./components/ConnectionNotice.js";
+import { StatusStrip } from "./components/StatusStrip.js";
+import { BrandMark } from "./components/BrandMark.js";
+import { StationChain } from "./components/StationChain.js";
+import { AmbientPreferences } from "./components/AmbientPreferences.js";
+import { stationCount, stationForPath, STATIONS, useStations } from "./lib/pipeline-stations.js";
+import { useAmbientElement } from "./lib/ambient.js";
 import { SessionExpiryNotice } from "./components/SessionExpiryNotice.js";
-import { HeldBackCounter } from "./components/HeldBackCounter.js";
 import { useShellPreferences } from "./lib/shell-preferences.js";
 import { ShellIntro, TOUR_REQUEST_EVENT } from "./components/ShellIntro.js";
 import { QuietHoursChip } from "./components/QuietHoursChip.js";
@@ -72,7 +73,6 @@ import {
   type AccountMediaType,
 } from "./lib/account-media-types.js";
 import { StrongSignInOffer } from "./components/StrongSignInOffer.js";
-import { SidebarThroughput } from "./components/SidebarThroughput.js";
 import { ExpiryDraftOffer } from "./components/ExpiryDraftOffer.js";
 import { ReadOnlyRoleNote, ViewAsRoleBar, ViewAsRoleChooser } from "./components/ViewAsRole.js";
 import { backupSignal } from "./lib/backup-signal.js";
@@ -86,144 +86,6 @@ import {
 /** MA107: the first result link of a poster grid on the current page. */
 const RESULTS_LINK = "[data-results] a[href]";
 const SIDEBAR_STORAGE_KEY = "mediarr.shell.sidebar-collapsed";
-
-/**
- * SN113: the takeover state per media type, read-only. Observe, Shadow and Full need no extra read;
- * Partial reads the reviewed scope (admin-only) and only while the list is open.
- */
-function TakeoverDomainList({ globalMode, id }: { globalMode: string | undefined; id: string }) {
-  const session = useSession();
-  const actor = session.data?.user?.id;
-  const admin = session.data?.user?.role === "admin";
-  const needsScope = globalMode === "partial";
-  const takeover = useQuery({
-    queryKey: ["takeover-domains", actor, "admin"],
-    queryFn: ({ signal }) => api<unknown>("/migration/takeover", { signal }),
-    enabled: needsScope && admin && typeof actor === "string",
-    staleTime: 15_000,
-    retry: false,
-  });
-  const partialDomain = needsScope && takeover.isSuccess ? partialScopeDomain(takeover.data) : null;
-  const rows = takeoverDomainRows(globalMode, partialDomain);
-  const unknownReason =
-    !needsScope || partialDomain !== null
-      ? null
-      : !admin
-        ? t("shell.takeover.adminOnly")
-        : takeover.isPending
-          ? t("common.loading")
-          : t("shell.takeover.unreadable");
-  return (
-    <div id={id} className="border-b border-rule bg-raised px-4 py-2">
-      <ul className="mx-auto grid max-w-3xl gap-x-6 gap-y-1 sm:grid-cols-2">
-        {rows.map((row) => (
-          <li key={row.domain} className="flex items-baseline justify-between gap-3 text-meta">
-            <span className="text-ink">{t(`wanted.domain.${row.domain}`)}</span>
-            <span
-              className={
-                row.mode === "partial" || row.mode === "full"
-                  ? "font-medium text-ink"
-                  : "text-ink-2"
-              }
-            >
-              {t(`shell.takeover.mode.${row.mode}`)}
-            </span>
-          </li>
-        ))}
-      </ul>
-      {unknownReason && (
-        <p className="mx-auto mt-1 max-w-3xl text-meta text-ink-3">{unknownReason}</p>
-      )}
-    </div>
-  );
-}
-
-function RuntimeModeBanner() {
-  const mode = useRuntimeMode();
-  const observe = useObserveMode();
-  const [domainsOpen, setDomainsOpen] = useState(false);
-  const m = mode.data?.semantics.mode;
-  const observing = observe.data?.observe === true;
-  const abnormalMode = Boolean(m) && m !== "normal";
-  const capabilities = modeCapabilities(mode.data?.semantics);
-  // MA112: until both states are known the bar's height is held, so the page does not jump down
-  // under a thumb once the status arrives. An answer of "normal" releases it.
-  if ((mode.isPending || observe.isPending) && !abnormalMode && !observing)
-    return (
-      <div aria-hidden="true" className="invisible border-b border-l-[3px] px-4 py-1.5 text-meta">
-        {" "}
-      </div>
-    );
-  if (!abnormalMode && !observing) return null;
-  const safe = m === "safe";
-  const takeoverMode = observe.data?.takeoverMode;
-  const partial = takeoverMode === "partial";
-  const takeoverMessage = partial ? t("shell.mode.partial") : t("shell.mode.observe");
-  const message = abnormalMode
-    ? t(safe ? "shell.mode.safe" : "shell.mode.named", { mode: m ?? "" })
-    : takeoverMessage;
-  const showDomains = observing && typeof takeoverMode === "string";
-  return (
-    <div>
-      <div
-        // A calm bar, not a band of brand-coloured warning: the stripe carries the tone.
-        // VI103: on the light theme the bar takes a faint tint of its tone, so it does not vanish into
-        // the white header; the dark theme keeps its neutral surface.
-        className={`flex flex-wrap items-center justify-center gap-x-2 border-b border-l-[3px] border-b-rule px-4 py-1.5 text-meta font-medium text-ink-2 dark:bg-overlay ${safe ? "border-l-danger bg-danger/8" : "border-l-warning bg-warning/10"}`}
-      >
-        <span role="status" aria-live="polite" className="flex items-center gap-2">
-          <UiIcon
-            name={safe ? "shield" : "visibility"}
-            className={`text-meta ${safe ? "text-danger" : "text-ink-2"}`}
-          />
-          <span>
-            {message}
-            {abnormalMode && observing ? ` · ${takeoverMessage}` : ""}
-            {/* SN117: a special mode says what you can still do, not only that it is on */}
-            {abnormalMode && capabilities && (
-              <span className="hidden text-ink-3 sm:inline">
-                {" · "}
-                <span>
-                  {t("shell.mode.works", {
-                    list: capabilities.works.map((key) => t(`shell.mode.cap.${key}`)).join(", "),
-                  })}
-                </span>
-                {capabilities.stopped.length > 0 && (
-                  <>
-                    {" · "}
-                    <span>
-                      {t("shell.mode.stopped", {
-                        list: capabilities.stopped
-                          .map((key) => t(`shell.mode.cap.${key}`))
-                          .join(", "),
-                      })}
-                    </span>
-                  </>
-                )}
-              </span>
-            )}
-          </span>
-        </span>
-        {/* SN113: the takeover state per media type, opened on request */}
-        {showDomains && (
-          <button
-            type="button"
-            aria-expanded={domainsOpen}
-            aria-controls="takeover-domain-list"
-            onClick={() => setDomainsOpen((open) => !open)}
-            className="inline-flex min-h-8 items-center gap-1 rounded-control px-1.5 text-meta font-medium text-ink underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-accent"
-          >
-            {t("shell.takeover.perType")}
-            <UiIcon name={domainsOpen ? "expand_less" : "expand_more"} className="text-meta" />
-          </button>
-        )}
-      </div>
-      {showDomains && domainsOpen && (
-        <TakeoverDomainList globalMode={takeoverMode} id="takeover-domain-list" />
-      )}
-    </div>
-  );
-}
 
 export interface NavItem {
   key?: MessageKey;
@@ -247,7 +109,11 @@ export const NAV_GROUPS: NavGroup[] = [
     labelKey: null,
     id: "Overview",
     ariaKey: "nav.section.overview",
-    items: [{ key: "nav.home", to: "/" }],
+    items: [
+      { key: "nav.home", to: "/" },
+      { key: "nav.calendar", to: "/calendar" },
+      { key: "nav.activity", to: "/activity" },
+    ],
   },
   {
     labelKey: "nav.section.library",
@@ -265,22 +131,22 @@ export const NAV_GROUPS: NavGroup[] = [
       { key: "nav.podcasts", to: "/podcasts" },
       { key: "nav.periodicals", to: "/periodicals" },
       { key: "nav.creators", to: "/creators" },
+      { key: "nav.courses", to: "/courses" },
       { key: "nav.adult", to: "/adult", requires: "adult" },
     ],
   },
-  // AU-B01: Werk holds what is used daily; setting up and repairing moved to Beheer, which starts
-  // closed like Systeem. Every page keeps its address; only its place in the menu changed.
+  // AU-B01: the five stations of the chain, in the order a title passes them; setting up and
+  // repairing sit in Beheer, which starts closed like Systeem. Every page keeps its own address.
   {
     labelKey: "nav.section.workflow",
     id: "Workflow",
     ariaKey: "nav.section.workflow",
     items: [
       { key: "nav.wanted", to: "/wanted" },
-      { key: "nav.calendar", to: "/calendar" },
-      { key: "nav.downloads", to: "/downloads" },
-      { key: "nav.activity", to: "/activity" },
-      { key: "nav.subtitles", to: "/subtitles" },
       { key: "nav.discover", to: "/explorer" },
+      { key: "nav.downloads", to: "/downloads" },
+      { key: "nav.workbench", to: "/workbench" },
+      { key: "nav.subtitles", to: "/subtitles" },
     ],
   },
   {
@@ -290,7 +156,6 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { key: "nav.settings", to: "/settings" },
       { key: "onboardingPage.guidedSetup", to: "/onboarding", adminOnly: true },
-      { key: "nav.workbench", to: "/workbench" },
       { key: "nav.recovery", to: "/recovery" },
       { key: "nav.restoreRebuild", to: "/restore-rebuild" },
       { key: "nav.indexers", to: "/indexers" },
@@ -445,6 +310,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   const backupNotice = backupSignal(version.data?.backup);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const contentLayout = contentLayoutForPath(pathname);
+  const stations = useStations();
+  const currentStation = stationForPath(pathname);
+  const ambient = useAmbientElement();
   const navigate = useNavigate();
   const firstRoute = useRef(true);
   const [hasResults, setHasResults] = useState(false);
@@ -619,9 +487,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   ]);
 
   if (session.isPending || setupStatus.isPending) {
-    return (
-      <main className="grid min-h-dvh place-items-center text-ink-3">{t("common.loading")}</main>
-    );
+    // the boot screen of index.html stays up until this placeholder gives way (public/boot.js)
+    return <main data-booting="" className="min-h-dvh" aria-busy="true" />;
   }
   if (setupStatus.data && !setupStatus.data.setupComplete) return <CredentialsPage mode="setup" />;
   if (!session.data) return <CredentialsPage mode="login" />;
@@ -672,6 +539,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const navLink = ({ key, label, to }: NavItem, reorder?: readonly string[]) => {
     const active = navActive(to);
     const text = label ?? (key ? t(key) : to);
+    const stationId = STATIONS.find((entry) => entry.to === to)?.id;
+    const station = stationId && stations.data?.stations.find((entry) => entry.id === stationId);
     return (
       <Link
         key={to}
@@ -718,16 +587,34 @@ export function AppShell({ children }: { children: ReactNode }) {
                 : "smooth",
             });
         }}
-        className={`flex min-h-11 items-center rounded-control border-l-2 py-1.5 text-meta transition-colors md:min-h-8 ${navCollapsed ? "justify-center px-1 md:gap-0" : "gap-2 px-2"} ${active ? "border-accent bg-accent-muted font-medium text-ink [&>.material-symbols-outlined]:text-accent" : "border-transparent text-ink-2 hover:bg-interactive hover:text-ink"}`}
+        className={`flex min-h-11 items-center rounded-control border-l-2 py-1.5 text-meta transition-colors md:min-h-8 ${navCollapsed ? "justify-center px-1 md:gap-0" : "gap-2 px-2"} ${active ? "border-accent text-ink [&>.material-symbols-outlined]:text-accent" : "border-transparent text-ink-2 hover:bg-interactive/60 hover:text-ink"}`}
       >
-        <UiIcon name={NAV_ICONS[to] ?? "dashboard"} />
+        <UiIcon name={NAV_ICONS[to] ?? "dashboard"} className="text-ink-3" />
         <span className={navCollapsed ? "md:sr-only" : undefined}>{text}</span>
+        {!navCollapsed && station && (
+          // the same number as the chain; the chain itself says it to a screen reader
+          <span aria-hidden="true" className="ml-auto tabular-nums text-ink-3">
+            {stationCount(station)}
+          </span>
+        )}
       </Link>
     );
   };
 
   return (
     <div className="min-h-dvh md:flex">
+      <div
+        ref={ambient}
+        aria-hidden="true"
+        className="app-ambient"
+        style={
+          currentStation
+            ? ({
+                "--ambient-x": `${20 + STATIONS.findIndex(({ id }) => id === currentStation) * 17}%`,
+              } as React.CSSProperties)
+            : undefined
+        }
+      />
       {/* keyboard users jump past the navigation straight to the page (TODO 331) */}
       <a
         href="#main-content"
@@ -752,13 +639,8 @@ export function AppShell({ children }: { children: ReactNode }) {
       <aside
         ref={menuRef}
         id="primary-navigation"
-        className={`${menuOpen ? "flex" : "hidden"} fixed inset-0 z-50 h-dvh flex-col border-b border-rule bg-shell transition-[width] duration-150 motion-reduce:transition-none md:sticky md:inset-auto md:z-auto md:top-0 md:flex md:h-dvh md:shrink-0 md:self-start md:border-b-0 md:border-r ${navCollapsed ? "md:w-16" : "md:w-56"}`}
+        className={`${menuOpen ? "flex" : "hidden"} fixed inset-0 z-50 h-dvh flex-col border-b border-rule bg-shell transition-[width] duration-150 motion-reduce:transition-none md:sticky md:inset-auto md:z-auto md:top-0 md:flex md:h-[calc(100dvh-var(--strip-height))] md:shrink-0 md:bg-transparent md:self-start md:border-b-0 md:border-r ${navCollapsed ? "md:w-16" : "md:w-56"}`}
       >
-        {menuOpen && !session.data.mfaEnrollmentRequired && (
-          <div className="md:hidden">
-            <RuntimeModeBanner />
-          </div>
-        )}
         <div
           className={`relative shrink-0 border-b border-rule ${navCollapsed ? "p-3 md:px-2" : "p-4 md:px-3 md:py-3"}`}
         >
@@ -776,11 +658,11 @@ export function AppShell({ children }: { children: ReactNode }) {
               to="/"
               aria-label={navCollapsed ? t("shell.brand") : undefined}
               onClick={() => setMenuOpen(false)}
-              className={`flex items-center gap-2 text-title font-semibold ${navCollapsed ? "md:justify-center" : ""}`}
+              className={`flex items-center gap-2.5 font-display text-wordmark font-normal ${navCollapsed ? "md:justify-center" : ""}`}
             >
-              <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-accent" />
+              <BrandMark data={stations.data} className="h-7 w-7" />
               <span className={navCollapsed ? "md:sr-only" : undefined}>
-                {t("appShell.mediarrCore")}
+                {t("shell.brand")}
               </span>
             </Link>
           </Tooltip>
@@ -1023,7 +905,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           })}
         </div>
         <div
-          className={`shrink-0 border-t border-rule bg-deep/40 ${navCollapsed ? "px-2 py-2" : "space-y-2.5 px-3 py-3"}`}
+          className={`shrink-0 border-t border-rule ${navCollapsed ? "px-2 py-2" : "space-y-2.5 px-3 py-3"}`}
         >
           {navCollapsed ? (
             <div className="hidden flex-col items-center gap-1 md:flex">
@@ -1050,8 +932,6 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
           ) : (
             <>
-              {/* SN028: live transfers on every page; the line disappears when nothing runs */}
-              <SidebarThroughput collapsed={navCollapsed} onNavigate={() => setMenuOpen(false)} />
               <div className="flex items-center justify-between gap-2">
                 <Link
                   to="/security"
@@ -1120,6 +1000,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <ViewAsRoleChooser />
                   {/* VI099: true black for OLED phones; only the dark appearance changes */}
                   <NightThemeChoice />
+                  <AmbientPreferences />
                   <PeriodicOverviewPreference />
                   {/* SN075: the short tour can be asked for again */}
                   <Button
@@ -1179,14 +1060,12 @@ export function AppShell({ children }: { children: ReactNode }) {
           )}
         </div>
       </aside>
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 pb-(--strip-height)">
         <div
           ref={headerRef}
           data-shell-chrome=""
-          className="app-topbar frosted sticky top-0 z-40 bg-shell/75 [--frost:blur(16px)_saturate(1.5)]"
+          className="app-topbar frosted sticky top-0 z-40 bg-shell/80 [--frost:blur(14px)]"
         >
-          {!session.data.mfaEnrollmentRequired && <RuntimeModeBanner />}
-          {!session.data.mfaEnrollmentRequired && <HeldBackCounter />}
           {updated && (
             <div
               role="status"
@@ -1198,7 +1077,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               </Button>
             </div>
           )}
-          <header className="flex h-14 items-center gap-2 border-b border-rule bg-shell/95 px-3 md:h-12 md:px-4">
+          <header className="flex h-14 items-center gap-2 border-b border-rule px-3 md:h-12 md:px-4">
             <button
               type="button"
               ref={menuTriggerRef}
@@ -1235,52 +1114,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                 {t("appShell.ctrlK")}
               </kbd>
             </button>
-            {!session.data.mfaEnrollmentRequired && (
-              <Link
-                to="/system"
-                data-tour="mode"
-                className={`hidden items-center gap-1.5 rounded-control border border-rule bg-raised/60 px-2.5 py-1 text-meta hover:border-rule-strong xl:flex ${health.isError ? "text-warning" : health.data?.status === "healthy" ? "text-success" : "text-ink-2"}`}
-              >
-                <span aria-hidden="true">●</span>
-                {health.isError
-                  ? t("shell.health.unavailable")
-                  : health.data?.status
-                    ? statusLabel(health.data.status)
-                    : t("shell.health.checking")}
-              </Link>
-            )}
             {/* SN092: quiet hours of the notification rules, said in words where the bar reports status */}
             {!session.data.mfaEnrollmentRequired && <QuietHoursChip />}
-            {!session.data.mfaEnrollmentRequired &&
-              session.data.user.role === "admin" &&
-              backupNotice && (
-                // ST105: a backup that went quiet or failed its drill is said in words, with the way there.
-                <Link
-                  to="/system"
-                  hash="backup-restore"
-                  aria-label={`${backupNotice.label}. ${backupNotice.detail}`}
-                  className="flex h-11 shrink-0 items-center gap-1 rounded-control border border-warning/50 px-2 text-meta text-warning hover:bg-interactive md:h-8"
-                >
-                  <UiIcon name="backup" />
-                  <span className="hidden sm:inline">{backupNotice.label}</span>
-                </Link>
-              )}
-            {!session.data.mfaEnrollmentRequired &&
-              (health.isError || (health.data && health.data.status !== "healthy")) && (
-                <Link
-                  to="/system"
-                  hash="health"
-                  aria-label={
-                    health.isError
-                      ? t("shell.health.unavailable")
-                      : statusLabel(health.data!.status)
-                  }
-                  className="flex h-11 shrink-0 items-center gap-1 rounded-control border border-warning/50 px-2 text-meta text-warning hover:bg-interactive md:h-8 xl:hidden"
-                >
-                  <UiIcon name="warning" />
-                  <span className="hidden sm:inline">{t("shell.health.problem")}</span>
-                </Link>
-              )}
             <Link
               to="/settings"
               aria-label={t("settings.title")}
@@ -1290,7 +1125,6 @@ export function AppShell({ children }: { children: ReactNode }) {
             </Link>
           </header>
           <StepUpStatus />
-          <ConnectionNotice />
           <SessionExpiryNotice />
           <ViewAsRoleBar />
         </div>
@@ -1300,6 +1134,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           className="app-content min-w-0 outline-none"
           data-content-layout={contentLayout}
         >
+          {(currentStation || pathname === "/") && (
+            <StationChain current={currentStation} data={stations.data} failed={stations.isError} />
+          )}
           <SettingsContext />
           <ReadOnlyRoleNote />
           <ExpiryDraftOffer />
@@ -1312,6 +1149,13 @@ export function AppShell({ children }: { children: ReactNode }) {
         enabled={session.isSuccess && session.data?.user.role === "admin"}
       />
       <ConfirmHost />
+      {!session.data.mfaEnrollmentRequired && (
+        <StatusStrip
+          stations={stations.data}
+          health={health.isError ? "unreadable" : (health.data?.status ?? null)}
+          backup={isAdmin ? (backupNotice ?? null) : null}
+        />
+      )}
       <ToastHost />
       <AppNotices />
       {/* MA037: while Start shows, Downloads and Wanted load in an idle moment */}
@@ -1339,6 +1183,7 @@ const NAV_ICONS: Record<string, string> = {
   "/podcasts": "podcasts",
   "/periodicals": "newspaper",
   "/creators": "video_library",
+  "/courses": "school",
   "/explorer": "search",
   "/subtitles": "subtitles",
   "/calendar": "calendar_month",

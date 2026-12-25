@@ -241,6 +241,85 @@ describe("runtime: downloads.poll reconciles and suppressed import.grab is defer
     });
   });
 
+  it("retries an import whose journal failed, then fails the grab and says what happened", async () => {
+    const id = await grab({ release_title: "Some.Movie.2020.1080p.WEB-DL.x264-GRP" });
+    let calls = 0;
+    runtime.orchestrator.importCompleted = async () => {
+      calls++;
+      return {
+        status: "failed",
+        planId: null,
+        importedFiles: [],
+        replacedFiles: [],
+        reason: "copy verification failed",
+        retryable: true,
+      };
+    };
+    await runtime.engine.start();
+    const jobId = await runtime.engine.enqueue(
+      "import.grab",
+      { grabId: id },
+      { idempotencyKey: `import:${id}`, maxAttempts: 2, backoffBaseMs: 10 }
+    );
+    await waitUntil(async () => (await runtime.engine.get(jobId))?.status === "succeeded");
+    expect(calls).toBe(2);
+    expect(
+      await db.selectFrom("grabs").select(["status", "failure_reason"]).where("id", "=", id).executeTakeFirstOrThrow()
+    ).toEqual({ status: "failed", failure_reason: "import_failure: copy verification failed (after 2 attempts)" });
+    const incidents = await db
+      .selectFrom("attention_incidents")
+      .select(["fingerprint", "state", "detail"])
+      .where("fingerprint", "like", `activity:grab:${id}:%`)
+      .execute();
+    expect(incidents.find((incident) => incident.fingerprint.endsWith(":import-retrying"))?.state).toBe("resolved");
+    const failed = incidents.find((incident) => incident.fingerprint.endsWith(":import-failed"));
+    expect(failed?.state).toBe("open");
+    expect(failed?.detail).toContain("Mediarr tried this import 2 times and stopped");
+    expect(failed?.detail).not.toMatch(/retrying the same release/i);
+  });
+
+  it("keeps the download and waits when the storage refuses the import", async () => {
+    const id = await grab({ release_title: "Third.Movie.2022.1080p.WEB-DL.x264-GRP" });
+    runtime.orchestrator.importCompleted = async () => ({
+      status: "failed", planId: null, importedFiles: [], replacedFiles: [],
+      reason: "EROFS: read-only file system, link '/downloads/a.mkv' -> '/Films/a.mkv'", retryable: true,
+    });
+    await runtime.engine.start();
+    const jobId = await runtime.engine.enqueue(
+      "import.grab",
+      { grabId: id },
+      { idempotencyKey: `import:${id}`, maxAttempts: 2, backoffBaseMs: 10 }
+    );
+    await waitUntil(async () => (await runtime.engine.get(jobId))?.error?.includes("waits for storage") === true);
+    const job = await runtime.engine.get(jobId);
+    expect(job).toMatchObject({ status: "queued", attempt: 1 });
+    expect(Date.parse(job!.run_at)).toBeGreaterThan(Date.now() + 25 * 60_000);
+    expect((await db.selectFrom("grabs").select("status").where("id", "=", id).executeTakeFirstOrThrow()).status).toBe("completed");
+    const incidents = await db.selectFrom("attention_incidents").select(["fingerprint", "state", "detail"])
+      .where("fingerprint", "like", `activity:grab:${id}:%`).execute();
+    expect(incidents).toEqual([expect.objectContaining({ fingerprint: `activity:grab:${id}:import-retrying`, state: "open" })]);
+    expect(incidents[0]!.detail).toContain("nothing is blocklisted");
+  });
+
+  it("never announces a retry for an import that nothing retries", async () => {
+    const id = await grab({ release_title: "Other.Movie.2021.1080p.WEB-DL.x264-GRP" });
+    runtime.orchestrator.importCompleted = async () => {
+      // the orchestrator ended this grab itself (as for a payload without media files)
+      await db.updateTable("grabs").set({ status: "failed", failure_reason: "import_failure: no media" }).where("id", "=", id).execute();
+      return { status: "failed", planId: null, importedFiles: [], replacedFiles: [], reason: "no media files found" };
+    };
+    await runtime.engine.start();
+    const jobId = await runtime.engine.enqueue("import.grab", { grabId: id }, { idempotencyKey: `import:${id}` });
+    await waitUntil(async () => (await runtime.engine.get(jobId))?.status === "succeeded");
+    const failed = await db
+      .selectFrom("attention_incidents")
+      .select("detail")
+      .where("fingerprint", "=", `activity:grab:${id}:import-failed`)
+      .executeTakeFirstOrThrow();
+    expect(failed.detail).not.toMatch(/retrying the same release/i);
+    expect(failed.detail).toContain("Nothing retries this release: the grab is marked failed");
+  });
+
   it("under Observe a queued import.grab is DEFERRED (re-queued, attempt not consumed), never succeeded", async () => {
     const id = await grab();
     await setDenyAll(true);

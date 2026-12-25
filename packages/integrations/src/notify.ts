@@ -1,5 +1,6 @@
 import { createTransport } from "nodemailer";
 import { SafeHttpClient, type HttpRequester } from "@mediarr/networking";
+import { arrAppFor, arrWebhookPayload, type ArrApp, type ArrNotificationSubject } from "./arr-notify.js";
 
 /**
  * Notification mesh (M13): one provider interface, many transports. Delivery is DURABLE —
@@ -8,7 +9,8 @@ import { SafeHttpClient, type HttpRequester } from "@mediarr/networking";
  */
 
 export type NotificationKind =
-  "webhook" | "discord" | "slack" | "telegram" | "pushover" | "gotify" | "ntfy" | "smtp";
+  | "webhook" | "discord" | "slack" | "telegram" | "pushover" | "gotify" | "ntfy" | "smtp"
+  | "arr-webhook" | "notifiarr" | "apprise" | "pushbullet" | "join" | "signal";
 
 export interface NotificationMessage {
   event: string;
@@ -22,6 +24,8 @@ export interface NotificationMessage {
   severity?: "info" | "warning" | "critical" | null;
   /** Server-issued, one-use callbacks, added only by the scoped Telegram delivery service. */
   telegramActions?: readonly { text: string; callbackData: string }[];
+  /** Sonarr/Radarr-shaped facts, resolved by the server only for the targets that speak those shapes */
+  arr?: ArrNotificationSubject | null;
 }
 
 /** ST089: how much a target's messages say — "compact" keeps the title and one short line. */
@@ -69,6 +73,12 @@ function str(settings: NotifySettings, key: string): string {
     throw new Error(`notification settings missing "${key}"`);
   }
   return value;
+}
+
+/** An optional, non-empty, trimmed string setting. */
+function opt(settings: NotifySettings, key: string): string | undefined {
+  const value = settings[key];
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
 /**
@@ -270,6 +280,162 @@ const smtpProvider: NotificationProvider = {
   },
 };
 
+/** The configured *arr app of a Sonarr/Radarr-shaped target: "auto" follows each message. */
+function arrApp(settings: NotifySettings): ArrApp | "auto" {
+  return settings.app === "sonarr" || settings.app === "radarr" ? settings.app : "auto";
+}
+
+/**
+ * A webhook in Sonarr's/Radarr's own payload format, for receivers built around *arr "Connect"
+ * (Home Assistant, n8n, Node-RED, dashboards). A message with nothing to say in the configured app
+ * is skipped rather than sent half-empty.
+ */
+const arrWebhookProvider: NotificationProvider = {
+  kind: "arr-webhook",
+  requiredSettings: ["url"],
+  secretSettings: ["url", "authorizationHeader"],
+  async send(http, settings, message) {
+    const payload = arrWebhookPayload(message, arrApp(settings));
+    if (!payload) return;
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (typeof settings.authorizationHeader === "string" && settings.authorizationHeader)
+      headers.authorization = settings.authorizationHeader;
+    await http.request(str(settings, "url"), {
+      method: settings.method === "PUT" ? "PUT" : "POST",
+      headers,
+      body: JSON.stringify(payload),
+    });
+  },
+};
+
+/** Notifiarr's endpoint for one *arr app, as Sonarr's and Radarr's Notifiarr connection uses it. */
+export function notifiarrUrl(app: ArrApp): string {
+  return `https://notifiarr.com/api/v1/notification/${app}`;
+}
+
+/** Notifiarr receives the Sonarr/Radarr webhook payload with the user's API key in X-API-Key. */
+const notifiarrProvider: NotificationProvider = {
+  kind: "notifiarr",
+  requiredSettings: ["apiKey"],
+  secretSettings: ["apiKey"],
+  async send(http, settings, message) {
+    const configured = arrApp(settings);
+    const payload = arrWebhookPayload(message, configured);
+    if (!payload) return;
+    await http.request(notifiarrUrl(arrAppFor(message, configured)), {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-api-key": str(settings, "apiKey") },
+      body: JSON.stringify(payload),
+    });
+  },
+};
+
+/** Apprise's notification type for a Mediarr severity. */
+export function appriseType(severity: NotificationMessage["severity"]): "info" | "warning" | "failure" {
+  return severity === "critical" ? "failure" : severity === "warning" ? "warning" : "info";
+}
+
+/**
+ * Apprise API (one connection for Pushbullet, Join, Signal, Matrix and dozens more). `url` is the
+ * API's notify endpoint, either stateful (…/notify/<config key>) or stateless (…/notify) with the
+ * Apprise service URLs in `urls`.
+ */
+const appriseProvider: NotificationProvider = {
+  kind: "apprise",
+  requiredSettings: ["url"],
+  secretSettings: ["url", "urls", "authorizationHeader"],
+  async send(http, settings, message) {
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (typeof settings.authorizationHeader === "string" && settings.authorizationHeader)
+      headers.authorization = settings.authorizationHeader;
+    await http.request(str(settings, "url"), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        title: message.title,
+        body: message.link ? `${message.body}\n${message.link}` : message.body,
+        type: appriseType(message.severity),
+        ...(typeof settings.urls === "string" && settings.urls ? { urls: settings.urls } : {}),
+        ...(typeof settings.tag === "string" && settings.tag ? { tag: settings.tag } : {}),
+      }),
+    });
+  },
+};
+
+/** Pushbullet: a note, or a link push when Mediarr has a link; optionally to one device or channel. */
+const pushbulletProvider: NotificationProvider = {
+  kind: "pushbullet",
+  requiredSettings: ["accessToken"],
+  secretSettings: ["accessToken"],
+  async send(http, settings, message) {
+    const device = opt(settings, "deviceIden");
+    const channel = opt(settings, "channelTag");
+    await http.request("https://api.pushbullet.com/v2/pushes", {
+      method: "POST",
+      headers: { "content-type": "application/json", "access-token": str(settings, "accessToken") },
+      body: JSON.stringify({
+        type: message.link ? "link" : "note",
+        title: message.title,
+        body: message.body,
+        ...(message.link ? { url: message.link } : {}),
+        ...(device ? { device_iden: device } : channel ? { channel_tag: channel } : {}),
+      }),
+    });
+  },
+};
+
+/** Join (joaoapps) priority runs -2…2, like Sonarr's Join connection. */
+export function joinPriority(severity: NotificationMessage["severity"]): -1 | 0 | 2 {
+  return severity === "critical" ? 2 : severity === "info" ? -1 : 0;
+}
+
+/** Join: one push to the listed devices, or to every device of the account ("group.all"). */
+const joinProvider: NotificationProvider = {
+  kind: "join",
+  requiredSettings: ["apiKey"],
+  secretSettings: ["apiKey"],
+  async send(http, settings, message) {
+    const query = new URLSearchParams({
+      apikey: str(settings, "apiKey"),
+      deviceIds: opt(settings, "deviceIds") ?? "group.all",
+      title: message.title,
+      text: message.body,
+      priority: String(joinPriority(message.severity)),
+      ...(message.link ? { url: message.link } : {}),
+    });
+    const response = await http.request(
+      `https://joinjoaomgcd.appspot.com/_ah/api/messaging/v1/sendPush?${query.toString()}`,
+      { method: "GET" },
+    );
+    const payload = response.json() as { success?: unknown; errorMessage?: unknown } | null;
+    if (payload && payload.success === false)
+      throw new Error(`Join refused the notification: ${String(payload.errorMessage ?? "unknown error")}`);
+  },
+};
+
+/**
+ * Signal through signal-cli-rest-api (the bridge Sonarr's Signal connection talks to): one message
+ * from the registered number to the listed recipients (phone numbers or group ids).
+ */
+const signalProvider: NotificationProvider = {
+  kind: "signal",
+  requiredSettings: ["url", "senderNumber", "recipients"],
+  secretSettings: ["url", "authorizationHeader"],
+  async send(http, settings, message) {
+    const recipients = str(settings, "recipients").split(/[\s,;]+/).filter(Boolean);
+    if (recipients.length === 0) throw new Error("Signal needs at least one recipient");
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    const auth = opt(settings, "authorizationHeader");
+    if (auth) headers.authorization = auth;
+    const text = message.link ? `${message.title}\n${message.body}\n${message.link}` : `${message.title}\n${message.body}`;
+    await http.request(`${str(settings, "url").replace(/\/+$/, "")}/v2/send`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ message: text, number: str(settings, "senderNumber"), recipients }),
+    });
+  },
+};
+
 export const NOTIFICATION_PROVIDERS: Readonly<Record<NotificationKind, NotificationProvider>> = {
   webhook: webhookProvider,
   discord: discordProvider,
@@ -279,6 +445,12 @@ export const NOTIFICATION_PROVIDERS: Readonly<Record<NotificationKind, Notificat
   gotify: gotifyProvider,
   ntfy: ntfyProvider,
   smtp: smtpProvider,
+  "arr-webhook": arrWebhookProvider,
+  notifiarr: notifiarrProvider,
+  apprise: appriseProvider,
+  pushbullet: pushbulletProvider,
+  join: joinProvider,
+  signal: signalProvider,
 };
 
 export async function deliverNotification(
@@ -341,6 +513,18 @@ export function notificationPreview(kind: string, message: NotificationMessage):
       return { format: "push", title: message.title, text: withLink, link };
     case "smtp":
       return { format: "email", title: message.title, text: withLink, link: null };
+    case "arr-webhook":
+    case "notifiarr": {
+      const payload = arrWebhookPayload(message, "auto");
+      return { format: "json", title: null, text: payload ? JSON.stringify(payload, null, 2) : "", link: null };
+    }
+    case "apprise":
+      return { format: "push", title: message.title, text: withLink, link };
+    case "pushbullet":
+    case "join":
+      return { format: "push", title: message.title, text: message.body, link };
+    case "signal":
+      return { format: "text", title: null, text: `${message.title}\n${withLink}`, link: null };
     default:
       return null;
   }

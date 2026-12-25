@@ -17,7 +17,7 @@ export function ComponentVersions() {
   return (
     <details
       id="components"
-      className="rounded-panel border border-rule bg-raised px-4 py-3"
+      className="border-t border-rule py-4"
       onToggle={(event) => setOpen((event.currentTarget as HTMLDetailsElement).open)}
     >
       <summary className="cursor-pointer text-ui font-semibold">{t("components.title")}</summary>

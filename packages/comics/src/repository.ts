@@ -1,6 +1,6 @@
 import type { Db, ComicEditionType, ComicSeriesStatus } from "@mediarr/database";
 import { nowIso } from "@mediarr/database";
-import { IdentityRepository } from "@mediarr/domain";
+import { AcquisitionExclusionRepository, IdentityRepository } from "@mediarr/domain";
 import { parseIssueIdentifier } from "./issue-identifier.js";
 
 /**
@@ -59,6 +59,20 @@ export interface ComicFileFacts {
   observedPageCountSource: string | null;
   declaredPageCount: number | null;
   declaredPageCountSource: string | null;
+}
+
+/** Volume search and folder adoption use "comic", historical imports use "comic-series".
+ * Issue metadata can also carry a volume alias, so only series rows are candidates. */
+export async function comicVineSeriesTargets(db: Db, volume: string) {
+  const id = volume.replace(/^4050-/, "");
+  const holders = await db.selectFrom("external_aliases as alias")
+    .innerJoin("comic_series as series", "series.identity_id", "alias.identity_id")
+    .select("series.identity_id").distinct()
+    .where("alias.provider", "=", "comicvine")
+    .where("alias.namespace", "in", ["comic", "comic-series"])
+    .where("alias.value", "in", [id, `4050-${id}`])
+    .limit(2).execute();
+  return holders.map((row) => row.identity_id);
 }
 
 export class ComicRepository {
@@ -139,11 +153,44 @@ export class ComicRepository {
 
   // -- issues ----------------------------------------------------------------
 
+  /** Mylar cannot supply file paths. A first Hunt must not re-grab the owner's collection. */
+  async holdForMylarScan(issueId: string, title: string) {
+    await new AcquisitionExclusionRepository(this.db).record({
+      scopeType: "item",
+      resourceRef: `comic-issue:${issueId}`,
+      title: title.slice(0, 300),
+      reason: "Mylar already downloaded or requested this issue. Scan the comics library or clear this exclusion after checking the download.",
+      createdBy: "system:mylar-scan",
+    });
+  }
+
+  async releaseMylarHold(issueId: string) {
+    await this.db.updateTable("acquisition_exclusions")
+      .set({ cleared_at: nowIso(), cleared_by: "system:comic-attachment" })
+      .where("cleared_at", "is", null)
+      .where("resource_ref", "=", `comic-issue:${issueId}`)
+      .where("scope_type", "=", "item")
+      .where("created_by", "=", "system:mylar-scan")
+      .where((eb) => eb.exists(eb.selectFrom("comic_issues").select("identity_id")
+        .where("identity_id", "=", issueId).where("file_asset_id", "is not", null)))
+      .execute();
+  }
+
+  /** Shared by scans and discovery. Never guess which of two equivalent local issues owns a file. */
+  async matchingIssues(seriesId: string, identifier: string) {
+    return this.db.selectFrom("comic_issues")
+      .select(["identity_id", "file_asset_id", "monitored"])
+      .where("series_identity_id", "=", seriesId)
+      .where("issue_sort_key", "=", parseIssueIdentifier(identifier).sortKey)
+      .limit(2)
+      .execute();
+  }
+
   /**
    * Creates or updates an issue by its raw identifier (idempotent per series+identifier). Parses
    * the identifier into a stable sort key + kind; never coerces to an integer.
    */
-  async upsertIssue(seriesIdentityId: string, input: IssueInput): Promise<string> {
+  async upsertIssue(seriesIdentityId: string, input: IssueInput, mode: "upsert" | "insert" = "upsert"): Promise<string> {
     const parsed = parseIssueIdentifier(input.issueIdentifier);
     const existing = await this.db
       .selectFrom("comic_issues")
@@ -163,6 +210,7 @@ export class ComicRepository {
             : "single");
 
     if (existing) {
+      if (mode === "insert") throw new Error("Comic issue already exists; refresh and review");
       await this.db
         .updateTable("comic_issues")
         .set({
@@ -253,6 +301,7 @@ export class ComicRepository {
       })
       .where("identity_id", "=", identityId)
       .execute();
+    await this.releaseMylarHold(identityId);
   }
 
   /** Read-only effective Wanted; recorded missing assets still require an explicit reviewed flag. */

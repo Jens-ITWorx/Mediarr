@@ -64,7 +64,7 @@ function ScopedHomeShadowDifferences({ scope }: { scope: readonly [string, boole
   const data = summary.data;
   const totals = data ? shadowWeekTotals(data) : null;
   return (
-    <section className="mt-3 rounded-panel border border-rule bg-raised p-3">
+    <section className="mt-3 border-t border-rule py-4">
       <SectionLabel trailing={data ? <ComparedAge at={newestComparison(data)} /> : undefined}>
         {t("shadowSummary.homeTitle")}
       </SectionLabel>

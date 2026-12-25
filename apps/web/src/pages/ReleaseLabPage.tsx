@@ -101,7 +101,7 @@ function FormatEvidence({ formats }: { formats: FormatBreakdown[] }) {
   return (
     <div className="space-y-2">
       {formats.map((format) => (
-        <div key={format.id} className="rounded-panel border border-rule bg-raised px-3 py-2">
+        <div key={format.id} className="border-t border-rule py-4">
           <div className="flex items-center justify-between gap-3 text-meta">
             <span className={format.matched ? "font-medium text-ink" : "text-ink-3"}>
               {format.name}
@@ -131,7 +131,7 @@ function FormatEvidence({ formats }: { formats: FormatBreakdown[] }) {
 function EvaluationCard({ evaluation, rank }: { evaluation: LabEvaluation; rank: number }) {
   const candidate = evaluation.candidate;
   return (
-    <article className="rounded-panel border border-rule bg-raised p-4">
+    <article className="border-t border-rule py-4">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-meta text-ink-3">{t("releaseLabPage.rank", { rank, scoreTuple: candidate.scoreTuple.join(" · ") })}</p>
@@ -219,7 +219,7 @@ export function ReleaseLabPage() {
         title={t("releaseLabPage.releaseLab")}
         subtitle={t("releaseLabPage.compareReleaseTitlesAgainstThe")}
       />
-      <section className="mt-6 rounded-panel border border-rule bg-raised p-4">
+      <section className="mt-6 border-t border-rule py-4">
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
           <FormField label={t("releaseLabPage.profile")} htmlFor="lab-profile">
             <SelectInput
@@ -298,7 +298,7 @@ export function ReleaseLabPage() {
         {candidates.map((candidate, index) => (
           <div
             key={index}
-            className="grid gap-2 rounded-panel border border-rule bg-raised p-3 md:grid-cols-[minmax(18rem,1fr)_8rem_7rem_7rem_auto] md:items-end"
+            className="grid gap-2 border-t border-rule py-4 md:grid-cols-[minmax(18rem,1fr)_8rem_7rem_7rem_auto] md:items-end"
           >
             <FormField label={t("releaseLabPage.release", { index: index + 1 })} htmlFor={`lab-title-${index}`}>
               <TextInput

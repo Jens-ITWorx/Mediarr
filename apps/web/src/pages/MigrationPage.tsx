@@ -3,6 +3,7 @@ import { ArrQualityBases } from "../components/ArrQualityBases.js";
 import { RadarrLinksRules } from "../components/RadarrLinksRules.js";
 import { ArrProfileRoots } from "../components/ArrProfileRoots.js";
 import { MigrationRegistrationRoots } from "../components/MigrationRegistrationRoots.js";
+import { KeptSources } from "../components/KeptSources.js";
 import { Link } from "@tanstack/react-router";
 import { statusLabel } from "../lib/status-catalog.js";
 import { profileTranslationLines, readNativeQualityPolicy, type ProfileTranslationPayload } from "../lib/arr-profile-translation.js";
@@ -55,10 +56,16 @@ interface ArrProfileTargetView {
   updatedAt: string;
 }
 
+/** A blank key is left out: the server then uses the kept or prepared one. */
+function typedKey(data: FormData): { apiKey?: string } {
+  const apiKey = String(data.get("apiKey") ?? "").trim();
+  return apiKey ? { apiKey } : {};
+}
+
 interface PreviewBody {
   app: string;
   url: string;
-  apiKey: string;
+  apiKey?: string;
   arrSizePolicy?: "native-reviewed";
   arrProfileAssignments?: ArrProfileAssignment[];
   arrPolicyRepair?: true;
@@ -271,7 +278,7 @@ interface ProwlarrReport {
 /** P0F slice 2 — Prowlarr comparison: report only, never a change on either side. */
 function ProwlarrCompareSection() {
   const qc = useQueryClient();
-  const secret = useRef<{ url: string; apiKey: string } | null>(null);
+  const secret = useRef<{ url: string; apiKey?: string } | null>(null);
   const compare = useMutation({
     mutationFn: () =>
       consumeSensitiveRequest(secret, (body) =>
@@ -290,7 +297,7 @@ function ProwlarrCompareSection() {
   return (
     <section id="migration-prowlarr" className="mt-10 scroll-mt-6">
       <SectionLabel>{t("migration.prowlarr")}</SectionLabel>
-      <p className="py-1 text-ui text-ink-3">{t("migration.prowlarr.hint")}</p>
+      <p className="py-1 text-ui text-ink-3">{t("migration.prowlarr.hint")} {t("migrationPage.keyMayBeBlank")}</p>
       <form
         className="flex flex-wrap items-center gap-2 py-3"
         onSubmit={(e: FormEvent<HTMLFormElement>) => {
@@ -298,8 +305,8 @@ function ProwlarrCompareSection() {
           const data = new FormData(e.currentTarget);
           const url = String(data.get("url") ?? "").trim();
           const apiKey = String(data.get("apiKey") ?? "").trim();
-          if (!url || !apiKey) return;
-          secret.current = { url, apiKey };
+          if (!url) return;
+          secret.current = { url, ...(apiKey ? { apiKey } : {}) };
           compare.mutate();
           e.currentTarget.reset();
         }}
@@ -365,7 +372,7 @@ function FileReconcileSection({ allowReview }: { allowReview: boolean }) {
   const secret = useRef<{
     app: string;
     url: string;
-    apiKey: string;
+    apiKey?: string;
     mode: string;
     pathMappings: { from: string; to: string }[];
   } | null>(null);
@@ -423,7 +430,7 @@ function FileReconcileSection({ allowReview }: { allowReview: boolean }) {
       <p className="py-1 text-ui text-ink-3">
         {t(sourceApp === "sonarr" ? "migration.files.sonarrProofOnly" : "migration.files.hint")}
       </p>
-      <p className="text-ui text-ink-3">{t("migrationPage.pathMappingsAreOptionalLeave")}</p>
+      <p className="text-ui text-ink-3">{t("migrationPage.pathMappingsAreOptionalLeave")} {t("migrationPage.keyMayBeBlank")}</p>
       <form
         key={sourceApp}
         className="flex flex-wrap items-center gap-2 py-3"
@@ -435,11 +442,11 @@ function FileReconcileSection({ allowReview }: { allowReview: boolean }) {
           const body = {
             app: String(data.get("app")),
             url: String(data.get("url") ?? "").trim(),
-            apiKey: String(data.get("apiKey") ?? "").trim(),
+            ...typedKey(data),
             mode,
             pathMappings: from && to ? [{ from, to }] : [],
           };
-          if (!body.url || !body.apiKey) return;
+          if (!body.url) return;
           if (!!from !== !!to) {
             setMappingError(
               t("migrationPage.enterBothPathPrefixesOr")
@@ -1290,7 +1297,7 @@ export function MigrationPage() {
   const previewGeneration = useRef(0);
   const currentSourceIdentity = useRef<string | null>(null);
   const previewSecret = useRef<PreviewSecret | null>(null);
-  const applySecret = useRef<{ reportId: string; apiKey: string } | null>(null);
+  const applySecret = useRef<{ reportId: string; apiKey?: string } | null>(null);
   const applyInFlight = useRef(false);
   const rewire = useQuery({
     queryKey: ["seerr-rewire"],
@@ -1415,6 +1422,7 @@ export function MigrationPage() {
         onFileReport={selectReport}
       />
       <CutoverChecklistSection />
+      <KeptSources />
 
       <section className="mt-8">
         <div id="takeover" className="scroll-mt-6">
@@ -1448,13 +1456,13 @@ export function MigrationPage() {
             const body = {
               app: String(data.get("app")),
               url: String(data.get("url") ?? "").trim(),
-              apiKey: String(data.get("apiKey") ?? "").trim(),
+              ...typedKey(data),
               ...(videoArr && (reviewNativeSizes || repairArrPolicy)
                 ? { arrSizePolicy: "native-reviewed" as const }
                 : {}),
               ...(videoArr && repairArrPolicy ? { arrPolicyRepair: true as const } : {}),
             };
-            if (!body.url || !body.apiKey) return;
+            if (!body.url) return;
             const generation = ++previewGeneration.current;
             const sourceIdentity = JSON.stringify([body.app, body.url]);
             preview.reset();
@@ -1572,10 +1580,9 @@ export function MigrationPage() {
                   return;
                 const data = new FormData(event.currentTarget);
                 const apiKey = String(data.get("applyApiKey") ?? "").trim();
-                if (!apiKey) return;
                 applySecret.current = {
                   reportId: preview.data.response.reportId,
-                  apiKey,
+                  ...(apiKey ? { apiKey } : {}),
                 };
                 applyInFlight.current = true;
                 apply.mutate();
@@ -1588,7 +1595,6 @@ export function MigrationPage() {
                 autoComplete="off"
                 placeholder={t("migrationPage.reEnterApiKey")}
                 aria-label={t("migrationPage.reEnterApiKey")}
-                required
                 className="w-64 rounded-panel border border-rule bg-interactive px-3 py-2 text-ui"
               />
               <Button
@@ -1606,7 +1612,7 @@ export function MigrationPage() {
               >
                 {t("migration.apply") + (isApplyPending() ? ` · ${t("common.loading")}` : "")}
               </Button>
-              <span className="text-meta text-ink-3">{t("migration.applyHint")}</span>
+              <span className="text-meta text-ink-3">{t("migration.applyHint")} {t("migrationPage.keyMayBeBlank")}</span>
             </form>
           </>
         )}

@@ -1,3 +1,4 @@
+import path from "node:path";
 import { FEED_EXTRAS_MAX_BYTES, parseFeedChapters, transcriptKind, transcriptText } from "../services/podcastFeedExtras.js";
 import type { AppConfig } from "@mediarr/config";
 import { AppError, ErrorCode } from "@mediarr/contracts";
@@ -9,6 +10,7 @@ import {
   requestSchema_3ac039cd62,
   deletePodcastsByIdEpisodesByEpisodeIdFileBodySchema,
   postPodcastsByIdEpisodesByEpisodeIdSkipBodySchema,
+  postPodcastsByIdEpisodesByEpisodeIdPublishBodySchema,
   getPodcastsByIdEpisodesByEpisodeIdParamsSchema,
   patchPodcastsByIdBodySchema,
   patchPodcastsByIdBodySchema_0407,
@@ -897,6 +899,71 @@ export function registerPodcastRoutes(
         );
       if (ep.fileAssetId) return { queued: false, reason: "already downloaded", jobId: null };
       return queueEpisodeDownload(id, episodeId, req.id);
+    }
+  );
+
+  /**
+   * Publish one downloaded episode to an Audiobookshelf podcast library now (audit 2026-12-24,
+   * finding 6), as `/audiobooks/:id/publish` does for an audiobook. New episodes are published
+   * automatically after import; this is the manual path, e.g. after adding the integration.
+   */
+  app.post(
+    "/podcasts/:id/episodes/:episodeId/publish",
+    {
+      schema: {
+        params: episodeParams,
+        body: postPodcastsByIdEpisodesByEpisodeIdPublishBodySchema,
+        tags: ["podcasts"],
+      },
+    },
+    async (req, reply) => {
+      requireAdmin(req);
+      const { id, episodeId } = req.params as { id: string; episodeId: string };
+      const { integrationId } = req.body as { integrationId: string };
+      const integration = await db
+        .selectFrom("integrations")
+        .select(["kind", "enabled"])
+        .where("id", "=", integrationId)
+        .executeTakeFirst();
+      if (!integration || integration.kind !== "audiobookshelf" || Number(integration.enabled) !== 1)
+        throw new AppError(
+          ErrorCode.VALIDATION_FAILED,
+          applicationMessage("apiMessage.choose_an_enabled_audiobookshelf_integration_8c45f55f4b"),
+          400
+        );
+      const ep = await repo.getEpisode(episodeId);
+      if (!ep || ep.showIdentityId !== id)
+        throw new AppError(
+          ErrorCode.NOT_FOUND,
+          applicationMessage("apiMessage.episode_not_found_dcb9505c71"),
+          404
+        );
+      const asset = ep.fileAssetId
+        ? await db
+            .selectFrom("file_assets")
+            .select("path")
+            .where("id", "=", ep.fileAssetId)
+            .where("missing_since", "is", null)
+            .executeTakeFirst()
+        : undefined;
+      if (!asset)
+        throw new AppError(
+          ErrorCode.VALIDATION_FAILED,
+          applicationMessage("apiMessage.representation_has_no_placed_file_a3b1685339"),
+          400
+        );
+      const folder = path.dirname(asset.path);
+      const jobId = await runtime.engine.enqueue(
+        "podcasts.publish",
+        { episodeId, integrationId, folder },
+        {
+          idempotencyKey: `podcast-publish:${episodeId}:${integrationId}:${ep.fileAssetId}`,
+          resourceRef: `podcast-episode:${episodeId}`,
+          correlationId: req.id,
+        }
+      );
+      reply.code(202);
+      return { queued: true, folder, jobId };
     }
   );
 

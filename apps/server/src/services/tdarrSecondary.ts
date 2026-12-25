@@ -32,6 +32,8 @@ export interface TdarrSecondaryDeps {
     sourcePath: string;
     correlationId: string;
   }) => Promise<{ status: string; reason: string | null; fileAssetId: string | null }>;
+  /** told about each imported secondary file (the runtime queues its subtitle search) */
+  onImported?: (fileAssetId: string) => Promise<void>;
   now?: () => Date;
 }
 
@@ -230,6 +232,7 @@ export async function collectSecondaries(
     });
     if (result.status === "imported" && result.fileAssetId) {
       await finish(deps.db, row.id, "imported", null, result.fileAssetId);
+      await deps.onImported?.(result.fileAssetId);
       // the staging hardlink is Mediarr's own; the primary file is untouched
       await rm(path.dirname(row.stage_path), { recursive: true, force: true });
       report.imported++;

@@ -4,6 +4,8 @@ import { withReadableQueryData, isReadAccessRefusal, canRetainCachedQueryData } 
 import { SwipeReveal } from "../components/SwipeReveal.js";
 import { selectedRow, useTabletSplit } from "../lib/tablet-split.js";
 import { DownloadPauseControls } from "../components/DownloadPauseControls.js";
+import { DownloadRemoveControl } from "../components/DownloadRemoveControl.js";
+import { canRemoveFromClient } from "../lib/download-removal.js";
 import { DownloadQueueTools } from "../components/DownloadQueueTools.js";
 import { Link } from "@tanstack/react-router";
 import { ClientThroughput } from "../components/ClientThroughput.js";
@@ -18,7 +20,7 @@ import { canAskAdmin } from "../lib/permission-requests.js";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { mixedReadScope, useSession } from "../auth.js";
 import { api } from "../lib/api.js";
-import { formatBytes, formatClockTime, formatDateTime, formatRelative } from "../lib/format.js";
+import { formatBytes, formatClockTime, formatDateTime, formatNumber, formatRelative } from "../lib/format.js";
 import { overallTransferPercent, useDocumentCount } from "../lib/document-title.js";
 import { transferStalls } from "../lib/stall.js";
 import { t } from "../i18n/messages.js";
@@ -91,6 +93,9 @@ function UpgradeLine({ row }: { row: DownloadRow }) {
 import { MediaSearchActions } from "../components/MediaSearchActions.js";
 import { frozenOrder } from "../lib/frozen-order.js";
 import { clientPathBadge, type PathBadgeTone } from "../lib/client-path-badge.js";
+import { failureText } from "../lib/failure-text.js";
+import { failureText as connectionFailureText } from "../lib/connection.js";
+import { useStations } from "../lib/pipeline-stations.js";
 import { canDownloadFirst } from "../lib/download-first.js";
 import { DuplicateGrabsNotice } from "../components/DuplicateGrabsNotice.js";
 import { landingView, queueText, removalSafety, trackerProblem, type RemovalSafety } from "../lib/download-evidence.js";
@@ -594,8 +599,11 @@ function DownloadsContent({ scope }: { scope: readonly [string, boolean] }) {
   useDocumentCount(downloads.isSuccess ? downloads.data.total : null, overallTransferPercent(active));
 
   // MA081: one download's detail (times, timeline, phases, controls): under its row, or beside the list on a tablet
+  const waitingForImport =
+    useStations().data?.stations.find((station) => station.id === "import")?.count ?? null;
   const downloadDetails = (d: DownloadRow) => (
     <>
+      <DownloadReadinessFacts row={d} />
       <p className="flex flex-wrap gap-x-3 text-meta text-ink-3">
         {/* OP042: how long ago, with the exact time on hover */}
         <ExactTime at={d.grabbedAt}>
@@ -657,10 +665,9 @@ function DownloadsContent({ scope }: { scope: readonly [string, boolean] }) {
         subtitle={t("downloadsPage.activeAcquisitionsObservedDownloadClient")}
       />
       <DuplicateGrabsNotice activeCount={downloads.isSuccess ? downloads.data.total : 0} scope={scope ?? []} />
-      {isAdmin && !accessRefused && <DownloadQueueTools scope={scope ?? []} />}
 
       <section id="active" className="mt-8 scroll-mt-6">
-        <SectionLabel trailing={downloads.isSuccess ? String(downloads.data.total) : undefined}>{t("downloads.active")}</SectionLabel>
+        <SectionLabel trailing={downloads.isSuccess ? activeSummary(downloads.data.total, waitingForImport) : undefined}>{t("downloads.active")}</SectionLabel>
         {downloads.isError && downloads.data !== undefined && <QueryErrorState error={downloads.error} onRetry={() => void downloads.refetch()} />}
         {downloads.isPending ? (
           <p className="py-3 text-sm text-ink-3">{t("common.loading")}</p>
@@ -709,8 +716,7 @@ function DownloadsContent({ scope }: { scope: readonly [string, boolean] }) {
                 <p className="truncate font-medium">{d.title}</p>
               )}
               <UpgradeLine row={d} />
-              <DownloadReadinessFacts row={d} />
-              {d.failureReason && <p className="mt-1 break-words text-meta text-warning">{d.failureReason}</p>}
+              {d.failureReason && <p className="mt-1 break-words text-meta text-warning">{failureText(d.failureReason)}</p>}
               <TrackerProblemNotice
                 row={d}
                 canReannounce={d.downloadClientId ? clientSupportsCapability(d.downloadClientId, clientCapabilities.data, "supportsReannounce") === true && isAdmin : false}
@@ -722,18 +728,18 @@ function DownloadsContent({ scope }: { scope: readonly [string, boolean] }) {
               {canDownloadFirst(d, clientCapabilities.data) && (
                 <DownloadFirstButton row={d} disabled={effectsDisabled} disabledReason={disabledReason} />
               )}
+              {/* A stuck download can leave the client, with an optional block and new search */}
+              {canRemoveFromClient(d.status) && <DownloadRemoveControl grabId={d.id} title={d.title} />}
               <Button
                 variant="ghost"
-                className={`-ml-3 mt-0.5 px-3 py-0.5 text-meta ${split ? "" : "sm:hidden"}`}
+                className={`-ml-3 mt-0.5 px-3 py-0.5 text-meta`}
                 aria-expanded={split ? sideId === d.id : openDetails.has(d.id)}
                 aria-label={t("downloadsPage.detailsFor", { title: d.title })}
                 onClick={() => (split ? setSideId(sideId === d.id ? null : d.id) : toggleDetails(d.id))}
               >
                 {t("downloadsPage.showDetails")} <span aria-hidden="true">{(split ? sideId === d.id : openDetails.has(d.id)) ? "▴" : "▾"}</span>
               </Button>
-              {!split && <div className={openDetails.has(d.id) ? "" : "max-sm:hidden"}>
-                {downloadDetails(d)}
-              </div>}
+              {!split && openDetails.has(d.id) && downloadDetails(d)}
             </LedgerRow>
             </SwipeReveal>
             );
@@ -742,7 +748,7 @@ function DownloadsContent({ scope }: { scope: readonly [string, boolean] }) {
           {sideRow && (
             <aside
               aria-label={t("tabletSplit.detailFor", { title: sideRow.title })}
-              className="sticky top-[calc(var(--app-header-height,0px)+0.75rem)] max-h-[calc(100dvh-var(--app-header-height,0px)-1.5rem)] overflow-y-auto rounded-panel border border-rule bg-raised p-4"
+              className="sticky top-[calc(var(--app-header-height,0px)+0.75rem)] max-h-[calc(100dvh-var(--app-header-height,0px)-var(--strip-height)-1.5rem)] overflow-y-auto rounded-panel border border-rule bg-raised p-4"
             >
               <div className="mb-2 flex items-start justify-between gap-2">
                 <h2 className="min-w-0 break-words text-ui font-semibold">{sideRow.title}</h2>
@@ -782,6 +788,8 @@ function DownloadsContent({ scope }: { scope: readonly [string, boolean] }) {
         </section>
       )}
 
+      {isAdmin && !accessRefused && <DownloadQueueTools scope={scope ?? []} />}
+
       <ObservedQueueSection isAdmin={isAdmin} scope={scope} />
 
       {isAdmin && !accessRefused && <PermissionRequestsPanel disabled={effectsDisabled} disabledReason={disabledReason} />}
@@ -814,7 +822,7 @@ function DownloadsContent({ scope }: { scope: readonly [string, boolean] }) {
                 <p className="truncate text-ui">{d.title}</p>
               )}
               {d.failureReason && (
-                <p className="truncate text-meta text-danger">{d.failureReason}</p>
+                <p className="truncate text-meta text-danger">{failureText(d.failureReason)}</p>
               )}
               {/* OP064: how long it took from the grab until it was in */}
               {grabTurnaround(d) && <p className="text-meta text-ink-3">{grabTurnaround(d)}</p>}
@@ -848,6 +856,13 @@ function DownloadsContent({ scope }: { scope: readonly [string, boolean] }) {
       </section>
     </div>
   );
+}
+
+/** The active list in the chain's two stations; the plain total while the split is not known. */
+function activeSummary(total: number, waiting: number | null): string {
+  return waiting === null || waiting === 0 || waiting > total
+    ? formatNumber(total)
+    : t("downloads.activeSplit", { moving: formatNumber(total - waiting), waiting: formatNumber(waiting) });
 }
 
 /** OP053: a client that is untested or failing can be tested in place; the result shows inline. */
@@ -923,7 +938,7 @@ const PATH_BADGE_CLASS: Record<PathBadgeTone, string> = {
 };
 
 /** OP056: the last path check as a badge, with a read-only way to check again. */
-function ClientPathBadge({ client }: { client: ClientRow }) {
+export function ClientPathBadge({ client }: { client: ClientRow }) {
   const qc = useQueryClient();
   const recheck = useMutation({
     mutationFn: () => api<unknown>(`/download-clients/${encodeURIComponent(client.id)}/path-validation`),
@@ -948,6 +963,11 @@ function ClientPathBadge({ client }: { client: ClientRow }) {
       >
         {recheck.isPending ? t("clientPathBadge.checking") : t("clientPathBadge.recheck")}
       </Button>
+      {recheck.isError && (
+        <span role="alert" className="basis-full text-danger">
+          {t("clientPathBadge.recheckFailed", { reason: connectionFailureText(recheck.error) })}
+        </span>
+      )}
     </p>
   );
 }

@@ -3,12 +3,14 @@ import { successDescriptor, successMessage } from "@mediarr/contracts/success-me
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Db, ListSourcesTable } from "@mediarr/database";
-import { nowIso, sql } from "@mediarr/database";
+import { lockQualityProfileReferences, nowIso, sql } from "@mediarr/database";
 import {
   BookRepository,
+  ensureRoutedRepresentationProfile,
   IdentityRepository,
   MetadataRepository,
   MovieRepository,
+  RepresentationAssignmentError,
   SeriesRepository,
   AcquisitionExclusionRepository,
 } from "@mediarr/domain";
@@ -53,6 +55,38 @@ function parseFilters(raw: string) {
       ? { excludeTitleContains: parsedFilters.excludeTitleContains }
       : {}),
   };
+}
+
+/**
+ * The setup that carries the list's own folder and quality profile to a new title. A null id keeps
+ * the domain default; a problem means the title must stay out instead of landing somewhere else.
+ */
+async function listTitleSetup(
+  trx: Db,
+  source: ListSourcesTable,
+  domain: "movie" | "series"
+): Promise<{ id: string | null; problem: string | null }> {
+  const rootFolderId = source.target_root || null;
+  const qualityProfileId = source.quality_profile_id || null;
+  if (rootFolderId === null && qualityProfileId === null) return { id: null, problem: null };
+  const profile = await trx
+    .selectFrom("quality_profiles")
+    .select("name")
+    .where("id", "=", qualityProfileId ?? "")
+    .executeTakeFirst();
+  const folder = await trx
+    .selectFrom("root_folders")
+    .select("label")
+    .where("id", "=", rootFolderId ?? "")
+    .executeTakeFirst();
+  const name = ["Import list", profile?.name, folder?.label].filter(Boolean).join(" · ");
+  try {
+    const routing = { qualityProfileId, rootFolderId };
+    return { id: await ensureRoutedRepresentationProfile(trx, domain, routing, name), problem: null };
+  } catch (error) {
+    if (error instanceof RepresentationAssignmentError) return { id: null, problem: error.message };
+    throw error;
+  }
 }
 
 /**
@@ -235,6 +269,10 @@ export async function materializeListSource(
       ])).execute(),
       await trx.selectFrom("deletion_tombstones").selectAll().where("cleared_at", "is", null)
         .where("blocks_reacquire", "=", 1).execute(), [], blocks) : await new ListPreviewService(trx).prepare(source);
+    // One line for the whole list; every title held out for it says why in its own result.
+    if (preview.routingProblem) result.errors.push(preview.routingProblem.message);
+    // Resolved at the first new title and shared by the rest of this run.
+    let setup: Awaited<ReturnType<typeof listTitleSetup>> | null = null;
     for (const item of snapshots) {
       check();
       const claimed = await trx
@@ -356,9 +394,18 @@ export async function materializeListSource(
           ...(item.year == null ? {} : { year: item.year }),
           monitored: shouldMonitor,
         };
-        if (source.domain === "movie") identityId = await new MovieRepository(trx).create(input);
+        if (source.domain === "movie" || source.domain === "series") {
+          setup ??= await listTitleSetup(trx, source, source.domain);
+          if (setup.problem) {
+            if (!result.errors.includes(setup.problem)) result.errors.push(setup.problem);
+            skip(`POLICY_REJECTED: ${setup.problem}`);
+            continue;
+          }
+        }
+        const representationProfileId = setup?.id ?? null;
+        if (source.domain === "movie") identityId = await new MovieRepository(trx).create({ ...input, representationProfileId });
         else if (source.domain === "series")
-          identityId = await new SeriesRepository(trx).create(input);
+          identityId = await new SeriesRepository(trx).create({ ...input, representationProfileId });
         else if (source.domain === "book") {
           const evidence = authorEvidence.get(item.id);
           const author =
@@ -388,12 +435,15 @@ export async function materializeListSource(
           // Work monitoring is the source policy gate. Its default format remains desired even
           // when the Work starts unmonitored, so none -> all does not leave it silently unhunted.
           // Creation is atomic with the Work: replays never replace operator-edited targets.
+          // A book reaches a quality profile through its format target, so the list's goes there.
           const now = nowIso();
+          await lockQualityProfileReferences(trx, [source.quality_profile_id]);
           await trx
             .insertInto("book_format_targets")
             .values({
               id: randomUUID(),
               work_identity_id: identityId,
+              quality_profile_id: source.quality_profile_id,
               edition_id: null,
               format: "epub",
               requirement: "required",
@@ -414,8 +464,8 @@ export async function materializeListSource(
           const bound = await identities.setExternalAlias(identityId, { provider: "tmdb", namespace: source.domain, value: exactProviderId });
           if (bound.conflictId) throw new Error("Trakt watchlist provider identity changed during admission");
         }
-        // Preserve source-specific desired configuration as evidence; this does not silently replace
-        // an existing library entity's operator-managed routing or quality policy.
+        // Keep what the list asked for as evidence beside the setup or format target it was given.
+        // Only a title added here gets it: an existing title keeps its own folder and profile.
         await new MetadataRepository(trx).setField(
           identityId,
           `importList:${source.id}`,

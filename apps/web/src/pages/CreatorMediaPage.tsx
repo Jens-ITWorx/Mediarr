@@ -836,7 +836,7 @@ export function CreatorsPage() {
                 id="creator-source-url"
                 name="url"
                 type="text"
-                placeholder="https://www.youtube.com/@creator or @creator"
+                placeholder={t("creators.channelPlaceholder")}
                 disabled={gate.disabled}
               />
             </FormField>

@@ -1,7 +1,9 @@
-import { spawn } from "node:child_process";
-import { createWriteStream } from "node:fs";
+import { nativeZipCrc } from "./nativeMedia.js";
+import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { createReadStream, createWriteStream } from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import yauzl, { type Entry, type ZipFile } from "yauzl";
 import { assertCapability, type EffectCapability } from "@mediarr/effects";
@@ -14,6 +16,7 @@ import {
   type UnpackBudget,
 } from "./archive-guard.js";
 import { freeBytes } from "./fsops.js";
+import { matchesRarFacts, readRarFacts, type RarFacts } from "./rar-headers.js";
 
 export type GeneralArchiveFormat = "zip" | "rar" | "7z" | "unknown";
 
@@ -66,6 +69,15 @@ export interface UnpackReservation {
   }): Promise<void>;
   failed(error: string): Promise<void>;
   release(finalStatus: "imported" | "failed" | "needs_review"): Promise<void>;
+  /** A completed stage this grab already owns for the unchanged source; reused, not re-extracted. */
+  readonly resumedStage?: ResumedUnpackStage;
+}
+
+export interface ResumedUnpackStage {
+  stagingPath: string;
+  archives: PreparedImportOutput["archives"];
+  extractedFiles: string[];
+  extractedBytes: number;
 }
 
 export interface GeneralUnpackOptions {
@@ -173,6 +185,27 @@ export async function prepareImportOutput(
   try {
     reservation =
       typeof options.reservation === "function" ? await options.reservation() : options.reservation;
+    if (reservation?.resumedStage) {
+      const resumed = reservation.resumedStage;
+      // An interruption after staging (a deploy) left this grab's finished stage; import from it.
+      if (!path.resolve(resumed.stagingPath).startsWith(path.resolve(options.stagingRoot) + path.sep)) {
+        throw new GeneralUnpackError(
+          "refusing to reuse an unpack stage outside its staging root",
+          "OUTPUT_VERIFICATION_FAILED"
+        );
+      }
+      return {
+        sourcePath,
+        outputPath: resumed.stagingPath,
+        staged: true,
+        archives: resumed.archives,
+        extractedFiles: resumed.extractedFiles,
+        totalUncompressedBytes: resumed.extractedBytes,
+        cleanupRoot: resumed.stagingPath,
+        stagingRoot: options.stagingRoot,
+        reservation,
+      };
+    }
     await fsp.mkdir(options.stagingRoot, { recursive: true });
     cleanupRoot = await fsp.mkdtemp(path.join(options.stagingRoot, "mediarr-unpack-"));
     const operation = {
@@ -453,9 +486,257 @@ export class SystemSevenZipTool implements ExternalArchiveTool {
       signal,
       4 * 1024 * 1024,
       archiveExtractionTimeoutMs(maxOutputBytes, this.timeoutMs),
-      maxOutputBytes == null ? undefined : { directory: destinationDir, maxBytes: maxOutputBytes }
+      maxOutputBytes == null
+        ? {}
+        : { outputGuard: { directory: destinationDir, maxBytes: maxOutputBytes } }
     );
   }
+}
+
+/**
+ * RAR (4 and 5) and 7z through `bsdtar` (libarchive, BSD licence), which refuses to write outside the
+ * destination. A split RAR set is one continuous stream, so its volumes are fed in order over stdin.
+ * Completeness and checksums of RAR content are judged here from its headers (see rar-headers.ts).
+ */
+export class SystemBsdtarTool implements ExternalArchiveTool {
+  constructor(
+    private readonly command = process.env.MEDIARR_BSDTAR_PATH ?? "bsdtar",
+    private readonly timeoutMs = MAX_ARCHIVE_EXTRACTION_TIMEOUT_MS
+  ) {}
+
+  async available(signal?: AbortSignal): Promise<boolean> {
+    try {
+      await runCommand(this.command, ["--version"], signal, 1024 * 1024, ARCHIVE_INSPECTION_TIMEOUT_MS);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async inspect(archivePath: string, signal?: AbortSignal): Promise<ArchiveEntryDescriptor[]> {
+    const input = await archiveInput(archivePath);
+    // A split set is read to its end to list it, so its time limit follows its size.
+    const timeout = input.volumes
+      ? archiveExtractionTimeoutMs(input.bytes, this.timeoutMs)
+      : ARCHIVE_INSPECTION_TIMEOUT_MS;
+    const entries = parseBsdtarListing(
+      await this.#run(
+        this.command,
+        ["--numeric-owner", "-tvf", input.file],
+        signal,
+        16 * 1024 * 1024,
+        timeout,
+        { env: UTF8_ENVIRONMENT, ...(input.volumes ? { stdin: input.volumes } : {}) }
+      )
+    );
+    if (entries.length === 0)
+      throw new GeneralUnpackError("the archive lists no files", "EXTRACTION_FAILED");
+    return entries;
+  }
+
+  async extract(
+    archivePath: string,
+    destinationDir: string,
+    signal?: AbortSignal,
+    maxOutputBytes?: number
+  ): Promise<void> {
+    const input = await archiveInput(archivePath);
+    await this.#run(
+      this.command,
+      ["-xf", input.file, "--no-same-owner", "--no-same-permissions", "-C", destinationDir],
+      signal,
+      4 * 1024 * 1024,
+      archiveExtractionTimeoutMs(maxOutputBytes, this.timeoutMs),
+      {
+        env: UTF8_ENVIRONMENT,
+        ...(input.volumes ? { stdin: input.volumes } : {}),
+        ...(maxOutputBytes == null
+          ? {}
+          : { outputGuard: { directory: destinationDir, maxBytes: maxOutputBytes } }),
+      }
+    );
+    if (input.facts && !(await matchesRarFacts(input.facts, await walkRegularFiles(destinationDir), signal)))
+      throw new GeneralUnpackError("the archive is damaged: a file failed its checksum", "EXTRACTION_FAILED");
+  }
+
+  /** Reads one file of a single-volume archive into memory, at most `maxBytes`; writes nothing. */
+  async readEntry(
+    archivePath: string,
+    choose: (paths: string[]) => string | undefined,
+    maxBytes: number,
+    signal?: AbortSignal
+  ): Promise<Buffer | null> {
+    const files = (await this.inspect(archivePath, signal)).filter((entry) => entry.kind === "file");
+    const chosen = choose(files.map((entry) => entry.path));
+    const entry = files.find((file) => file.path === chosen);
+    if (!entry || entry.uncompressedSize > maxBytes) return null;
+    const bytes = await runCommandBytes(
+      this.command,
+      // Names are patterns to bsdtar; every special character is escaped.
+      ["-xOqf", path.resolve(archivePath), "--", entry.path.replace(/[\\*?[\]]/g, "\\$&")],
+      signal,
+      maxBytes + 64 * 1024,
+      ARCHIVE_INSPECTION_TIMEOUT_MS,
+      { env: UTF8_ENVIRONMENT }
+    );
+    return bytes.length === entry.uncompressedSize ? bytes : null;
+  }
+
+  /** A format this tool does not know says nothing about the archive; it is not reported as damaged. */
+  async #run(...args: Parameters<typeof runCommand>): Promise<string> {
+    try {
+      return await runCommand(...args);
+    } catch (error) {
+      if (error instanceof Error && /support unavailable|unsupported/i.test(error.message))
+        throw new GeneralUnpackError(
+          `bsdtar cannot read this kind of archive: ${error.message}`,
+          "EXTRACTOR_UNAVAILABLE"
+        );
+      throw error;
+    }
+  }
+}
+
+/** Names outside ASCII are only read and written correctly in a UTF-8 locale. */
+const UTF8_ENVIRONMENT = { LC_ALL: "C.UTF-8" };
+
+/** The first tool the host offers: bsdtar from the Mediarr image, else an operator's own 7z. */
+export class SystemArchiveTool implements ExternalArchiveTool {
+  constructor(
+    private readonly bsdtar: ExternalArchiveTool = new SystemBsdtarTool(),
+    private readonly sevenZip: ExternalArchiveTool = new SystemSevenZipTool(),
+    /** a configured 7z path is the operator's explicit choice */
+    private readonly preferSevenZip = Boolean(process.env.MEDIARR_7Z_PATH)
+  ) {}
+
+  async available(signal?: AbortSignal): Promise<boolean> {
+    return (await this.bsdtar.available(signal)) || (await this.sevenZip.available(signal));
+  }
+
+  async #required(archivePath: string, signal?: AbortSignal): Promise<ExternalArchiveTool> {
+    const sevenZipFirst =
+      this.preferSevenZip ||
+      ((await detectGeneralArchiveFormat(archivePath)) === "rar" &&
+        (await readRarFacts([archivePath])).solid);
+    const order = sevenZipFirst ? [this.sevenZip, this.bsdtar] : [this.bsdtar, this.sevenZip];
+    for (const tool of order) if (await tool.available(signal)) return tool;
+    throw new GeneralUnpackError("RAR/7z extractor unavailable", "EXTRACTOR_UNAVAILABLE");
+  }
+
+  async inspect(archivePath: string, signal?: AbortSignal): Promise<ArchiveEntryDescriptor[]> {
+    return (await this.#required(archivePath, signal)).inspect(archivePath, signal);
+  }
+
+  async extract(
+    archivePath: string,
+    destinationDir: string,
+    signal?: AbortSignal,
+    maxOutputBytes?: number
+  ): Promise<void> {
+    await (await this.#required(archivePath, signal)).extract(archivePath, destinationDir, signal, maxOutputBytes);
+  }
+}
+
+/**
+ * The volumes of a split RAR set in reading order, or the single file itself. Both naming styles:
+ * `x.part01.rar, x.part02.rar …` and `x.rar, x.r00 … x.r99, x.s00 …`.
+ */
+export async function rarVolumes(archivePath: string): Promise<string[]> {
+  const directory = path.dirname(archivePath);
+  const name = path.basename(archivePath);
+  const modern = /^(.*\.part)(\d+)(\.rar)$/i.exec(name);
+  const classic = modern ? null : /^(.*\.)rar$/i.exec(name);
+  if (!modern && !classic) return [archivePath];
+  const prefix = (modern ?? classic)![1]!.toLowerCase();
+  const found: { name: string; order: number }[] = [];
+  for (const candidate of await fsp.readdir(directory)) {
+    const lower = candidate.toLowerCase();
+    if (!lower.startsWith(prefix)) continue;
+    const rest = lower.slice(prefix.length);
+    if (modern) {
+      const number = /^(\d+)\.rar$/.exec(rest);
+      if (number) found.push({ name: candidate, order: Number(number[1]) });
+    } else {
+      const volume = /^([r-z])(\d{2})$/.exec(rest);
+      if (volume)
+        found.push({
+          name: candidate,
+          order: 1 + (volume[1]!.charCodeAt(0) - 114) * 100 + Number(volume[2]),
+        });
+    }
+  }
+  if (classic) found.push({ name, order: 0 });
+  found.sort((left, right) => left.order - right.order);
+  const first = found[0]?.order ?? 0;
+  const missing = found.findIndex((volume, index) => volume.order !== first + index);
+  if (missing > 0 || (modern && first !== 1))
+    throw new GeneralUnpackError(
+      `a part of this split archive is missing before ${found[Math.max(missing, 0)]!.name}`,
+      "EXTRACTION_FAILED"
+    );
+  return found.map((volume) => path.join(directory, volume.name));
+}
+
+async function archiveInput(
+  archivePath: string
+): Promise<{ file: string; volumes?: string[]; bytes: number; facts: RarFacts | null }> {
+  const volumes = await rarVolumes(archivePath);
+  let facts: RarFacts | null = null;
+  if ((await detectGeneralArchiveFormat(volumes[0]!)) === "rar") {
+    facts = await readRarFacts(volumes);
+    if (facts.encrypted)
+      throw new GeneralUnpackError("this archive is protected with a password", "EXTRACTION_FAILED");
+    if (facts.solid)
+      throw new GeneralUnpackError(
+        "this RAR uses solid compression, which bsdtar cannot read; a configured 7z can",
+        "EXTRACTOR_UNAVAILABLE"
+      );
+    if (facts.incomplete)
+      throw new GeneralUnpackError(
+        `the part after ${path.basename(volumes.at(-1)!)} of this split archive is missing`,
+        "EXTRACTION_FAILED"
+      );
+    if (facts.truncated)
+      throw new GeneralUnpackError("this archive ends too early; the download is incomplete", "EXTRACTION_FAILED");
+  }
+  if (volumes.length < 2) return { file: path.resolve(archivePath), bytes: 0, facts };
+  let bytes = 0;
+  for (const volume of volumes) bytes += (await fsp.stat(volume)).size;
+  return { file: "-", volumes, bytes, facts };
+}
+
+/** `bsdtar -tv`: mode, links, owner, group, size, date and name; odd characters come as octal. */
+export function parseBsdtarListing(output: string): ArchiveEntryDescriptor[] {
+  const entries: ArchiveEntryDescriptor[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    if (!line) continue;
+    const match =
+      /^([-dlhbcps])\S*\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+[\d:]+ (.+)$/.exec(line);
+    if (!match) throw new GeneralUnpackError("unreadable archive listing", "EXTRACTION_FAILED");
+    const [, type, size, name] = match as unknown as [string, string, string, string];
+    entries.push({
+      path: decodeBsdtarName(name),
+      uncompressedSize: type === "d" ? 0 : Number(size),
+      compressedSize: null,
+      kind: type === "d" ? "directory" : type === "-" ? "file" : "symlink",
+    });
+  }
+  return entries;
+}
+
+const BSDTAR_ESCAPES: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, "\\": 92 };
+
+function decodeBsdtarName(name: string): string {
+  if (!name.includes("\\")) return name;
+  const parts: Buffer[] = [];
+  let last = 0;
+  for (const escape of name.matchAll(/\\([0-7]{3}|[abfnrtv\\])/g)) {
+    parts.push(Buffer.from(name.slice(last, escape.index)));
+    parts.push(Buffer.from([BSDTAR_ESCAPES[escape[1]!] ?? parseInt(escape[1]!, 8)]));
+    last = escape.index + escape[0].length;
+  }
+  parts.push(Buffer.from(name.slice(last)));
+  return Buffer.concat(parts).toString("utf8");
 }
 
 export function parseSevenZipListing(output: string): ArchiveEntryDescriptor[] {
@@ -879,22 +1160,50 @@ const CRC32_TABLE = Uint32Array.from({ length: 256 }, (_, index) => {
 });
 
 function updateCrc32(current: number, bytes: Uint8Array): number {
+  const native = nativeZipCrc(current, bytes);
+  if (native !== undefined) return native;
   let crc = current;
   for (const byte of bytes) crc = CRC32_TABLE[(crc ^ byte) & 0xff]! ^ (crc >>> 8);
   return crc >>> 0;
 }
 
-function runCommand(
+async function* concatenated(files: string[]): AsyncGenerator<Buffer> {
+  for (const file of files) for await (const chunk of createReadStream(file)) yield chunk as Buffer;
+}
+
+async function runCommand(...args: Parameters<typeof runCommandBytes>): Promise<string> {
+  return (await runCommandBytes(...args)).toString("utf8");
+}
+
+async function runCommandBytes(
   command: string,
   args: string[],
   signal: AbortSignal | undefined,
   maxOutputBytes: number,
   timeoutMs: number,
-  outputGuard?: { directory: string; maxBytes: number }
-): Promise<string> {
+  options: {
+    outputGuard?: { directory: string; maxBytes: number };
+    env?: Record<string, string>;
+    /** files written to the tool's stdin one after another */
+    stdin?: string[];
+  } = {}
+): Promise<Buffer> {
+  const { outputGuard } = options;
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, args, {
+      windowsHide: true,
+      stdio: [options.stdin ? "pipe" : "ignore", "pipe", "pipe"],
+      ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
+    }) as ChildProcessByStdio<Writable | null, Readable, Readable>;
+    let inputError: unknown = null;
+    if (options.stdin && child.stdin)
+      void pipeline(concatenated(options.stdin), child.stdin).catch((error: NodeJS.ErrnoException) => {
+        // The tool may stop reading once it has what it needs; its exit code is then the answer.
+        if (error.code === "EPIPE" || error.code === "ERR_STREAM_PREMATURE_CLOSE") return;
+        inputError = error;
+        child.kill();
+      });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let outputBytes = 0;
@@ -950,9 +1259,11 @@ function runCommand(
       clearGuards();
       reject(error);
     });
-    child.once("exit", (code) => {
+    // "close", not "exit": the last output may still be on its way when the process is gone.
+    child.once("close", (code) => {
       clearGuards();
-      if (code === 0) resolve(Buffer.concat(stdout).toString("utf8"));
+      if (inputError) reject(inputError);
+      else if (code === 0) resolve(Buffer.concat(stdout));
       else
         reject(
           new Error(

@@ -2,7 +2,7 @@ import { AppError, ErrorCode } from "@mediarr/contracts";
 import { applicationMessage } from "@mediarr/contracts/api-messages";
 import { isPostgresDb, nowIso, type Db } from "@mediarr/database";
 import { RepresentationProfileRepository } from "@mediarr/domain";
-import { activateMovieRepresentation, type PersonaVariant } from "./compatRepresentation.js";
+import { activateMovieRepresentation, personaScopedProfileIds, type PersonaVariant } from "./compatRepresentation.js";
 
 type MovieMonitorRow = {
   identity_id: string;
@@ -17,7 +17,10 @@ export async function moviePersonaMonitoring(
   slotKey: string | null
 ): Promise<Map<string, boolean>> {
   const result = new Map(rows.map((row) => [row.identity_id, row.monitored === 1]));
-  const scoped = slotKey ? rows.filter((row) => row.representation_profile_id !== null) : [];
+  const scopedProfiles = await personaScopedProfileIds(db, slotKey);
+  const scoped = slotKey
+    ? rows.filter((row) => row.representation_profile_id !== null && scopedProfiles.has(row.representation_profile_id))
+    : [];
   if (!slotKey || !scoped.length) return result;
   const editions = await db
     .selectFrom("movie_editions")
@@ -81,7 +84,9 @@ export async function setMoviePersonaMonitoring(
       applicationMessage("apiMessage.movie_not_found_1e2b8a733c"),
       404
     );
-  if (!variant.slotKey || (!initialize && !movie.representation_profile_id)) {
+  const singleSlot = movie.representation_profile_id !== null &&
+    !(await personaScopedProfileIds(db, variant.slotKey)).has(movie.representation_profile_id);
+  if (!variant.slotKey || singleSlot || (!initialize && !movie.representation_profile_id)) {
     await db
       .updateTable("movies")
       .set({ monitored: monitored ? 1 : 0, updated_at: nowIso() })

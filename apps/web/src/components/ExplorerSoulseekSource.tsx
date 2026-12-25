@@ -215,7 +215,7 @@ export function ExplorerSoulseekSource({
       >
         <span id="explorer-soulseek-heading">{t("explorerSoulseekSource.soulseekPeers")}</span>
       </SectionLabel>
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-panel border border-rule bg-raised p-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-rule py-4">
         <div className="min-w-0 text-ui">
           <p className="font-medium text-ink">
             {data.album.title}

@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SafeHttpClient } from "@mediarr/networking";
 import { TvdbProvider } from "./tvdb.js";
-import { CredentialMissingError, MetadataNoMatchError } from "../governance.js";
+import { CredentialMissingError, CredentialRejectedError, MetadataNoMatchError } from "../governance.js";
 
 /**
  * TheTVDB adapter contract/mock tests: the login handshake (apikey [+ pin] -> bearer token),
@@ -194,9 +194,10 @@ describe("TvdbProvider (mock)", () => {
       getApiKey: async () => "invalid-fixture-key",
       endpoint: base,
     });
-    await expect(provider.fetch({ domain: "series", aliasValue: "121361" })).rejects.toMatchObject({
-      statusCode: 401,
-    });
+    // A refused key is its own error: the orchestrator skips TVDB instead of failing the job.
+    await expect(provider.fetch({ domain: "series", aliasValue: "121361" })).rejects.toBeInstanceOf(
+      CredentialRejectedError
+    );
   });
 
   it("keeps malformed catalog IDs and login tokens as provider failures", async () => {

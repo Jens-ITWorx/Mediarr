@@ -286,6 +286,58 @@ for (const dialect of await testDialects()) {
       ]);
     });
 
+    it("follows a remount to a new device number without duplicating the physical file", async () => {
+      const map = new Map<string, StatIdentity | "MISSING">([
+        ["/dl/movie.mkv", idOf("70", "100", 1000, 2)],
+        ["/lib/movie.mkv", idOf("70", "100", 1000, 2)],
+      ]);
+      const g = new OwnershipGraph(ctx.handle.db, scriptedStat(map));
+      await g.ingestTorrent(torrent("A", "/dl/movie.mkv"));
+      const first = await g.ingestLibraryFile("fa1", "/lib/movie.mkv");
+
+      // The mounts come back as device 72; inode and size are unchanged.
+      map.set("/dl/movie.mkv", idOf("72", "100", 1000, 2));
+      map.set("/lib/movie.mkv", idOf("72", "100", 1000, 2));
+      const again = await g.ingestLibraryFile("fa1", "/lib/movie.mkv");
+      await g.ingestTorrent(torrent("A", "/dl/movie.mkv"));
+
+      expect(again.physicalFileId).toBe(first.physicalFileId);
+      const files = await ctx.handle.db
+        .selectFrom("physical_files")
+        .select(["id", "device_id"])
+        .execute();
+      expect(files).toEqual([{ id: first.physicalFileId, device_id: "72" }]);
+      const claims = await ctx.handle.db
+        .selectFrom("ownership_claims")
+        .select(["owner_kind", "active"])
+        .orderBy("owner_kind")
+        .execute();
+      expect(claims).toEqual([
+        { owner_kind: "library", active: 1 },
+        { owner_kind: "torrent", active: 1 },
+      ]);
+      expect(await g.classify(first.physicalFileId!)).toBe("owned-by-library");
+    });
+
+    it("records a new physical file when the remounted path holds a different file", async () => {
+      const map = new Map<string, StatIdentity | "MISSING">([
+        ["/lib/movie.mkv", idOf("70", "100", 1000, 1)],
+      ]);
+      const g = new OwnershipGraph(ctx.handle.db, scriptedStat(map));
+      const first = await g.ingestLibraryFile("fa1", "/lib/movie.mkv");
+      // Same inode number on the new device but another size: not provably the same file.
+      map.set("/lib/movie.mkv", idOf("72", "100", 2000, 1));
+      const again = await g.ingestLibraryFile("fa1", "/lib/movie.mkv");
+      expect(again.physicalFileId).not.toBe(first.physicalFileId);
+      expect(
+        await ctx.handle.db
+          .selectFrom("ownership_claims")
+          .select("active")
+          .orderBy("active")
+          .execute()
+      ).toEqual([{ active: 0 }, { active: 1 }]);
+    });
+
     it("two cross-seeded torrents + one library rep → cross-seeded; removals preserve bytes", async () => {
       const shared = idOf("d1", "200", 2000, 3);
       const map = new Map<string, StatIdentity | "MISSING">([

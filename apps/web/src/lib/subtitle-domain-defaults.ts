@@ -79,5 +79,8 @@ export function subtitleDefaultWrite(
 
 /** Migration preview: readable labels for plan item kinds that are not self-explanatory. */
 export function migrationPlanKindLabel(kind: string): string {
-  return kind === "subtitle-default" ? t("migration.kind.subtitleDefault") : kind;
+  if (kind === "subtitle-default") return t("migration.kind.subtitleDefault");
+  if (kind === "subtitle-assignment") return t("migration.kind.subtitleAssignment");
+  if (kind === "music-follow") return t("migration.kind.musicFollow");
+  return kind;
 }

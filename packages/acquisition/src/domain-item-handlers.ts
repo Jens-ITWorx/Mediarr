@@ -11,6 +11,7 @@ import {
 import { BookMonitoringService } from "@mediarr/books";
 import type { DecisionPolicy } from "@mediarr/release-engine";
 import type { OrchestratorDeps, AcquisitionOrchestrator, AcquireResult } from "./orchestrator.js";
+import { albumIdOf, musicAlbumNotWanted } from "./music-album.js";
 
 type ItemOptions = NonNullable<Parameters<AcquisitionOrchestrator["acquireItem"]>[2]>;
 interface ItemRequest {
@@ -53,6 +54,21 @@ class ItemHandlers {
       options
     );
     return { perSlot: [{ slot: format, result }] };
+  }
+  /**
+   * Music album: only a monitored, released album with tracks still missing is searched. An album
+   * whose files are all present but below the quality policy floor is reported, never re-grabbed:
+   * Music replaces track files only through the reviewed upgrade, after which the tracks are
+   * missing again and this path fills them under the same floor.
+   */
+  async album({ resourceRef, defaultPolicy, options }: ItemRequest) {
+    const ports = this.deps.musicAlbum;
+    const albumId = albumIdOf(resourceRef);
+    const state = ports && albumId ? await ports.wanted(albumId) : null;
+    if (!ports || state?.status !== "missing")
+      return { perSlot: [{ slot: "default", result: musicAlbumNotWanted(state, Boolean(ports)) }] };
+    const result = await this.services.acquire(resourceRef, defaultPolicy, options);
+    return { perSlot: [{ slot: "default", result }] };
   }
   async season({ resourceRef, defaultPolicy, options }: ItemRequest) {
     // C3 — season packs are representation-scoped too: the persona's slot (when set) tags the grab
@@ -307,6 +323,11 @@ export function createAcquisitionItemRegistry(deps: OrchestratorDeps, services: 
     declaration: getDomain("audiobook"),
     resourceKinds: ["audiobook-edition"],
     ports: { acquireItem: single },
+  });
+  registry.register({
+    declaration: getDomain("music"),
+    resourceKinds: ["album"],
+    ports: { acquireItem: (request) => handlers.album(request) },
   });
   registry.register({
     declaration: getDomain("comic"),

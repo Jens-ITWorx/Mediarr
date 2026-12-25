@@ -137,6 +137,16 @@ describe("seed contracts", () => {
       isContractSatisfied(contract, { ratio: null, seedingTimeSeconds: 5000 }, { isPack: true })
     ).toBe(false);
   });
+
+  it("never relaxes a user minimum for packs or accepts unbounded client readings", () => {
+    const contract = { min_ratio: 1, min_seed_time_seconds: 900, pack_min_seed_time_seconds: 300 };
+    const check = (ratio: number, seedingTimeSeconds: number) =>
+      isContractSatisfied(contract, { ratio, seedingTimeSeconds }, { isPack: true });
+    expect(check(1, 300)).toBe(false);
+    expect(check(1, 900)).toBe(true);
+    expect(check(Infinity, 900)).toBe(false);
+    expect(check(1, Infinity)).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------------------------------
@@ -472,6 +482,58 @@ describe("poller + router (db-backed)", () => {
       .executeTakeFirstOrThrow();
     expect(grab.status).toBe("sent");
     expect(grab.external_client_job_id).toBe("live-hash");
+  });
+
+  it("records the indexer's seed contract when a torrent intent is adopted", async () => {
+    const indexerId = randomUUID();
+    await dbCtx.handle.db
+      .insertInto("indexers")
+      .values({
+        id: indexerId,
+        name: "tracker",
+        protocol: "torznab",
+        enabled: 1,
+        priority: 25,
+        url: "http://tracker.invalid",
+        api_key: null,
+        categories: "[]",
+        definition_id: null,
+        settings: "{}",
+        request_delay_ms: null,
+        rate_limit_per_hour: null,
+        query_limit_per_day: null,
+        grab_limit_per_day: null,
+        minimum_seeders: null,
+        seed_ratio: 1.5,
+        seed_time_minutes: 60,
+        pack_seed_time_minutes: 120,
+        proxy: null,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      })
+      .execute();
+    fake.jobs = [fakeJob({ externalId: "adopted-hash", state: "downloading" })];
+    const grabId = await insertGrab({
+      status: "dispatch_unknown",
+      external_client_job_id: "adopted-hash",
+      indexer_id: indexerId,
+    });
+    const outcomes = await new DownloadPoller(dbCtx.handle.db, router).pollOnce();
+    expect(outcomes.find((o) => o.grabId === grabId)?.transition).toBe("adopted");
+    const store = new SeedContractStore(dbCtx.handle.db);
+    expect(await store.getByGrab(grabId)).toMatchObject({
+      min_ratio: 1.5,
+      min_seed_time_seconds: 3600,
+      pack_min_seed_time_seconds: 7200,
+      source: "merged",
+    });
+    // the racing dispatch confirming the same intent keeps the recorded contract and does not throw
+    await store.ensure(
+      grabId,
+      { minRatio: 9, minSeedTimeSeconds: null, packMinSeedTimeSeconds: null },
+      "merged"
+    );
+    expect((await store.getByGrab(grabId))?.min_ratio).toBe(1.5);
   });
 
   it("V3-H9: adopts a pending intent by its CORRELATION TAG when no external id was known yet (never by title)", async () => {

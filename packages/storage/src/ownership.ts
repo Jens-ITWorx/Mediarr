@@ -4,6 +4,7 @@ import {
   parseMusicRenditionRenameBindings,
   readMusicRenditionRenameJournal,
 } from "./music-rename-proof.js";
+import { nativeHardlinks } from "./nativeMedia.js";
 import { randomUUID } from "node:crypto";
 import fsp from "node:fs/promises";
 import { isMediarrInternalEntryName } from "./internal-entries.js";
@@ -451,8 +452,35 @@ export class OwnershipGraph {
       .where("device_id", "=", id.deviceId)
       .where("inode", "=", id.inode)
       .executeTakeFirst();
+    // A remount can hand the same filesystem a new device number (Unraid renumbers its shfs mounts on
+    // every container recreate). The file itself is unchanged: same path, same inode, same size, and
+    // this owner still holds an active claim on it. Move that row to the new device instead of
+    // creating a duplicate; otherwise every restart leaves a full copy of the graph behind as
+    // inactive claims (368k of 452k rows on one live install after six restarts). Anything weaker
+    // than that exact match still records a new physical file, as before.
+    const remounted = existing
+      ? undefined
+      : await this.db
+          .selectFrom("ownership_claims as c")
+          .innerJoin("physical_files as f", "f.id", "c.physical_file_id")
+          .select("f.id")
+          .where("c.owner_kind", "=", owner.ownerKind)
+          .where("c.owner_ref", "=", owner.ownerRef)
+          .where("c.active", "=", 1)
+          .where("c.path", "=", filePath)
+          .where("f.inode", "=", id.inode)
+          .where("f.size_bytes", "=", id.sizeBytes)
+          .where("f.device_id", "!=", id.deviceId)
+          .executeTakeFirst();
     let physicalFileId: string;
-    if (existing) {
+    if (remounted) {
+      physicalFileId = remounted.id;
+      await this.db
+        .updateTable("physical_files")
+        .set({ device_id: id.deviceId, link_count: id.linkCount, last_seen_at: now })
+        .where("id", "=", remounted.id)
+        .execute();
+    } else if (existing) {
       physicalFileId = existing.id;
       await this.db
         .updateTable("physical_files")
@@ -720,39 +748,37 @@ export class OwnershipGraph {
       ])
       .where("ownership_claims.active", "=", 1)
       .execute();
-    const lib = claims.filter((c) => c.kind === "library");
-    const tor = claims.filter((c) => c.kind === "torrent");
+    const native = nativeHardlinks(claims);
+    if (native) return native;
     const out: {
       libraryPath: string;
       torrentPath: string;
       sizeBytes: number;
       wasteBytes: number;
     }[] = [];
-    // Index seeding copies by name+size once: the sweep is linear, not library × torrents.
-    const byNameAndSize = new Map<string, typeof tor>();
-    for (const t of tor) {
+    // A seeded physical file is excluded entirely, even under a different name.
+    // For every remaining library file the first same-name/size torrent is sufficient.
+    const byNameAndSize = new Map<string, string>();
+    const seededPhysical = new Set<string>();
+    for (const t of claims) {
+      if (t.kind !== "torrent") continue;
+      seededPhysical.add(t.pfid);
       const key = `${path.basename(t.path)}|${String(t.size)}`;
-      const bucket = byNameAndSize.get(key);
-      if (bucket) bucket.push(t);
-      else byNameAndSize.set(key, [t]);
+      if (!byNameAndSize.has(key)) byNameAndSize.set(key, t.path);
     }
-    // One finding per library file: a file already hardlinked to any seeding claim (cross-seed) is
-    // not broken, and its wasted space is counted once per physical copy, not per torrent.
-    const seededPhysical = new Set(tor.map((t) => t.pfid));
+    if (!seededPhysical.size) return out;
     const seen = new Set<string>();
     const wastedPhysical = new Set<string>();
-    for (const l of lib) {
-      if (seededPhysical.has(l.pfid) || seen.has(l.path)) continue;
-      const match = (byNameAndSize.get(`${path.basename(l.path)}|${String(l.size)}`) ?? []).find(
-        (t) => t.pfid !== l.pfid
-      );
-      if (!match) continue;
+    for (const l of claims) {
+      if (l.kind !== "library" || seededPhysical.has(l.pfid) || seen.has(l.path)) continue;
+      const match = byNameAndSize.get(`${path.basename(l.path)}|${String(l.size)}`);
+      if (match === undefined) continue;
       seen.add(l.path);
       const firstCopy = !wastedPhysical.has(l.pfid);
       wastedPhysical.add(l.pfid);
       out.push({
         libraryPath: l.path,
-        torrentPath: match.path,
+        torrentPath: match,
         sizeBytes: Number(l.size),
         wasteBytes: firstCopy ? Number(l.size) : 0,
       });

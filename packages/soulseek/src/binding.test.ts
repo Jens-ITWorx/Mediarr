@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createSqliteTestDb, type TestDbContext } from "@mediarr/database/testing";
 import { IdentityRepository, MusicRepository } from "@mediarr/domain";
 import { up as addEditionCredits, down as removeEditionCredits } from "../../database/src/migrations/0098_music_edition_artist_credits.js";
+import { up as addMediaFormats, down as removeMediaFormats } from "../../database/src/migrations/0324_music_edition_media_formats.js";
 import {
   assertCompletedMusicImportBinding,
   assertMusicImportBinding,
@@ -62,6 +63,7 @@ describe("Music import target binding", () => {
         value: randomUUID(),
       });
       // Reconstruct actual pre-credit raw rows, not a hash containing a future schema column.
+      await removeMediaFormats(db as unknown as Parameters<typeof removeMediaFormats>[0]);
       await removeEditionCredits(db as unknown as Parameters<typeof removeEditionCredits>[0]);
       // Reconstruct the pre-extension algorithm from raw rows, independently of the current reader.
       const album = await db
@@ -98,6 +100,7 @@ describe("Music import target binding", () => {
       const historical = await captureMusicImportBinding(db, target.albumId);
       expect(historical.revision).toBe(legacyRevision);
       await addEditionCredits(db as unknown as Parameters<typeof addEditionCredits>[0]);
+      await addMediaFormats(db as unknown as Parameters<typeof addMediaFormats>[0]);
       await db.schema.alterTable(table).addColumn("future_evidence", "text").execute();
 
       expect(await captureMusicImportBinding(db, target.albumId)).toEqual(historical);

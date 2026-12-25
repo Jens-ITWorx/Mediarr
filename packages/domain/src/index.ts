@@ -16,6 +16,7 @@ export * from "./representations.js";
 export * from "./video-root-overrides.js";
 export * from "./series-slot-monitoring.js";
 export * from "./representation-write.js";
+export * from "./representation-routing.js";
 export * from "./target.js";
 export * from "./policy.js";
 export * from "./exclusions.js";

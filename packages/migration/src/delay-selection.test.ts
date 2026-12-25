@@ -115,6 +115,26 @@ for (const dialect of await testDialects())
       expect(running.generation).toBe(1);
     });
 
+    it("plans no write once Mediarr already holds the donor's delay values", async () => {
+      const db = ctx.handle.db;
+      expect((await applyPlan(db, await planFromArr(db, snapshot))).merged).toBe(1);
+      // The scheduled source sync plans again with the same donor: nothing to change, nothing pending.
+      const again = await planFromArr(db, snapshot);
+      const delay = again.items.find((item) => item.kind === "delay-profile");
+      expect(delay?.action).toBe("skip-exists");
+      const result = await applyPlan(db, again);
+      expect(result.failed).toEqual([]);
+      expect(result.merged).toBe(0);
+      // A changed donor value is still followed while the profile is untouched in Mediarr.
+      const changed = {
+        ...snapshot,
+        delayProfiles: [{ ...snapshot.delayProfiles[0]!, torrentDelay: 45 }],
+      };
+      expect(
+        (await planFromArr(db, changed)).items.find((item) => item.kind === "delay-profile")?.action
+      ).toBe("merge");
+    });
+
     it("does not plan an overwrite when active selection is explicit", async () => {
       await activate();
       const plan = await planFromArr(ctx.handle.db, snapshot);

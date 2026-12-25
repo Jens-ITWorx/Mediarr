@@ -195,3 +195,35 @@ export type ActivityDetail = z.infer<typeof activityDetailSchema>;
 
 export const activityDetailResponseSchema = z.object({ activity: activityDetailSchema });
 export type ActivityDetailResponse = z.infer<typeof activityDetailResponseSchema>;
+
+/**
+ * The five stations a title passes: wanted, choice, download, import, subtitles. `count` is the
+ * number the station's own page lists; null means "not known (yet)" and is never shown as 0.
+ */
+export const pipelineStationIdSchema = z.enum(["wanted", "choice", "download", "import", "subtitles"]);
+export type PipelineStationId = z.infer<typeof pipelineStationIdSchema>;
+
+export const pipelineStationSchema = z.object({
+  id: pipelineStationIdSchema,
+  count: z.number().int().nonnegative().nullable(),
+  /** the walk stopped at its bound: read `count` as "this many or more" */
+  capped: z.boolean(),
+  /** why `count` is null, so the page says it instead of showing a zero */
+  unknown: z.enum(["counting", "failed", "no_profile", "no_sweep"]).nullable(),
+  /** entries within `count` that need a person */
+  attention: z.number().int().nonnegative(),
+  /** work of this station is executing right now */
+  running: z.boolean(),
+  /** when a stored or walked count was taken; null when it was read for this answer */
+  measuredAt: z.string().nullable(),
+});
+export type PipelineStation = z.infer<typeof pipelineStationSchema>;
+
+export const pipelineStationsResponseSchema = z.object({
+  stations: z.array(pipelineStationSchema).length(5),
+  /** missing titles per media type, from the same walk as the wanted count */
+  wantedByDomain: z.record(z.string(), z.number().int().nonnegative()),
+  /** grabs imported during the last seven days */
+  importedLastWeek: z.number().int().nonnegative(),
+});
+export type PipelineStationsResponse = z.infer<typeof pipelineStationsResponseSchema>;

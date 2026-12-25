@@ -354,60 +354,78 @@ export async function storageInsights(deps: {
   // per root) are skipped instead of answering false a hundred thousand times.
   const played = evidenceRow ? evidence(true) : sql<boolean>`0 = 1`;
   const known = evidenceRow ? evidence(false) : sql<boolean>`0 = 1`;
-  for (const root of libraries) {
-    const domain = root.domain!;
-    const prefix = prefixOf(root.path);
-    const row = await db
+  // AU perf: one pass over the present files feeds every library root's yield, growth and hardlink
+  // facts. Each root used to scan the whole file table three times (path prefixes cannot use an
+  // index), so nine roots cost 27 full scans; a file under nested roots still counts for each.
+  const prefixes = libraries.map((root) => ({ domain: root.domain!, prefix: prefixOf(root.path) }));
+  const linkFiles: Parameters<typeof summarizeHardlinks>[0][number][] = [];
+  const linkCounts = prefixes.map(() => 0);
+  if (prefixes.length > 0) {
+    const files = await db
       .selectFrom("file_assets as fa")
       .select([
-        sql<number>`count(*)`.as("files"),
-        sql<number>`coalesce(sum(fa.size_bytes), 0)`.as("bytes"),
-        sql<number>`coalesce(sum(case when ${played} then 1 else 0 end), 0)`.as(
-          "played_files"
-        ),
-        sql<number>`coalesce(sum(case when ${played} then fa.size_bytes else 0 end), 0)`.as(
-          "played_bytes"
-        ),
-        sql<number>`coalesce(sum(case when ${known} then 0 else fa.size_bytes end), 0)`.as(
-          "unknown_bytes"
-        ),
+        "fa.path",
+        "fa.size_bytes",
+        "fa.discovered_at",
+        "fa.device_id",
+        "fa.inode",
+        "fa.link_count",
+        "fa.quick_hash",
+        sql<number>`case when ${played} then 1 else 0 end`.as("played"),
+        sql<number>`case when ${known} then 1 else 0 end`.as("known"),
       ])
       .where(visibleFile(adult))
-      .where(underPrefix(prefix))
-      .executeTakeFirst();
-    const current = yields.get(domain) ?? {
-      domain,
-      files: 0,
-      bytes: 0,
-      playedFiles: 0,
-      playedBytes: 0,
-      unplayedBytes: 0,
-      unknownBytes: 0,
-    };
-    current.files += n(row?.files);
-    current.bytes += n(row?.bytes);
-    current.playedFiles += n(row?.played_files);
-    current.playedBytes += n(row?.played_bytes);
-    current.unknownBytes += n(row?.unknown_bytes);
-    current.unplayedBytes = current.bytes - current.playedBytes - current.unknownBytes;
-    yields.set(domain, current);
-
-    const monthly = await db
-      .selectFrom("file_assets as fa")
-      .select([
-        sql<string>`substr(fa.discovered_at, 1, 7)`.as("month"),
-        sql<number>`coalesce(sum(fa.size_bytes), 0)`.as("bytes"),
-      ])
-      .where(visibleFile(adult))
-      .where(underPrefix(prefix))
-      .where("fa.discovered_at", ">=", since)
-      .groupBy(sql`substr(fa.discovered_at, 1, 7)`)
+      .where(sql<boolean>`(${sql.join(prefixes.map(({ prefix }) => underPrefix(prefix)), sql` or `)})`)
       .execute();
-    for (const entry of monthly) {
-      const key = `${entry.month}|${domain}`;
-      growth.set(key, (growth.get(key) ?? 0) + n(entry.bytes));
+    for (const file of files) {
+      const path = file.path.replace(/\\/g, "/");
+      const size = n(file.size_bytes);
+      let linked = false;
+      prefixes.forEach(({ domain, prefix }, index) => {
+        if (!path.startsWith(prefix)) return;
+        const current = yields.get(domain) ?? {
+          domain,
+          files: 0,
+          bytes: 0,
+          playedFiles: 0,
+          playedBytes: 0,
+          unplayedBytes: 0,
+          unknownBytes: 0,
+        };
+        current.files++;
+        current.bytes += size;
+        if (file.played) {
+          current.playedFiles++;
+          current.playedBytes += size;
+        }
+        if (!file.known) current.unknownBytes += size;
+        current.unplayedBytes = current.bytes - current.playedBytes - current.unknownBytes;
+        yields.set(domain, current);
+        if (file.discovered_at && file.discovered_at >= since) {
+          const key = `${file.discovered_at.slice(0, 7)}|${domain}`;
+          growth.set(key, (growth.get(key) ?? 0) + size);
+        }
+        // FE118: facts of every present library file, at most FILE_SCAN_LIMIT per root
+        if (linkCounts[index]! < FILE_SCAN_LIMIT) {
+          linkCounts[index]!++;
+          linked = true;
+        }
+      });
+      if (linked)
+        linkFiles.push({
+          path: file.path,
+          size,
+          device: file.device_id,
+          inode: file.inode,
+          links: file.link_count == null ? null : n(file.link_count),
+          quickHash: file.quick_hash,
+        });
     }
   }
+  // the yield of a domain whose roots hold no file is still listed (empty), as before
+  for (const { domain } of prefixes)
+    if (!yields.has(domain))
+      yields.set(domain, { domain, files: 0, bytes: 0, playedFiles: 0, playedBytes: 0, unplayedBytes: 0, unknownBytes: 0 });
 
   // FE059: movie and episode files, bucketed from stored media analysis
   const quality: StorageInsights["quality"] = [];
@@ -466,35 +484,6 @@ export async function storageInsights(deps: {
     }
     if (seen.size > 0)
       quality.push({ domain, buckets: [...buckets.values()], analysed, files: seen.size });
-  }
-
-  // FE118: facts of every present library file under a registered library root
-  const linkFiles: Parameters<typeof summarizeHardlinks>[0][number][] = [];
-  for (const root of libraries) {
-    const prefix = prefixOf(root.path);
-    const rows = await db
-      .selectFrom("file_assets as fa")
-      .select([
-        "fa.path",
-        "fa.size_bytes",
-        "fa.device_id",
-        "fa.inode",
-        "fa.link_count",
-        "fa.quick_hash",
-      ])
-      .where(visibleFile(adult))
-      .where(underPrefix(prefix))
-      .limit(FILE_SCAN_LIMIT)
-      .execute();
-    for (const row of rows)
-      linkFiles.push({
-        path: row.path,
-        size: n(row.size_bytes),
-        device: row.device_id,
-        inode: row.inode,
-        links: row.link_count == null ? null : n(row.link_count),
-        quickHash: row.quick_hash,
-      });
   }
 
   return {

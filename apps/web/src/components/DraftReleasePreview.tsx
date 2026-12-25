@@ -84,7 +84,7 @@ export function DraftReleasePreview({
   const ranks = debouncedDraft ? rankChanges(saved.data, drafted.data) : [];
   const history = saved.data?.history;
   return (
-    <section aria-label={t("st015.region")} className="mt-6 rounded-panel border border-rule bg-raised p-4 text-ui">
+    <section aria-label={t("st015.region")} className="mt-6 border-t border-rule py-4 text-ui">
       <p className="font-medium">{t("st015.title")}</p>
       <p className="mt-1 text-meta text-ink-3">{t("st015.hint")}</p>
       <div className="mt-3 flex flex-wrap items-center gap-2">

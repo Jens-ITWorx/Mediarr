@@ -6,7 +6,7 @@ import type { SessionResponse } from "@mediarr/contracts";
 import { useVideoComparison } from "../components/useVideoComparison.js";
 import { useManualVideoAcquire } from "../components/useManualVideoAcquire.js";
 import { VideoCandidateComparison, VideoComparisonWarnings } from "../components/VideoCandidateComparison.js";
-import { isVideoSearchRef, type ManualVideoIntent } from "../lib/manual-video-acquire.js";
+import { isVideoSearchRef, refusalReasons, type ManualVideoIntent } from "../lib/manual-video-acquire.js";
 import { videoComparisonEligibility, type VideoSearchTicket } from "../lib/video-candidate-comparison.js";
 import { ApiRequestError, api } from "../lib/api.js";
 import { t } from "../i18n/messages.js";
@@ -33,6 +33,7 @@ import { BOOK_FORMATS } from "../lib/book-format-policy.js";
 import { groupBookReleases } from "../lib/book-release-groups.js";
 import { hasSupportedBookFormat, isBookSearchTarget } from "../lib/resource-search.js";
 import { useReplaceUrl } from "../lib/replace-url.js";
+import { WaitingChoices } from "../components/HeldGrabs.js";
 import { confirmAction } from "../components/ConfirmHost.js";
 import { PackContentsLine } from "../components/PackContentsLine.js";
 import { isAbridgedClaim, isPackClaim, type PackCoverage, type PackParsedClaims } from "../lib/pack-contents.js";
@@ -443,7 +444,7 @@ function ScopedExplorerPage({ scope, role, autoSearch }: { scope: readonly [stri
     if (eligibility.lane === "blocked") return null;
     return { ...videoTicket, actor: scope[0], adult: scope[1], role, groupKey, comparisonFingerprint: eligibility.review?.fingerprint ?? null, legacyPack: eligibility.lane === "pack" };
   };
-  const manualVideo = useManualVideoAcquire(scope[0], { identity: JSON.stringify([videoTicket, baseline?.fingerprint, baseline?.state]), intentFor: videoIntentFor, allowed: videoAllowed, accepted: groupKey => candidates.some(candidate => candidate.groupKey === groupKey && candidate.accepted && !candidate.pending && candidate.rejections.length === 0) });
+  const manualVideo = useManualVideoAcquire(scope[0], { identity: JSON.stringify([videoTicket, baseline?.fingerprint, baseline?.state]), intentFor: videoIntentFor, allowed: videoAllowed, accepted: groupKey => candidates.some(candidate => candidate.groupKey === groupKey && candidate.accepted && !candidate.pending && candidate.rejections.length === 0), refusal: groupKey => { const found = candidates.find(candidate => candidate.groupKey === groupKey); return found ? refusalReasons(found) : null; } });
   const invalidateEditedEvaluation = () => {
     if (!isVideoSearchRef(activeResourceRef)) { setEvaluation(clearAudioReviewReceipt); return; }
     sourceRef.current?.close(); sourceRef.current = null; setRunning(false); setEvaluation(null); setCandidates([]); setProgress([]); setExpanded(null); setActionMessage(null);
@@ -529,6 +530,7 @@ function ScopedExplorerPage({ scope, role, autoSearch }: { scope: readonly [stri
         title={t("explorer.title")}
         subtitle={t("explorerPage.inspectRealIndexerCandidatesAgainst")}
       />
+      <WaitingChoices />
       <Panel
         title={t("explorerPage.searchTarget")}
         description={t("explorerPage.reviewReleasesFromYourConfigured")}
@@ -660,7 +662,7 @@ function ScopedExplorerPage({ scope, role, autoSearch }: { scope: readonly [stri
             {progress.map((item) => (
               <div
                 key={item.id}
-                className="flex items-start justify-between gap-3 rounded-panel border border-rule bg-raised px-3 py-2.5"
+                className="flex items-start justify-between gap-3 border-t border-rule py-4"
               >
                 <div className="min-w-0">
                   <p className="truncate text-ui font-medium">{item.name}</p>
@@ -698,7 +700,7 @@ function ScopedExplorerPage({ scope, role, autoSearch }: { scope: readonly [stri
           </SectionLabel>
           {candidates.length ? (
             <>
-              <div className="grid gap-3 rounded-panel border border-rule bg-raised p-3 md:grid-cols-2 xl:grid-cols-5">
+              <div className="grid gap-3 border-t border-rule py-4 md:grid-cols-2 xl:grid-cols-5">
                 <FormField label={t("explorerPage.decision")} htmlFor="candidate-filter">
                   <SelectInput
                     id="candidate-filter"
@@ -785,6 +787,7 @@ function ScopedExplorerPage({ scope, role, autoSearch }: { scope: readonly [stri
                     onToggle={(key) => setExpanded((current) => (current === key ? null : key))}
                     onCopy={(title) => void copyTitle(title)}
                     onAcquire={(item) => void acquire(item)}
+                    onAcquireAnyway={isVideoSearchRef(activeResourceRef) && !pilotAvailable ? (item) => void manualVideo.acquire(item.groupKey, item.title, baseline ? <VideoComparisonWarnings baseline={baseline} /> : <p>{t("videoCompare.unknown")}</p>, refusalReasons(item)) : undefined}
                     comparison={baseline && isVideoSearchRef(activeResourceRef) ? <VideoCandidateComparison key={JSON.stringify([videoTicket, baseline.fingerprint, candidate.groupKey])} baseline={baseline} candidate={candidate} /> : undefined}
                     acquireDisabledLabel={isVideoSearchRef(activeResourceRef) && !pilotAvailable ? manualVideo.uncertain ? t("videoCompare.uncertainShort") : manualVideo.blocked ? t("videoCompare.busyShort") : videoIntentFor(candidate.groupKey) !== null && manualVideo.accepted(videoIntentFor(candidate.groupKey)!) ? t("videoCompare.acceptedShort") : !canOperate(role) ? t("videoCompare.readOnly") : observeQuery.observing ? t("candidateRow.observeActive") : t("videoCompare.reviewNeeded") : undefined}
                     acquiring={acquiring === candidate.groupKey}

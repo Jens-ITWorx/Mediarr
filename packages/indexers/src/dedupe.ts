@@ -82,20 +82,15 @@ export class ReleaseDeduper {
     };
     if (hashKey) this.#byInfohash.set(hashKey, group);
     if (opaqueKey) this.#byOpaqueSource.set(opaqueKey, group);
-    this.#byTitle.set(normalized, [...candidates, group]);
+    candidates.push(group);
+    if (candidates.length === 1) this.#byTitle.set(normalized, candidates);
     return { group, isNewGroup: true };
   }
 
   groups(): ReleaseGroup[] {
-    const seen = new Set<ReleaseGroup>();
     const out: ReleaseGroup[] = [];
     for (const list of this.#byTitle.values()) {
-      for (const g of list) {
-        if (!seen.has(g)) {
-          seen.add(g);
-          out.push(g);
-        }
-      }
+      for (const group of list) out.push(group);
     }
     return out;
   }

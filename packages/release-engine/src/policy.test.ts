@@ -250,6 +250,29 @@ describe("decision engine", () => {
     expect(wrong.rejections[0]).toContain("does not cover S05E12");
   });
 
+  it("applies each indexer's own minimum seeders over the profile minimum", async () => {
+    const db = dbCtx.handle.db;
+    const indexer = (id: string, minimum_seeders: number | null) => ({
+      id, name: id, protocol: "torznab" as const, enabled: 1, priority: 0, url: `http://${id}/api`, api_key: null,
+      categories: "[]", definition_id: null, settings: "{}", request_delay_ms: null, rate_limit_per_hour: null,
+      query_limit_per_day: null, grab_limit_per_day: null, minimum_seeders, seed_ratio: null,
+      seed_time_minutes: null, pack_seed_time_minutes: null, proxy: null, created_at: nowIso(), updated_at: nowIso(),
+    });
+    await db.insertInto("indexers").values([indexer("i1", 20), indexer("i2", null)]).execute();
+    const engine = new DecisionEngine(db);
+    const strict = await engine.decide(
+      [group("The.Matrix.1999.1080p.BluRay.x264-FEWSEED", { seeders: 10, bestSeeders: 10 })],
+      MOVIE_TARGET,
+      policy({ minimumSeeders: 1 })
+    );
+    expect(strict.candidates[0]!.rejections).toContain("seeders 10 below minimum 20");
+    // The same release also offered by an indexer without its own minimum falls back to the profile's.
+    const fallback = group("The.Matrix.1999.1080p.BluRay.x264-FEWSEED", { seeders: 10, bestSeeders: 10 });
+    fallback.sources.push({ ...fallback.sources[0]!, indexerId: "i2", guid: randomUUID(), seeders: 3 });
+    const relaxed = await engine.decide([fallback], MOVIE_TARGET, policy({ minimumSeeders: 1 }));
+    expect(relaxed.candidates[0]!.rejections.some((reason) => reason.startsWith("seeders"))).toBe(false);
+  });
+
   it("applies seeders, size and format-score policies", async () => {
     const engine = new DecisionEngine(dbCtx.handle.db);
     const decision = await engine.decide(

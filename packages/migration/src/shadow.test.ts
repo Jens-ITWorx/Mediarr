@@ -20,10 +20,14 @@ beforeAll(async () => {
       case "/api/v3/system/status":
         return res.end(JSON.stringify({ version: "9.9.9" }));
       case "/api/v3/history":
-        if (url.searchParams.get("pageSize") !== "2" || url.searchParams.get("eventType") !== "grabbed") {
+        if (url.searchParams.get("eventType") !== "1") {
           res.statusCode = 400;
           return res.end();
         }
+        if (url.searchParams.get("pageSize") === "1")
+          return res.end(JSON.stringify({ records: [{ eventType: "downloadFailed" }] }));
+        if (url.searchParams.get("pageSize") === "50")
+          return res.end(JSON.stringify({ records: [] }));
         return res.end(
           JSON.stringify({
             records: [
@@ -96,7 +100,7 @@ describe("Shadow donor grab history", () => {
     expect(serialized).not.toContain("secret");
     expect(serialized).not.toContain("downloadUrl");
     expect(serialized).not.toContain("secret.invalid");
-    expect(requests.some((request) => request.includes("pageSize=2"))).toBe(true);
+    expect(requests).toContain("/api/v3/history?page=1&pageSize=2&sortKey=date&sortDirection=descending&eventType=1");
   });
 
   it("resolves Sonarr history to TVDB plus season/episode without fuzzy title identity", async () => {
@@ -118,7 +122,19 @@ describe("Shadow donor grab history", () => {
     });
   });
 
-  it("rejects unsupported donor apps and clamps the requested history window", async () => {
+  it.each(["radarr", "sonarr"] as const)("rejects an ignored grab filter on %s", async (app) => {
+    await expect(readArrGrabHistory(http, { app, url: baseUrl, apiKey: "secret" }, 1))
+      .rejects.toThrow("grab history");
+  });
+
+  it("clamps the requested history window and accepts an empty page", async () => {
+    requests.length = 0;
+    expect(await readArrGrabHistory(http, { app: "radarr", url: baseUrl, apiKey: "secret" }, 70)).toEqual([]);
+    expect(requests).toContain("/api/v3/history?page=1&pageSize=50&sortKey=date&sortDirection=descending&eventType=1");
+    expect(requests).not.toContain("/api/v3/movie");
+  });
+
+  it("rejects unsupported donor apps", async () => {
     await expect(
       readArrGrabHistory(http, { app: "lidarr", url: baseUrl, apiKey: "secret" }, 1)
     ).rejects.toThrow("supports radarr and sonarr");

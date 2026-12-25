@@ -58,8 +58,22 @@ export function registerObserveIntentRoutes(app: FastifyInstance, db: Db, runtim
     return db.transaction().execute(async trx => {
       await lockPlan(req, trx, scope.key);
       const source = await target(trx, action);
-      const existing = await trx.selectFrom("observe_action_intents").select(["id", "revision"]).where("actor_id", "=", actor.id).where("state", "=", "pending").where("action_json", "=", canonical).executeTakeFirst();
-      if (existing) return existing;
+      const existing = await trx.selectFrom("observe_action_intents").select(["id", "revision", "source_revision", "created_at"]).where("actor_id", "=", actor.id).where("state", "=", "pending").where("action_json", "=", canonical).executeTakeFirst();
+      if (existing) {
+        const expired = Date.parse(existing.created_at) + EXPIRES_MS < Date.now();
+        if (!expired && existing.source_revision === source.revision) {
+          return { id: existing.id, revision: existing.revision };
+        }
+        // An explicit new save can refresh an inert plan, never an attempted action.
+        const revision = randomUUID(), at = nowIso();
+        const refreshed = await trx.updateTable("observe_action_intents")
+          .set({ source_revision: source.revision, revision, created_at: at, updated_at: at, reason: null })
+          .where("id", "=", existing.id).where("actor_id", "=", actor.id)
+          .where("state", "=", "pending").where("revision", "=", existing.revision).executeTakeFirst();
+        if (refreshed.numUpdatedRows !== 1n) throw new AppError(ErrorCode.CONFLICT, "Saved action changed; reload its current state", 409);
+        await assertSame(req, scope.key, trx);
+        return { id: existing.id, revision };
+      }
       const count = await trx.selectFrom("observe_action_intents").select(eb => eb.fn.countAll<number>().as("n")).where("actor_id", "=", actor.id).where("state", "!=", "discarded").executeTakeFirstOrThrow();
       if (Number(count.n) >= 100) throw new AppError(ErrorCode.CONFLICT, "Review or discard saved actions before remembering more", 409);
       const id = randomUUID(), revision = randomUUID(), at = nowIso();

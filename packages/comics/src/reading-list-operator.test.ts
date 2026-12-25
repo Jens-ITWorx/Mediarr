@@ -986,6 +986,36 @@ describe("ComicReadingListOperator", () => {
     expect(cleared.name).toBe("Operator order");
   });
 
+  it("keeps manga volume identity through reordering, delayed lookup and repeated import", async () => {
+    const first = await comics.createSeries({ title: "物語", startYear: 2001 });
+    const firstId = await comics.upsertIssue(first, { issueIdentifier: "1" });
+    const xml = `<ReadingList><Name>Runs</Name><Books>
+      <Book Series="物語" Number="1" Volume="2020" Year="2021"/>
+      <Book Series="物語" Number="1" Volume="2001"/>
+      <Book Series="物語" Number="1" Volume="2"/>
+    </Books></ReadingList>`;
+    const { listId } = await collections.importCbl(xml);
+    const before = await operator.getSnapshot(listId);
+    expect(before.items.map(item => item.issueIdentityId)).toEqual([null, firstId, null]);
+    await operator.update(listId, before.revision, {
+      items: [...before.items].reverse().map(({ position, seriesTitle, issueIdentifier, issueIdentityId }) =>
+        ({ kind: "existing" as const, position, seriesTitle, issueIdentifier, issueIdentityId })),
+    }, authorize);
+    const later = await comics.createSeries({ title: "物語", startYear: 2020 });
+    const laterId = await comics.upsertIssue(later, { issueIdentifier: "1" });
+    expect(await collections.resolveReadingListItems(listId)).toBe(1);
+    expect(await collections.resolveReadingListItems(listId)).toBe(0);
+    expect((await operator.getSnapshot(listId)).items.map(item => item.issueIdentityId))
+      .toEqual([null, firstId, laterId]);
+    const again = await collections.importCbl(xml);
+    expect((await operator.getSnapshot(again.listId)).items.map(item => item.issueIdentityId))
+      .toEqual([laterId, firstId, null]);
+    const ambiguous = await collections.importCbl(
+      '<ReadingList><Name>Ambiguous</Name><Books><Book Series="物語" Number="1"/></Books></ReadingList>'
+    );
+    expect((await operator.getSnapshot(ambiguous.listId)).items[0]?.issueIdentityId).toBeNull();
+  });
+
   it("preserves raw CBL descriptors and omitted membership during metadata edits", async () => {
     const imported = await collections.importCbl(
       '<ReadingList><Name>CBL list</Name><Books><Book Series="First" Number="1"/></Books></ReadingList>'

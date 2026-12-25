@@ -55,8 +55,10 @@ function normalize(value: string): string {
 
 /** Parse a book release title into author/title/format/edition evidence (best effort). */
 export function parseBookRelease(rawTitle: string): ParsedBookRelease {
+  // Strip only the archive wrapper. A trailing book extension is a format claim
+  // too; the title cleanup below removes it after collecting format evidence.
   const cleaned = rawTitle
-    .replace(/\.(epub|pdf|azw3|mobi|rar|zip|7z)$/i, "")
+    .replace(/\.(rar|zip|7z)$/i, "")
     .replace(/_/g, " ")
     .replace(/\.(?![0-9])|(?<![0-9])\./g, " ")
     .replace(/\s+/g, " ")

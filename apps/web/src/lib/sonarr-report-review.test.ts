@@ -22,9 +22,32 @@ describe("report-scoped Sonarr review", () => {
     expect(reviewOperationAllows("metadata", "sonarr-retained-file-evidence-changed")).toBe(true);
     expect(reviewOperationAllows("metadata", "local-file-owner-conflict")).toBe(false);
     expect(reviewOperationAllows("rebind", "local-file-owner-conflict")).toBe(true);
+    expect(reviewOperationAllows("release", "local-file-owner-conflict")).toBe(true);
     for (const reason of ["donor-episode-unassigned", "future-hold-code", "ambiguous-series-or-path"]) {
       expect(reviewOperationAllows("link", reason)).toBe(false);
     }
+  });
+
+  it("offers a decision without provider proof only for identity questions, never for a missing or changed file", () => {
+    for (const reason of ["donor-episode-unassigned", "episode-identity-unverified", "local-file-owner-conflict"]) {
+      expect(reviewOperationAllows("accept", reason)).toBe(true);
+      expect(reviewOperationAllows("detach", reason)).toBe(true);
+    }
+    for (const reason of ["sonarr-file-unavailable", "sonarr-size-unverified", "sonarr-path-unverifiable",
+      "sonarr-retained-file-evidence-changed", "ambiguous-series-or-path"]) {
+      expect(reviewOperationAllows("accept", reason)).toBe(false);
+      expect(reviewOperationAllows("detach", reason)).toBe(false);
+    }
+  });
+
+  it("lets a decision leave a file without an episode, and a detached file always loses one", () => {
+    const review = (row: Record<string, unknown>) => ({ reportId, held: [], providerReviewed: [{ path, ...row }] });
+    expect(verifiedSonarrReportPreview(review({ disposition: "accept", episodeIds: [] }), [path], "accept")).toBe(true);
+    expect(verifiedSonarrReportPreview(review({ disposition: "retain", episodeIds: [] }), [path], "retain")).toBe(false);
+    const detached = { disposition: "detach", episodeIds: [], previousEpisodeId: "a", previousEpisodeIds: ["a", "b"] };
+    expect(verifiedSonarrReportPreview(review(detached), [path], "detach")).toBe(true);
+    expect(verifiedSonarrReportPreview(review({ ...detached, episodeIds: ["c"] }), [path], "detach")).toBe(false);
+    expect(verifiedSonarrReportPreview(review({ disposition: "detach", episodeIds: [] }), [path], "detach")).toBe(false);
   });
 
   it("requires complete exact paths and valid owner evidence from the live Provider Preview", () => {
@@ -38,6 +61,14 @@ describe("report-scoped Sonarr review", () => {
     expect(verifiedSonarrReportPreview(accepted, [path], "retain")).toBe(false);
     expect(verifiedSonarrReportPreview({ ...accepted, providerReviewed: [{ ...row, previousEpisodeId: "new" }] }, [path], "rebind")).toBe(false);
     expect(verifiedSonarrReportPreview({ ...accepted, providerReviewed: [row, row] }, [path], "rebind")).toBe(false);
+  });
+
+  it("accepts a multi-episode correction only when every vacated episode is really given up", () => {
+    const row = { path, disposition: "rebind", episodeIds: ["b", "c"], previousEpisodeId: "a", previousEpisodeIds: ["a"] };
+    const accepted = { reportId, held: [], providerReviewed: [row] };
+    expect(verifiedSonarrReportPreview(accepted, [path], "rebind")).toBe(true);
+    expect(verifiedSonarrReportPreview({ ...accepted, providerReviewed: [{ ...row, previousEpisodeIds: ["a", "c"] }] }, [path], "rebind")).toBe(false);
+    expect(verifiedSonarrReportPreview({ ...accepted, providerReviewed: [{ ...row, previousEpisodeIds: ["x"] }] }, [path], "rebind")).toBe(false);
   });
 
   it("requires exactly one matching, fully evidenced metadata row for each selected path", () => {

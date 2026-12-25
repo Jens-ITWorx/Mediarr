@@ -180,7 +180,7 @@ export class AttentionInbox {
     const open = await this.db.selectFrom("attention_incidents").selectAll().where("fingerprint", "=", safe.fingerprint).where("state", "=", "open").executeTakeFirst();
     if (open) {
       const occurrences = open.occurrences + 1;
-      await this.db.updateTable("attention_incidents").set({ occurrences, last_seen_at: now, severity: safe.severity, detail: safe.detail ?? open.detail, affected: safe.affected !== undefined ? JSON.stringify(safe.affected) : open.affected, ...(safe.actions !== undefined ? { actions: JSON.stringify(safe.actions) } : {}), explanation: explanation ?? open.explanation, updated_at: now, ...(privacy ? { privacy_scope: privacy } : {}) }).where("id", "=", open.id).execute();
+      await this.db.updateTable("attention_incidents").set({ occurrences, last_seen_at: now, severity: safe.severity, title: safe.title, detail: safe.detail ?? open.detail, affected: safe.affected !== undefined ? JSON.stringify(safe.affected) : open.affected, ...(safe.actions !== undefined ? { actions: JSON.stringify(safe.actions) } : {}), explanation: explanation ?? open.explanation, updated_at: now, ...(privacy ? { privacy_scope: privacy } : {}) }).where("id", "=", open.id).execute();
       await this.#routeNotification(open.id, safe, occurrences, privacy ?? open.privacy_scope);
       return open.id;
     }
@@ -310,7 +310,7 @@ export class HealthCoach {
       const settings = safe(c.settings);
       const mappings = Array.isArray(settings.pathMappings) ? settings.pathMappings : [];
       const hasValidMapping = mappings.some((mapping) => Boolean(mapping) && typeof mapping === "object" && typeof (mapping as Record<string, unknown>).remotePrefix === "string" && typeof (mapping as Record<string, unknown>).localPrefix === "string" && ((mapping as Record<string, unknown>).remotePrefix as string).trim().length > 0 && ((mapping as Record<string, unknown>).localPrefix as string).trim().length > 0);
-      const blackholeOutput = (c.kind === "blackhole" && typeof settings.outputDir === "string" && settings.outputDir.trim().length > 0 ? settings.outputDir : null) ?? (c.kind === "realdebrid" && typeof settings.downloadDir === "string" && settings.downloadDir.trim().length > 0 ? settings.downloadDir : null);
+      const blackholeOutput = (c.kind === "blackhole" && typeof settings.outputDir === "string" && settings.outputDir.trim().length > 0 ? settings.outputDir : null) ?? ((c.kind === "realdebrid" || c.kind === "getcomics") && typeof settings.downloadDir === "string" && settings.downloadDir.trim().length > 0 ? settings.downloadDir : null);
       if (!hasValidMapping && !blackholeOutput) out.push({ id: `path-mapping:${c.id}`, problem: `${c.name} download path may be unreachable`, likelyCause: "missing Remote Path Mapping between the client's save path and Mediarr's view", impact: "completed downloads cannot be imported until the path is reachable", dataSafety: "no media files were modified", evidence: { configuredMappings: mappings.length, mediarrSees: "(no valid mapping configured)" }, attempted: "Mediarr compared the client's reported path to its configured mappings", recommended: "configure a Remote Path Mapping, then retest", retest: "run a library integrity scan", repair: { kind: "configure-path-mapping", label: "Configure mapping", risk: "low" } });
     }
     // FE072: a paid client account (only where the client's API reports its end date) ending soon
@@ -333,6 +333,18 @@ export class HealthCoach {
       out.push({ id: `subtitle-cookie-expiry:${row.kind}`, problem: state === "expired" ? `The pasted cookie for ${row.name} has expired` : `The pasted cookie for ${row.name} expires within a day`, likelyCause: `the cookie is valid until ${day} UTC (${settings.accessExpirySource === "token" ? "read from the signed token inside it" : "as entered by an administrator"})`, impact: "subtitle searches through this provider fail silently once the cookie expires", dataSafety: "no media files were modified", evidence: { provider: row.kind, expiresAt: new Date(expiresAt).toISOString() }, attempted: "Mediarr compared the stored expiry date of the cookie with the current time", recommended: "sign in to the provider in a browser, copy a fresh cookie and paste it in Settings → Subtitles → Providers", retest: "the next operations sweep re-checks automatically" });
     }
     // FE057: followed episodes aired but nothing arrived for days — a quietly broken chain
+    // A metadata provider whose stored key is refused keeps failing quietly: enrichment through it
+    // stops while the other providers carry on. Name it, so the owner can replace or remove the key.
+    const refusedProviders = await this.db
+      .selectFrom("metadata_provider_health")
+      .select(["provider", "consecutive_failures", "last_fail_at", "last_ok_at", "last_error"])
+      .where("consecutive_failures", ">", 0)
+      .execute();
+    for (const p of refusedProviders) {
+      if (!/rejected the configured credential/.test(p.last_error ?? "")) continue;
+      if (p.last_ok_at && p.last_fail_at && p.last_ok_at > p.last_fail_at) continue;
+      out.push({ id: `metadata-credential:${p.provider}`, problem: `${p.provider.toUpperCase()} refuses the configured API key`, likelyCause: "the stored key (or subscriber PIN) is invalid, expired or revoked", impact: `metadata and artwork from ${p.provider.toUpperCase()} are not refreshed; the other providers keep working`, dataSafety: "no media files were modified", evidence: { consecutiveFailures: p.consecutive_failures, lastFailAt: p.last_fail_at, lastOkAt: p.last_ok_at }, attempted: "Mediarr pauses requests with this key for six hours at a time", recommended: `enter a valid key in Settings → Metadata providers, or remove the stored credential${p.provider === "tvdb" ? "; TheTVDB needs a v4 key (36 characters, with dashes) and, for a subscriber key, its PIN — a v3 or TMDB key (32 characters) is refused" : ""}`, retest: "saving the credential retries at once" });
+    }
     const silence = await detectImportSilence(this.db);
     if (silence) out.push({ id: "import-silence:episodes", problem: `Nothing imported for ${silence.windowDays} days while ${silence.missingAired} followed episodes aired`, likelyCause: silence.likelyCause, impact: "new episodes are not arriving in the library", dataSafety: "no media files were modified", evidence: { missingAired: silence.missingAired, sample: silence.sample, lastEpisodeImportAt: silence.lastEpisodeImportAt }, attempted: "Mediarr compared aired, monitored episodes with the files that arrived", recommended: "check indexers, the download client and Activity, then run a search for the missing episodes", retest: "the next operations sweep re-checks automatically" });
     return sanitizeForEgress(out).value;

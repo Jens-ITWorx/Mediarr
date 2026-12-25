@@ -1,7 +1,8 @@
 import path from "node:path";
 import { open } from "node:fs/promises";
 import type { Db } from "@mediarr/database";
-import { ComicRepository, parseComicInfo, type ComicInfo } from "@mediarr/comics";
+import { ComicRepository, comicVineSeriesTargets, parseComicInfo, type ComicInfo } from "@mediarr/comics";
+import { readCvinfoVolume } from "./comicAdoption.js";
 import { planZipArchive, readZipArchiveEntryBounded } from "@mediarr/storage";
 
 export interface ComicEvidence {
@@ -9,6 +10,7 @@ export interface ComicEvidence {
   format: "cbz" | "cbr";
   series: string;
   startYear: number | null;
+  comicVineVolume?: string;
   issueIdentifier: string;
   comicInfo: ComicInfo | null;
   source: "comicinfo" | "filename";
@@ -153,11 +155,13 @@ export async function inspectExistingComic(filePath: string): Promise<ComicEvide
     embedded && comicInfo?.volume && comicInfo.volume >= 1900 && comicInfo.volume <= 2200
       ? comicInfo.volume
       : parentYear(filePath, identity.series);
+  const volume = await readCvinfoVolume(path.dirname(filePath));
   return {
     path: filePath,
     format,
     ...identity,
     startYear,
+    ...(volume ? { comicVineVolume: volume } : {}),
     comicInfo,
     source: embedded ? "comicinfo" : "filename",
     integrity: "not-verified",
@@ -189,7 +193,26 @@ export async function registerExistingComic(
   const series = await query.execute();
   if (series.length > 1) throw new Error("Comic series identity is ambiguous; review required");
   const repo = new ComicRepository(db);
+  // When the API import ran first the folder may omit the start year. A matching cvinfo
+  // can disambiguate the volume, but cannot override contradictory title or year evidence.
+  const volume = evidence.comicVineVolume;
+  const [holder, duplicate] = volume ? await comicVineSeriesTargets(db, volume) : [];
+  if (duplicate || (holder && series[0] && series[0].identity_id !== holder))
+    throw new Error("Comic folder and library identify different series; review required");
+  if (holder) {
+    const held = await repo.getSeries(holder);
+    if (!held || normalizedTitle(held.title) !== normalizedTitle(evidence.series) ||
+        (held.start_year !== null && evidence.startYear !== null && evidence.startYear !== held.start_year))
+      throw new Error("Comic folder disagrees with title or year; review required");
+  }
+  if (volume && series[0] && !holder) {
+    const alias = await db.selectFrom("external_aliases").select("value")
+      .where("identity_id", "=", series[0].identity_id).where("provider", "=", "comicvine")
+      .where("namespace", "in", ["comic", "comic-series"]).executeTakeFirst();
+    if (alias) throw new Error("Comic folder disagrees with the linked volume; review required");
+  }
   const seriesId =
+    holder ??
     series[0]?.identity_id ??
     (await repo.createSeries({
       title: evidence.series,
@@ -198,12 +221,8 @@ export async function registerExistingComic(
       monitored: false,
       monitorNewIssues: false,
     }));
-  const existing = await db
-    .selectFrom("comic_issues")
-    .selectAll()
-    .where("series_identity_id", "=", seriesId)
-    .where("issue_identifier", "=", evidence.issueIdentifier)
-    .executeTakeFirst();
+  const [existing, other] = await repo.matchingIssues(seriesId, evidence.issueIdentifier);
+  if (other) throw new Error("Comic issue identity is ambiguous; review required");
   if (existing?.file_asset_id && existing.file_asset_id !== fileAssetId)
     throw new Error("Comic issue already has another file; review required");
   const issueId =
@@ -213,7 +232,7 @@ export async function registerExistingComic(
       title: evidence.comicInfo?.title ?? null,
       description: evidence.comicInfo?.summary ?? null,
       monitored: false,
-    }));
+    }, "insert"));
   await repo.linkIssueFile(issueId, fileAssetId);
   return issueId;
 }

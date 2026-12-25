@@ -6,6 +6,7 @@ import {
   invalidateLegacyWorkbenchPlans,
 } from "./migrations/0053_workbench_source_content_digest.js";
 import { testDialects } from "./testing.js";
+import { up as addVolume, down as dropVolume } from "./migrations/0325_comic_reading_list_volume.js";
 
 /**
  * Repository/migration contract tests — identical assertions on every configured dialect.
@@ -14,6 +15,29 @@ import { testDialects } from "./testing.js";
 const dialects = await testDialects();
 
 describe.each(dialects)("database contract [$name]", ({ create }) => {
+  it("preserves existing reading-list entries and refuses to discard volume constraints", async () => {
+    const { handle, cleanup } = await create();
+    const db = handle.db;
+    const schema = db as unknown as Parameters<typeof addVolume>[0];
+    try {
+      await dropVolume(schema);
+      const id = randomUUID();
+      await db.insertInto("comic_reading_lists").values({
+        id, name: "Test", description: null, source: "cbl", created_at: nowIso(), updated_at: nowIso(),
+      }).execute();
+      const item = { list_id: id, position: 0, series_title: "物語", issue_identifier: "01", issue_identity_id: null };
+      await db.insertInto("comic_reading_list_items").values(item).execute();
+      await addVolume(schema);
+      const read = () => db.selectFrom("comic_reading_list_items").selectAll().where("list_id", "=", id).executeTakeFirstOrThrow();
+      expect(await read()).toMatchObject({ ...item, cbl_volume_year: null });
+      await db.updateTable("comic_reading_list_items").set({ cbl_volume_year: 2020 }).where("list_id", "=", id).execute();
+      await expect(dropVolume(schema)).rejects.toThrow("Cannot discard CBL volume identity");
+      expect(await read()).toMatchObject({ ...item, cbl_volume_year: 2020 });
+    } finally {
+      await cleanup();
+    }
+  });
+
   it("migrates to latest idempotently", async () => {
     const { handle, cleanup } = await create();
     try {

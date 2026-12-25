@@ -461,7 +461,14 @@ export class MusicRepository {
     quality?: "mixed";
     /** OM022: a decade start year (1970, 1980, ...); albums released in that decade. */
     decade?: number;
-  }) {
+  }, options: {
+    /**
+     * Reuses the whole-library counts of an unchanged filter (the Incomplete and Mixed chips walk
+     * every album's tracks: ~0.4 s per page on a live library). Paging and sorting never change
+     * them, so the caller keys only on the filter.
+     */
+    summary?: <T>(compute: () => Promise<T>) => Promise<T>;
+  } = {}) {
     if (
       !Number.isSafeInteger(input.limit) ||
       input.limit < 1 ||
@@ -535,13 +542,15 @@ export class MusicRepository {
         .offset(input.offset)
         .execute()
     ).map((row) => row.identityId);
-    const counted = await Promise.all([
-          base.select(({ fn }) => fn.countAll<number>().as("count")).executeTakeFirstOrThrow(),
-          filtered.select(({ fn }) => fn.countAll<number>().as("count")).executeTakeFirstOrThrow(),
-          incompleteQuery.executeTakeFirstOrThrow(),
-          mixedQuery.executeTakeFirstOrThrow(),
-          decadeQuery.execute(),
-    ]);
+    const countAll = () =>
+      Promise.all([
+        base.select(({ fn }) => fn.countAll<number>().as("count")).executeTakeFirstOrThrow(),
+        filtered.select(({ fn }) => fn.countAll<number>().as("count")).executeTakeFirstOrThrow(),
+        incompleteQuery.executeTakeFirstOrThrow(),
+        mixedQuery.executeTakeFirstOrThrow(),
+        decadeQuery.execute(),
+      ]);
+    const counted = await (options.summary ? options.summary(countAll) : countAll());
     const [allCount, filteredCount, incomplete, mixedTotal, decades] = counted;
     const hydrated = pageIds.length === 0 ? [] : await base
         .where("album_groups.identity_id", "in", pageIds)

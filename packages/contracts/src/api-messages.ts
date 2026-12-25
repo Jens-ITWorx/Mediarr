@@ -1090,7 +1090,9 @@ export const englishApiMessages = {
   "apiMessage.newItemRules.limit": "There are already 50 rules; remove one first.",
   "apiMessage.importUndo.notFound": "This import was not found.",
   "apiMessage.mfaRemote.signInRefused": "From outside the local network a second factor is required. Set one up from your home network first.",
-  "apiMessage.mfaRemote.selfLockout": "Turning this on now would sign you out: this session comes from outside the local network without a second factor."
+  "apiMessage.mfaRemote.selfLockout": "Turning this on now would sign you out: this session comes from outside the local network without a second factor.",
+  "apiMessage.subtitleProviderAccount.unsupported": "{apiValue0} does not take an account.",
+  "apiMessage.subtitleProviderAccount.passwordRequired": "Enter the password of the {apiValue0} account."
 } as const;
 export type ApiMessageKey = keyof typeof englishApiMessages;
 export function isApiMessageKey(key: string): key is ApiMessageKey {

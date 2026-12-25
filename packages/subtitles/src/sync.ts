@@ -1,3 +1,4 @@
+import { nativeTimingPreview } from "@mediarr/storage/native-media";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { normalizeToUtf8 } from "./charset.js";
@@ -111,15 +112,51 @@ export function synchronizeSubtitleText(
   formatHint?: string | null,
   options: { cueText?: boolean } = {}
 ): SubtitleSyncTextResult {
+  return processTiming(input, offsetMs, formatHint, options, true);
+}
+
+function cueLines(input: string, start: number) {
+  const lines: string[] = [];
+  const newline = /\r\n|[\r\n]/g;
+  newline.lastIndex = start;
+  while (start < input.length && lines.length < PREVIEW_CUE_LINES) {
+    const next = newline.exec(input);
+    const line = input.slice(start, next?.index ?? input.length);
+    if (!line.trim() || line.includes("-->")) break;
+    const plain = plainCueLine(line);
+    if (plain) lines.push(plain);
+    if (!next) break;
+    start = newline.lastIndex;
+  }
+  return lines;
+}
+
+function processTiming(
+  input: string,
+  offsetMs: number,
+  formatHint: string | null | undefined,
+  options: { cueText?: boolean },
+  rewrite: boolean
+): SubtitleSyncTextResult {
   const format = formatOf(formatHint);
   validOffset(offsetMs);
   const cues: SubtitleSyncCuePreview[] = [];
   const cuePattern =
     /^(\s*)(\d+(?::\d{2}){1,2}[,.]\d{3})(\s*-->\s*)(\d+(?::\d{2}){1,2}[,.]\d{3})(.*)$/;
-  const parts = input.split(/(\r\n|\n|\r)/);
-  for (let index = 0; index < parts.length; index += 2) {
-    const line = parts[index] ?? "";
-    const lineNumber = Math.floor(index / 2) + 1;
+  const output: string[] = [];
+  let copied = 0,
+    start = 0,
+    lineNumber = 0,
+    cueCount = 0,
+    clampedCueCount = 0;
+  const newline = /\r\n|[\r\n]/g;
+  while (start < input.length) {
+    const next = newline.exec(input);
+    const from = start;
+    const end = next?.index ?? input.length;
+    const line = input.slice(from, end);
+    start = next ? newline.lastIndex : input.length;
+    lineNumber++;
     if (!line.includes("-->")) continue;
     const match = cuePattern.exec(line);
     if (!match) throw new Error(`Invalid subtitle cue timing on line ${lineNumber}`);
@@ -130,38 +167,74 @@ export function synchronizeSubtitleText(
     const shiftedStart = Math.max(0, startMs + offsetMs);
     const shiftedEnd = Math.max(0, endMs + offsetMs);
     const clamped = shiftedStart !== startMs + offsetMs || shiftedEnd !== endMs + offsetMs;
-    const preview = {
-      line: lineNumber,
-      startMs,
-      endMs,
-      syncedStartMs: shiftedStart,
-      syncedEndMs: shiftedEnd,
-      clamped,
-    } satisfies SubtitleSyncCuePreview;
-    if (options.cueText && cues.length < 50) {
-      const lines: string[] = [];
-      for (let next = index + 2; next < parts.length && lines.length < PREVIEW_CUE_LINES; next += 2) {
-        const textLine = parts[next] ?? "";
-        if (textLine.trim() === "" || textLine.includes("-->")) break;
-        const plain = plainCueLine(textLine);
-        if (plain) lines.push(plain);
-      }
-      cues.push({ ...preview, text: lines });
-    } else cues.push(preview);
-    parts[index] =
-      `${match[1]}${printTimestamp(shiftedStart, format)}${match[3]}${printTimestamp(shiftedEnd, format)}${match[5]}`;
+    cueCount++;
+    if (clamped) clampedCueCount++;
+    if (cues.length < 50) {
+      cues.push({
+        line: lineNumber,
+        startMs,
+        endMs,
+        syncedStartMs: shiftedStart,
+        syncedEndMs: shiftedEnd,
+        clamped,
+        ...(options.cueText ? { text: cueLines(input, start) } : {}),
+      });
+    }
+    if (rewrite) {
+      output.push(
+        input.slice(copied, from),
+        match[1]!,
+        printTimestamp(shiftedStart, format),
+        match[3]!,
+        printTimestamp(shiftedEnd, format),
+        match[5]!
+      );
+      copied = end;
+    }
   }
-  if (cues.length === 0) throw new Error("No subtitle cues with supported timing were found");
-  return {
-    text: parts.join(""),
-    preview: {
-      format,
-      offsetMs,
-      cueCount: cues.length,
-      clampedCueCount: cues.filter((cue) => cue.clamped).length,
-      cues: cues.slice(0, 50),
-    },
-  };
+  if (!cueCount) throw new Error("No subtitle cues with supported timing were found");
+  if (rewrite) output.push(input.slice(copied));
+  return { text: output.join(""), preview: { format, offsetMs, cueCount, clampedCueCount, cues } };
+}
+
+export function previewSubtitleBytes(
+  bytes: Buffer,
+  offsetMs: number,
+  formatHint?: string | null,
+  options: { cueText?: boolean } = {}
+): SubtitleSyncPreview {
+  const format = formatOf(formatHint);
+  validOffset(offsetMs);
+  const data = nativeTimingPreview(bytes, offsetMs);
+  if (data) {
+    const cues: SubtitleSyncCuePreview[] = [];
+    for (let i = 8; i < data.length; i += 20) {
+      const line = data.readUInt32LE(i),
+        startMs = data.readUInt32LE(i + 4),
+        endMs = data.readUInt32LE(i + 8);
+      const start = data.readUInt32LE(i + 12),
+        end = data.readUInt32LE(i + 16);
+      if (!line || startMs > endMs || start > end || end > bytes.length) break;
+      cues.push({
+        line,
+        startMs,
+        endMs,
+        syncedStartMs: Math.max(0, startMs + offsetMs),
+        syncedEndMs: Math.max(0, endMs + offsetMs),
+        clamped: startMs + offsetMs < 0,
+        ...(options.cueText ? { text: cueLines(bytes.toString("utf8", start, end), 0) } : {}),
+      });
+    }
+    if (cues.length === Math.min(data.readUInt32LE(0), 50))
+      return {
+        format,
+        offsetMs,
+        cueCount: data.readUInt32LE(0),
+        clampedCueCount: data.readUInt32LE(4),
+        cues,
+      };
+  }
+  return processTiming(normalizeToUtf8(bytes).text, offsetMs, format, options, false).preview;
 }
 
 export async function previewSubtitleFile(
@@ -173,8 +246,7 @@ export async function previewSubtitleFile(
   if (!stat.isFile()) throw new Error("Subtitle source is not a regular file");
   if (stat.size > MAX_SUBTITLE_BYTES)
     throw new Error("Subtitle source exceeds the 16 MiB safety limit");
-  const input = normalizeToUtf8(await fsp.readFile(filePath));
-  return synchronizeSubtitleText(input.text, offsetMs, formatHint).preview;
+  return previewSubtitleBytes(await fsp.readFile(filePath), offsetMs, formatHint);
 }
 
 export function synchronizedSubtitlePath(sourcePath: string, offsetMs: number): string {

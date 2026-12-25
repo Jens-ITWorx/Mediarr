@@ -33,11 +33,13 @@ import { EditSeriesOptions } from "../components/EditSeriesOptions.js";
 import { PreviewRename } from "../components/PreviewRename.js";
 import { RenameDriftSection } from "../components/RenameDriftSection.js";
 import { HeldGrabs } from "../components/HeldGrabs.js";
+import { HeroPath } from "../components/HeroPath.js";
 import { readHeldAcquisitions } from "../lib/held-grabs.js";
 import { SeasonMissingSearch } from "../components/SeasonMissingSearch.js";
 import { EpisodeSummary } from "../components/EpisodeSummary.js";
 import { MoveRootFolder } from "../components/MoveRootFolder.js";
 import { LibraryDeletion } from "../components/LibraryDeletion.js";
+import { TitleRefreshButton } from "../components/TitleRefreshButton.js";
 import { SeriesMonitoringReapply } from "../components/SeriesMonitoringReapply.js";
 import { WhyPanel } from "../components/WhyPanel.js";
 import { MediaFileDetails, type MediaFile } from "../components/MediaFileDetails.js";
@@ -571,6 +573,14 @@ export function SeriesDetailPage() {
             <NetworkLogo url={s.facts?.networkLogoUrl} />
           </>
         }
+        path={
+          <HeroPath
+            resourceRef={`series:${s.identityId}`}
+            complete={s.completeEpisodeCount > 0 && s.missingEpisodeCount === 0}
+            monitored={s.monitored && s.missingEpisodeCount > 0}
+            held={readHeldAcquisitions(s.heldAcquisitions).length > 0}
+          />
+        }
         posterUrl={s.posterUrl}
         backdropUrl={s.backdropUrl}
         overview={summary.text}
@@ -584,7 +594,6 @@ export function SeriesDetailPage() {
           <span className="text-xs text-ink-3">
             {t("seriesDetailPage.seasonsAiredEpisodesCompleteTotal", { length: s.seasons.length, completeEpisodeCount: s.completeEpisodeCount, desiredEpisodeCount: s.desiredEpisodeCount, sizeLabel: sizeLabel(s.sizeBytes) })}
           </span>
-          <SeriesMonitoringSummary id={s.identityId} monitored={s.monitored} editor={<EditSeriesOptions itemId={s.identityId} itemTitle={s.title} />} />
           </>
         }
         state={
@@ -666,15 +675,19 @@ export function SeriesDetailPage() {
                   title={s.title}
                 />
                 <SeriesMonitoringReapply seriesId={s.identityId} disabled={mutationsDisabled} />
+                <TitleRefreshButton kind="series" identityId={s.identityId} pageKey={["series", id]} />
               </ActionMenuSection>
               <ActionMenuSection label={t("mav.menu.danger")} danger>
-                <LibraryDeletion kind="series" identityId={s.identityId} title={s.title} />
+                <LibraryDeletion kind="series" identityId={s.identityId} title={s.title} invalidateKey={["series", id]} />
               </ActionMenuSection>
             </ActionMenu>
           </div>
         }
       />
 
+      <DisclosureSection title={t("videoClarity.monitorTitle")}>
+        <SeriesMonitoringSummary id={s.identityId} monitored={s.monitored} editor={<EditSeriesOptions itemId={s.identityId} itemTitle={s.title} />} />
+      </DisclosureSection>
       {/* AU-E01: version setting, language evidence and upgrade protection, read on demand */}
       <DetailVersionSection>
         <HeroLanguageEvidence kind="series" id={s.identityId} assignment={s.representationProfileId} settingsAction={<EditRepresentationSetup domain="series" itemId={s.identityId} itemTitle={s.title} />} />
@@ -835,9 +848,10 @@ export function SeriesDetailPage() {
                 {/* FS078: only the missing followed episodes, one search each, beside the season pack */}
                 <SeasonMissingSearch
                   seriesId={s.identityId}
+                  source={series.data}
                   seasonNumber={season.seasonNumber}
                   episodes={seasonMissingTargets(season.episodes)}
-                  disabled={mutationsDisabled}
+                  disabled={mutationsDisabled || series.isFetching || !series.isSuccess}
                 />
               </div>
 

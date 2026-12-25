@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router";
+import { blocklistQueryKey } from "../lib/blocklist-keys.js";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiRequestError } from "../lib/api.js";
@@ -70,7 +71,7 @@ export function BlocklistPanel() {
   const before = oldOnly ? yearAgoCutoff() : null;
   const [liftResult, setLiftResult] = useState<{ lifted: number; refused: number } | null>(null);
   const list = useQuery({
-    queryKey: ["blocklist", offset, text, source, before],
+    queryKey: blocklistQueryKey(offset, text, source, before),
     queryFn: () => api<BlocklistResponse>(blocklistQuery(offset, text, source, before)),
   });
   const filtered = Boolean(text || source || oldOnly);

@@ -1,6 +1,6 @@
 import type { Db } from "@mediarr/database";
 import { IdentityRepository, MetadataRepository } from "@mediarr/domain";
-import { CredentialMissingError, MetadataNoMatchError } from "./governance.js";
+import { CredentialMissingError, CredentialRejectedError, MetadataNoMatchError } from "./governance.js";
 import { applyProviderOrder, parseProviderOrders, PROVIDER_ORDER_KEY } from "./provider-order.js";
 
 /**
@@ -37,8 +37,29 @@ export type RequestPriority = "foreground" | "background";
 export interface MetadataLookup {
   domain: string;
   aliasValue?: string;
+  /** A verified TheTVDB series id, for a provider that can look a series up by it. */
+  tvdbId?: string;
   title?: string;
   year?: number;
+}
+
+/**
+ * The provider's own id for this kind of item. One identity also carries the provider's numbers for
+ * other things (a film's TMDB collection, its IMDb number), and those must never be looked up as
+ * if they were the item itself.
+ */
+function ownAlias<T extends { provider: string; namespace: string; value: string }>(
+  aliases: T[],
+  provider: string,
+  domain: string,
+  namespace?: string
+): T | undefined {
+  const mine = aliases.filter((a) => a.provider === provider);
+  const exact = mine.find((a) => a.namespace === (namespace ?? domain));
+  // TMDB and TheTVDB always name their own ids after the domain. Other providers use their own
+  // namespace names (google-books, metron-series), so there the first alias still counts.
+  if (exact || namespace || provider === "tmdb" || provider === "tvdb") return exact;
+  return mine[0];
 }
 
 export interface MetadataProvider {
@@ -137,7 +158,8 @@ export class MetadataOrchestrator {
   async refresh(
     identityId: string,
     domain: string,
-    lookup: { title?: string; year?: number },
+    /** `aliasNamespace` narrows the id when one domain covers two kinds (comic volume or issue). */
+    lookup: { title?: string; year?: number; aliasNamespace?: string },
     config: RefreshConfig,
     /** interactive refreshes pass "foreground" so they preempt background enrichment (M24.gov) */
     priority: RequestPriority = "background"
@@ -161,12 +183,17 @@ export class MetadataOrchestrator {
     for (const providerKey of config.providerPriority) {
       const provider = this.#providers.get(providerKey);
       if (!provider || !provider.domains.includes(domain)) continue;
-      const alias = existingAliases.find((a) => a.provider === providerKey);
+      const alias = ownAlias(existingAliases, providerKey, domain, lookup.aliasNamespace);
+      const tvdb =
+        !alias && providerKey === "tmdb" && domain === "series"
+          ? ownAlias(existingAliases, "tvdb", "series")
+          : undefined;
       try {
         const result = await provider.fetch(
           {
             domain,
             ...(alias ? { aliasValue: alias.value } : {}),
+            ...(tvdb && tvdb.confidence >= 0.9 ? { tvdbId: tvdb.value } : {}),
             ...(lookup.title !== undefined ? { title: lookup.title } : {}),
             ...(lookup.year !== undefined ? { year: lookup.year } : {}),
           },
@@ -196,6 +223,8 @@ export class MetadataOrchestrator {
         // functional through the other providers (provider resilience).
         if (err instanceof CredentialMissingError) {
           report.providersSkipped.push({ provider: providerKey, reason: "not configured" });
+        } else if (err instanceof CredentialRejectedError) {
+          report.providersSkipped.push({ provider: providerKey, reason: "credential rejected" });
         } else if (err instanceof MetadataNoMatchError) {
           report.providersSkipped.push({
             provider: providerKey,

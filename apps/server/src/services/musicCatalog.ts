@@ -4,6 +4,7 @@ import { AppError, ErrorCode } from "@mediarr/contracts";
 import { nowIso, sql, type Db } from "@mediarr/database";
 import { JobEngine } from "@mediarr/jobs";
 import type { MusicBrainzReleaseGroupPage } from "@mediarr/metadata";
+import { queueFollowedReleases } from "./musicFollow.js";
 
 export interface MusicCatalogGeneration {
   id: string;
@@ -34,7 +35,10 @@ export type MusicCatalogProviderPage = (
 const MBID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LIMIT = 10_000;
 
-/** Discovery only: this service never creates library identities, monitor state or acquisition. */
+/**
+ * Discovery only: this service never creates library identities, monitor state or acquisition.
+ * For a followed artist, a completed scan queues `music.follow-adopt` (see musicFollow.ts).
+ */
 export function createMusicCatalogService(db: Db, providerPage: MusicCatalogProviderPage) {
   const artistMbid = async (tx: Db, artistId: string): Promise<string> => {
     if (
@@ -342,6 +346,8 @@ export function createMusicCatalogService(db: Db, providerPage: MusicCatalogProv
           .where("id", "=", initial.id)
           .where("revision", "=", current.revision)
           .execute();
+        if (complete)
+          await queueFollowedReleases(tx, initial.artist_identity_id, state.current_generation_id, initial.id);
         if (status !== "running")
           await tx
             .updateTable("music_catalogs")

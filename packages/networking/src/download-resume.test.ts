@@ -19,8 +19,20 @@ const hits = new Map<
 >();
 const client = new SafeHttpClient({ allowPrivateHosts: ["127.0.0.1"], retries: 0 });
 
+// Disconnect only once the intended prefix has actually reached the destination.
+// A server-side write callback alone does not establish a client-side file offset.
+async function disconnectAt(res: http.ServerResponse, target: string, bytes: number) {
+  const deadline = Date.now() + 5000;
+  while (!res.destroyed && Date.now() < deadline) {
+    if ((await stat(target).catch(() => undefined))?.size === bytes) break;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  res.destroy();
+}
+
 function cutAfter(
   res: http.ServerResponse,
+  target: string,
   body: Buffer,
   bytes: number,
   headers: http.OutgoingHttpHeaders
@@ -30,13 +42,16 @@ function cutAfter(
     "content-length": String(body.length),
     ...headers,
   });
-  res.write(body.subarray(0, bytes), () => setTimeout(() => res.destroy(), 20));
+  if (bytes) res.write(body.subarray(0, bytes));
+  else res.flushHeaders();
+  void disconnectAt(res, target, bytes);
 }
 
 beforeAll(async () => {
   dir = await mkdtemp(path.join(tmpdir(), "mediarr-http-resume-"));
   server = http.createServer((req, res) => {
     const route = req.url!;
+    const target = path.join(dir, route.slice(1) + ".mp3");
     const hit = hits.get(route) ?? { count: 0, ranges: [], ifRange: [] };
     hit.count++;
     hit.ranges.push(req.headers.range);
@@ -52,12 +67,11 @@ beforeAll(async () => {
           "content-range": `bytes ${from}-${payload.length - 1}/${payload.length}`,
           "content-length": String(payload.length - from),
         });
-        res.write(payload.subarray(from, from + 40 * 1024), () =>
-          setTimeout(() => res.destroy(), 20)
-        );
+        res.write(payload.subarray(from, from + 40 * 1024));
+        void disconnectAt(res, target, from + 40 * 1024);
         return;
       }
-      cutAfter(res, payload, 100 * 1024, { etag });
+      cutAfter(res, target, payload, route === "/empty" ? 0 : 100 * 1024, { etag });
       return;
     }
     if (route === "/changed") {
@@ -108,12 +122,21 @@ afterAll(async () => {
 });
 
 it("appends the remaining range after a mid-body failure", async () => {
-  const target = path.join(dir, "resumed.mp3");
+  const target = path.join(dir, "resume.mp3");
   const result = await client.downloadToFile(`${base}/resume`, target, { resumeAttempts: 2 });
   expect(result).toMatchObject({ statusCode: 200, bytesWritten: payload.length, resumed: 1 });
   expect((await readFile(target)).equals(payload)).toBe(true);
   expect(hits.get("/resume")!.ranges).toEqual([undefined, "bytes=102400-"]);
   expect(hits.get("/resume")!.ifRange).toEqual([undefined, '"v1"']);
+});
+
+it("restarts without Range or If-Range if the first response left an empty file", async () => {
+  const target = path.join(dir, "empty.mp3");
+  const result = await client.downloadToFile(`${base}/empty`, target, { resumeAttempts: 1 });
+  expect(result.bytesWritten).toBe(payload.length);
+  expect((await readFile(target)).equals(payload)).toBe(true);
+  expect(hits.get("/empty")!.ranges).toEqual([undefined, undefined]);
+  expect(hits.get("/empty")!.ifRange).toEqual([undefined, undefined]);
 });
 
 it("resumes repeatedly from each new offset", async () => {
@@ -153,7 +176,7 @@ it("without resume attempts, a failed body still leaves nothing behind", async (
 });
 
 it("refuses a 206 whose validator no longer matches, even when If-Range was ignored", async () => {
-  const target = path.join(dir, "ignored.mp3");
+  const target = path.join(dir, "ignores-if-range.mp3");
   await expect(
     client.downloadToFile(`${base}/ignores-if-range`, target, { resumeAttempts: 2 })
   ).rejects.toThrow(/changed upstream/);

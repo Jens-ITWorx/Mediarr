@@ -35,7 +35,9 @@ export type PlanItemKind =
   | "release-restriction"
   | "naming"
   | "language-profile"
-  | "subtitle-default";
+  | "subtitle-default"
+  | "subtitle-assignment"
+  | "music-follow";
 
 export type PlanAction = "create" | "merge" | "skip-exists";
 

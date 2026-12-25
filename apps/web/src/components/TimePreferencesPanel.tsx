@@ -22,7 +22,7 @@ export function TimePreferencesPanel() {
   const changed = draft.timeZone !== saved.timeZone || draft.clock !== saved.clock;
   const locale = readUiLocale() === "nl" ? intlLocale("nl") : undefined;
   return (
-    <div className="mt-3 rounded-panel border border-rule bg-raised p-4">
+    <div className="mt-3 border-t border-rule py-4">
       <p className="text-ui font-medium text-ink">{t("timePreferences.title")}</p>
       <p className="mt-1 text-meta text-ink-3">{t("timePreferences.hint")}</p>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">

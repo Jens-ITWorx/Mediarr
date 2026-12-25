@@ -68,4 +68,6 @@ export const putIntegrationsByIdBodySchema = z.object({
   name: z.string().min(1).max(80).optional(),
   settings: z.record(z.string(), z.unknown()).optional(),
   enabled: z.boolean().optional(),
+  /** slskd: take the key an administrator prepared on the server for this address */
+  preparedAccount: z.literal(true).optional(),
 });

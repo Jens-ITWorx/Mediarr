@@ -20,6 +20,16 @@ export const putSubtitlesProvidersByKeyBodySchema = z
       .strict()
       .nullable()
       .optional(),
+    // provider account (OpenSubtitles login): undefined keeps it, null clears it. A stored
+    // password is kept when only the username is resent with an empty password.
+    account: z
+      .object({
+        username: z.string().trim().min(1).max(256),
+        password: z.string().max(512).optional(),
+      })
+      .strict()
+      .nullable()
+      .optional(),
     // undefined keeps the stored cookie, "" clears it
     cookie: z.string().max(8192).optional(),
     // ST075: when the pasted cookie stops working (ISO date/time); null clears it, undefined keeps it
@@ -158,6 +168,7 @@ export const putNamingTemplatesByKeyParamsSchema = z.object({
     "artistFolder",
     "albumFolder",
     "trackFile",
+    "multiDiscTrackFile",
     "authorFolder",
     "bookFile",
   ]),

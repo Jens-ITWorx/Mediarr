@@ -40,6 +40,7 @@ import { secretPasteWarning } from "../../lib/secret-paste.js";
 import { shareMode, shareWasCancelled, viewLink } from "../../lib/share-link.js";
 import { avatarTone, initials } from "../../lib/initials.js";
 import { isObserveReason, observeLockTooltip } from "../../lib/observe-lock.js";
+import { BrandMark } from "../BrandMark.js";
 import { toast } from "../ToastHost.js";
 export { DisclosureSection } from "./DisclosureSection.js";
 
@@ -63,7 +64,7 @@ export function SectionLabel({
   as?: "h2" | "h3";
 }) {
   return (
-    <div className="mb-3 flex items-baseline justify-between border-b border-rule pb-2">
+    <div className="section-label mb-3 flex items-baseline justify-between border-b border-rule pb-2">
       <Heading className="text-label font-medium uppercase tracking-label text-ink-3">
         {children}
       </Heading>
@@ -257,7 +258,7 @@ export function LedgerRow({
   return (
     <div
       style={filled === null ? undefined : ({ "--row-fill": `${filled}%` } as CSSProperties)}
-      className={`-mx-1.5 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-control border-b border-rule px-1.5 py-2.5 last:border-b-0 hover:bg-interactive/35 sm:flex-nowrap ${filled === null ? "" : "max-sm:bg-[linear-gradient(to_right,var(--color-accent-muted)_var(--row-fill),transparent_var(--row-fill))]"}`}
+      className={`-mx-1.5 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-control border-b border-rule px-1.5 py-2.5 last:border-b-0 hover:bg-interactive/35 sm:flex-nowrap ${filled === null ? "" : "max-sm:bg-[linear-gradient(to_right,color-mix(in_oklab,var(--color-info)_12%,transparent)_var(--row-fill),transparent_var(--row-fill))]"}`}
     >
       {id !== undefined && <span className="w-14 shrink-0 text-xs text-ink-3">{id}</span>}
       <div className="min-w-0 flex-1">{children}</div>
@@ -577,9 +578,9 @@ export const PosterCard = memo(function PosterCard({
         ) : (
           <div
             aria-hidden={!artwork.failed}
-            // A designed cover instead of a grey tile: the title set in type over a quiet surface, with a
-            // spine on the left for print-shaped artwork. Decorative; the caption below names the item.
-            className={`relative grid h-full w-full content-center justify-items-center gap-2 bg-[linear-gradient(160deg,var(--color-interactive),var(--color-raised)_70%)] p-4 text-center ${aspect === "poster" ? "before:absolute before:inset-y-0 before:left-0 before:w-1.5 before:bg-accent-muted" : ""}`}
+            // A designed cover instead of a grey tile: the title set in type like a film title under
+            // the chain figure of the mark. Decorative; the caption below names the item.
+            className="title-card relative flex h-full w-full flex-col justify-end gap-2 p-3 pb-4 text-left sm:p-4"
           >
             {/* Drawn by CSS from the attribute, so the cover is not a second copy of the title text. */}
             {issue ? (
@@ -599,21 +600,10 @@ export const PosterCard = memo(function PosterCard({
               <span
                 aria-hidden="true"
                 data-cover-title={title}
-                className="line-clamp-4 break-words hyphens-manual text-title font-semibold leading-snug text-ink-2 [text-wrap:balance] before:content-[attr(data-cover-title)]"
+                className="line-clamp-5 break-words hyphens-manual font-display text-wordmark font-light leading-tight text-ink [text-wrap:balance] before:content-[attr(data-cover-title)]"
               />
             )}
-            <UiIcon
-              name={
-                aspect === "square"
-                  ? "album"
-                  : aspect === "game"
-                    ? "sports_esports"
-                    : aspect === "video"
-                      ? "smart_display"
-                      : "image"
-              }
-              className="text-ink-3/70"
-            />
+            <BrandMark className="absolute left-3 top-9 h-9 w-9 opacity-50 sm:left-4" />
             {artwork.failed && (
               <span role="status" aria-live="polite" className="sr-only">
                 {t("artwork.unavailable")}
@@ -735,9 +725,8 @@ export function WatchChip({ watch, lastPlayedAt }: { watch: WatchBadge | null; l
 }
 
 /**
- * Detail-page hero: backdrop, substantial poster, concise metadata and visible primary actions.
- * The wider copy region deliberately mirrors desktop media-management workflows instead of a
- * narrow article layout while retaining a clean stacked mobile fallback.
+ * Detail-page hero: the title large and light over its own backdrop, one line of state, the actions,
+ * the poster on the right, and for media on the chain the path it follows.
  */
 export function DetailHero({
   title,
@@ -749,6 +738,7 @@ export function DetailHero({
   actions,
   gutter = "wide",
   overviewNote,
+  path,
 }: {
   title: ReactNode;
   meta?: ReactNode;
@@ -759,6 +749,8 @@ export function DetailHero({
   backdropUrl?: string | null;
   state?: ReactNode;
   actions?: ReactNode;
+  /** Where the title stands on the chain (TitlePath), for media that passes through it. */
+  path?: ReactNode;
   gutter?: "standard" | "wide";
 }) {
   const posterArtwork = useArtworkRequest(posterUrl);
@@ -803,7 +795,7 @@ export function DetailHero({
           {/* AU-E04: the text column sits on the left; a stronger wash there keeps grey and italic text readable on bright artwork */}
           <div className="hero-wash-side absolute inset-0 bg-gradient-to-r from-canvas/90 via-canvas/45 via-50% to-transparent" />
           {backdropArtwork.failed && (
-            <div className="pointer-events-auto absolute right-3 top-3 z-10 flex items-center gap-2 rounded-control bg-canvas/95 px-2 py-1 text-label uppercase text-ink shadow-sm">
+            <div className="pointer-events-auto absolute right-3 top-3 z-10 flex items-center gap-2 rounded-control bg-canvas/95 px-2 py-1 text-label uppercase text-ink">
               <span role="status" aria-live="polite">
                 {t("artwork.backgroundUnavailable")}
               </span>
@@ -820,13 +812,16 @@ export function DetailHero({
         </div>
       )}
       <div
-        className={
-          gutter === "standard"
-            ? "relative flex flex-wrap items-end gap-5 px-4 pb-5 pt-6 md:px-5 lg:gap-6"
-            : "relative flex flex-wrap items-end gap-5 px-5 pb-5 pt-6 md:px-6 lg:gap-6"
-        }
+        className={`relative grid grid-cols-[minmax(0,1fr)_6rem] gap-x-5 gap-y-5 pb-6 pt-6 sm:grid-cols-[minmax(0,1fr)_11rem] sm:gap-x-10 lg:grid-cols-[minmax(0,1fr)_15rem] lg:pt-10 ${gutter === "standard" ? "px-4 md:px-5" : "px-5 md:px-6"}`}
       >
-        <div className="relative aspect-[2/3] w-32 shrink-0 overflow-hidden rounded-poster bg-interactive shadow-e4 ring-1 ring-inset ring-black/12 dark:ring-white/10 sm:w-40 lg:w-52 2xl:w-56">
+        <div className="min-w-0 self-end">
+          <h1 className="font-display text-display font-light hyphens-manual [font-variant-numeric:proportional-nums] [overflow-wrap:anywhere] [text-wrap:balance]">
+            {title}
+          </h1>
+          {meta && <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1">{meta}</div>}
+          {state && <div className="mt-4">{state}</div>}
+        </div>
+        <div className="relative aspect-[2/3] w-full overflow-hidden rounded-poster border border-rule bg-interactive sm:row-span-2">
           {showPoster ? (
             <img
               key={posterArtwork.imageKey}
@@ -846,7 +841,7 @@ export function DetailHero({
               aria-hidden={!posterArtwork.failed}
               className={`grid h-full w-full content-center justify-items-center gap-1 p-3 text-center text-ui font-medium ${FALLBACK_ARTWORK}`}
             >
-              <UiIcon name="image" className="text-ink-3" />
+              <BrandMark className="h-14 w-14 opacity-60" />
               {posterArtwork.failed && (
                 <span role="status" aria-live="polite" className="sr-only">
                   {t("artwork.unavailable")}
@@ -865,37 +860,32 @@ export function DetailHero({
             </button>
           )}
         </div>
-        <div className="min-w-[min(100%,20rem)] flex-1">
-          <h1 className="font-display text-display font-semibold tracking-tight [font-variant-numeric:proportional-nums] [text-wrap:balance]">
-            {title}
-          </h1>
-          {meta && <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">{meta}</div>}
-          {state && <div className="mt-2.5">{state}</div>}
+        <div className="col-span-2 min-w-0 sm:col-span-1">
+          {/* MA079: a title is passed on to a housemate in two taps */}
+          <div className="flex max-w-full flex-wrap items-center gap-2 [&>div:first-child]:contents">
+            {actions}
+            <ShareViewButton share name={titleText} />
+          </div>
           {overview && (
-            <p className="mt-3 max-w-4xl text-ui leading-relaxed text-ink-2 line-clamp-4">
-              {overview}
-            </p>
+            <p className="mt-5 max-w-2xl text-ui leading-relaxed text-ink-2 line-clamp-4">{overview}</p>
           )}
           {overview && overviewNote ? (
             <p className="mt-1 text-meta text-ink-3">{overviewNote}</p>
           ) : null}
         </div>
-        {/* MA079: a title is passed on to a housemate in two taps */}
-        <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5 frosted relative rounded-panel bg-overlay/65 [--frost-solid:var(--color-overlay)] p-2 shadow-e2">
-          {actions}
-          <ShareViewButton share name={titleText} />
-        </div>
       </div>
-      <div className="relative mx-5 border-b border-rule-strong md:mx-6" />
+      {path ? (
+        <div className={`relative pb-4 ${gutter === "standard" ? "px-4 md:px-5" : "px-5 md:px-6"}`}>{path}</div>
+      ) : (
+        <div className="relative mx-5 border-b border-rule md:mx-6" />
+      )}
     </header>
   );
 }
 
 const BUTTON_STYLES = {
-  // Primary: brass with a light top edge and a soft glow; it darkens when pressed.
-  primary:
-    "bg-accent font-semibold text-on-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.35),0_1px_0_rgb(0_0_0/0.4),0_6px_16px_-6px_color-mix(in_oklab,var(--color-accent)_50%,transparent)] hover:bg-accent-hover active:bg-accent-pressed",
-  secondary: "border border-rule-strong bg-raised text-ink shadow-e1 hover:bg-interactive",
+  primary: "cut-corner bg-accent font-semibold text-on-accent hover:bg-accent-hover active:bg-accent-pressed",
+  secondary: "border border-rule-strong text-ink hover:border-ink-3 hover:bg-interactive",
   ghost: "text-ink-2 hover:bg-interactive hover:text-ink",
   danger: "border border-danger text-danger hover:bg-danger/10",
 } as const;
@@ -1240,13 +1230,13 @@ export function PageHeader({
   displayTitle?: boolean;
 }) {
   return (
-    <header className="flex flex-wrap items-end justify-between gap-3 border-b border-rule py-4">
+    <header className="flex flex-wrap items-end justify-between gap-3 pb-5 pt-6">
       <div className="min-w-0">
         {eyebrow ? (
-          <p className="mb-1 text-label uppercase tracking-label text-accent">{eyebrow}</p>
+          <p className="mb-1 text-label uppercase tracking-label text-ink-3">{eyebrow}</p>
         ) : null}
         <div className="flex items-center gap-1">
-          <h1 className={`text-heading font-semibold leading-7 tracking-tight md:text-heading md:leading-8 ${displayTitle ? "font-display" : ""}`}>
+          <h1 className={`text-heading font-light leading-tight text-ink ${displayTitle ? "font-display" : ""}`}>
             {title}
           </h1>
           <ShareViewButton />
@@ -1317,14 +1307,14 @@ export function Panel({
   children: ReactNode;
 }) {
   return (
-    <section id={id} className="overflow-clip rounded-panel border border-rule bg-raised">
+    <section id={id} className="border-t border-rule-strong">
       {title || description ? (
-        <header className="border-b border-rule bg-shell/35 px-4 py-3">
-          {title ? <h2 className="text-ui font-semibold">{title}</h2> : null}
+        <header className="pt-4">
+          {title ? <h2 className="text-body text-ink">{title}</h2> : null}
           {description ? <p className="mt-0.5 text-meta text-ink-3">{description}</p> : null}
         </header>
       ) : null}
-      <div className="p-4">{children}</div>
+      <div className="pb-6 pt-4">{children}</div>
     </section>
   );
 }
@@ -1601,9 +1591,9 @@ export function Breadcrumb({
 }) {
   return (
     <nav aria-label={t("uiIndex.breadcrumb")} className="pt-5 text-meta text-ink-3">
-      <ol className="flex flex-wrap items-center gap-1">
+      <ol className="flex flex-wrap items-center gap-1 max-sm:flex-nowrap">
         {items.map((item, i) => (
-          <li key={i} className="flex items-center gap-1">
+          <li key={i} className={`flex items-center gap-1 ${i === items.length - 1 ? "min-w-0" : "shrink-0"}`}>
             {i > 0 && (
               <span aria-hidden="true" className="px-0.5">
                 ›
@@ -1618,7 +1608,7 @@ export function Breadcrumb({
               </a>
             ) : (
               <span
-                className={i === items.length - 1 ? "text-ink-2" : ""}
+                className={i === items.length - 1 ? "text-ink-2 max-sm:truncate" : ""}
                 aria-current={i === items.length - 1 ? "page" : undefined}
               >
                 {item.label}
@@ -1651,10 +1641,10 @@ export function EmptyState({
 }) {
   const kind = illustration === false ? null : (illustration ?? illustrationKindForPath(currentPathname()));
   return (
-    <div className="rounded-panel border border-dashed border-rule bg-raised/30 px-4 py-10 text-center">
+    <div className="py-8">
       {kind && <EmptyIllustration kind={kind} />}
       <p className="text-ui font-medium">{title}</p>
-      <p className="mx-auto mt-1 max-w-lg text-ui leading-relaxed text-ink-3">{description}</p>
+      <p className="mt-1 max-w-lg text-ui leading-relaxed text-ink-3">{description}</p>
       {action ? <div className="mt-4">{action}</div> : null}
     </div>
   );

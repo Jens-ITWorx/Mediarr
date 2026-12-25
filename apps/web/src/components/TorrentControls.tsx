@@ -7,6 +7,7 @@ import { Button, SectionLabel, SelectInput, StateChip, TextInput } from "./ui/in
 import { t } from "../i18n/messages.js";
 import { videoOnlySelection } from "../lib/video-only-selection.js";
 import type { RemovalSafety } from "../lib/download-evidence.js";
+import { failureText } from "../lib/connection.js";
 
 /**
  * Per-torrent controls (§27/§28): file selection, label, move-completed, seed policy, trackers and
@@ -217,6 +218,9 @@ export function TorrentControls({
             </div>
           )}
           {files.isLoading && <p className="mt-1 text-ink-3">{t("torrentControls.loadingFiles")}</p>}
+          {files.isError && (
+            <QueryLoadFailure message={t("torrentControls.filesFailed", { reason: failureText(files.error) })} onRetry={() => void files.refetch()} busy={files.isFetching} />
+          )}
           {files.data && (
             <div className="mt-2 max-h-64 overflow-y-auto">
               <table className="w-full text-left">
@@ -321,6 +325,9 @@ export function TorrentControls({
         <div>
           <SectionLabel>{t("torrentControls.trackers")}</SectionLabel>
           {trackers.isLoading && <p className="mt-1 text-ink-3">{t("torrentControls.loadingTrackers")}</p>}
+          {trackers.isError && (
+            <QueryLoadFailure message={t("torrentControls.trackersFailed", { reason: failureText(trackers.error) })} onRetry={() => void trackers.refetch()} busy={trackers.isFetching} />
+          )}
           <ul className="mt-1 space-y-1">
             {(trackers.data?.trackers ?? []).map((tr) => (
               <li key={tr.url} className="flex items-center gap-2">
@@ -343,5 +350,17 @@ export function TorrentControls({
         </div>
       )}
     </div>
+  );
+}
+
+/** A list that could not be read says so, with a retry, instead of staying silently empty. */
+function QueryLoadFailure({ message, onRetry, busy }: { message: string; onRetry: () => void; busy: boolean }) {
+  return (
+    <p role="alert" className="mt-1 flex flex-wrap items-center gap-2 text-danger">
+      <span>{message}</span>
+      <Button variant="ghost" disabled={busy} onClick={onRetry}>
+        {t("common.retry")}
+      </Button>
+    </p>
   );
 }

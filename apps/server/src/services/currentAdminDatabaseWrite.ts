@@ -3,6 +3,7 @@ import { applicationMessage } from "@mediarr/contracts/api-messages";
 import { isPostgresDb, sql, type Db } from "@mediarr/database";
 import { assertCapability } from "@mediarr/effects";
 import { requireAdmin } from "../plugins/auth.js";
+import { REVIEW_DELUGE_REJECTION } from "../effects/observeConfigImport.js";
 import { ARR_PROFILE_ROOTS_APPLY, ARR_QUALITY_BASES_APPLY, DAILY_SERVICES_APPLY, PREPARE_DELUGE_REPLACEMENT, PREPARE_DELUGE_VIDEO_LABELS, PREPARE_DOWNLOAD_PATH_MAPPINGS, PREPARE_EMPTY_MOVIE_ROOT, PROWLARR_CREDENTIALS_APPLY, REGISTRATION_ROOT_APPLY } from "../effects/observeConfigImport.js";
 import { SESSION_COOKIE, validateSession } from "./sessions.js";
 import { lockWriteAuthority } from "./writeAuthority.js";
@@ -60,6 +61,29 @@ export function currentAdminDailyServices(
   runtime: Pick<Runtime, "authorizeDatabaseMutation">
 ): (transaction: Db) => Promise<void> {
   return currentAdminObserveWrite(req, runtime, DAILY_SERVICES_APPLY);
+}
+
+/** A pre-cutover acknowledgement only. Ordinary Attention actions stay denied under Observe. */
+export function currentAdminDelugeRejectionReview(
+  req: Parameters<typeof requireAdmin>[0],
+  runtime: Pick<Runtime, "authorizeDatabaseMutation">
+) {
+  const authorize = currentAdminWrite(req, runtime, REVIEW_DELUGE_REJECTION, undefined, true);
+  return async (trx: Db) => {
+    await authorize(trx);
+    let query = trx.selectFrom("app_settings").select(["key", "value"])
+      .where("key", "in", ["runtime.denyAllSideEffects", "migration.takeover.state"]);
+    if (isPostgresDb(trx)) query = query.forShare().noWait();
+    const settings = await query.execute();
+    const flag = settings.find(row => row.key === "runtime.denyAllSideEffects")?.value;
+    const takeover = settings.find(row => row.key === "migration.takeover.state")?.value;
+    let mode: unknown = "observe";
+    if (takeover !== undefined) {
+      try { mode = JSON.parse(takeover)?.mode; } catch { mode = null; }
+    }
+    if (flag !== "1" || (mode !== "observe" && mode !== "shadow"))
+      throw new AppError(ErrorCode.EFFECT_DENIED, "This review requires Observe or Shadow.", 503);
+  };
 }
 
 export function currentAdminPrepareDownloadPaths(

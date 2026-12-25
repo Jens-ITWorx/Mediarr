@@ -81,7 +81,7 @@ export function RemoteStreamThrottle({ effectsDisabled }: { effectsDisabled: boo
   };
   return (
     <details
-      className="mt-3 rounded-panel border border-rule bg-raised p-3 text-ui"
+      className="mt-3 border-t border-rule py-4 text-ui"
       onToggle={(event) => setOpen((event.target as HTMLDetailsElement).open)}
     >
       <summary className="flex min-h-11 cursor-pointer items-center font-medium text-ink-2 md:min-h-0">

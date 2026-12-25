@@ -10,6 +10,8 @@ import {
 import { useSession } from "../auth.js";
 import { api, ApiRequestError } from "../lib/api.js";
 import { formatBytes } from "../lib/format.js";
+import { libraryDeletionCacheKeys } from "../lib/library-deletion-cache.js";
+import { closedDeletionDialog, deletionConfirmBlocked } from "../lib/library-deletion-dialog.js";
 import { IrreversibleActionDialog } from "./IrreversibleActionDialog.js";
 import { Button } from "./ui/index.js";
 import { UiIcon } from "./UiIcon.js";
@@ -86,18 +88,22 @@ export function LibraryDeletion({
   kind: keyof typeof BASES;
   identityId: string;
   title: string;
-  /** query to refresh after a change (defaults to [kind, identityId]) */
+  /** the calling page's query, refreshed with the entry's own detail and list queries */
   invalidateKey?: readonly unknown[];
   label?: string;
 }) {
   const session = useSession();
   const qc = useQueryClient();
-  const onChanged = () =>
-    void qc.invalidateQueries({ queryKey: invalidateKey ?? [kind, identityId] });
+  // Refresh what the pages actually read: the caller's page, the entry's own detail and the lists.
+  const refresh = () => {
+    for (const queryKey of libraryDeletionCacheKeys(kind, identityId, invalidateKey))
+      void qc.invalidateQueries({ queryKey });
+  };
+  const onChanged = refresh;
   // The detail page no longer exists once the entry is removed; return to its library list.
   const [removedTo, setRemovedTo] = useState<string | null>(null);
   const onRemoved = () => {
-    void qc.invalidateQueries({ queryKey: [kind, identityId] });
+    refresh();
     const list = LIST_PAGES[kind];
     if (list) setRemovedTo(list);
   };
@@ -147,9 +153,12 @@ export function LibraryDeletion({
   if (session.data?.user.role !== "admin") return null;
   const current = review.data;
   const selected = current?.modes.find((entry) => entry.mode === mode);
+  // Closing ends an uncertain outcome: reopening reviews the current state again.
   const close = () => {
-    setOpen(false);
-    setResult(null);
+    const next = closedDeletionDialog<LibraryDeletionResult>();
+    setOpen(next.open);
+    setResult(next.result);
+    setUncertain(next.uncertain);
     remove.reset();
   };
   return (
@@ -172,13 +181,13 @@ export function LibraryDeletion({
           typedName={selected?.requiresTypedTitle ? (current?.title ?? title) : null}
           confirmLabel={selected ? LABELS[selected.mode].title : t("libraryDeletion.delete2")}
           pending={remove.isPending}
-          disabled={
-            !current ||
-            !selected?.available ||
-            !current.runtime.canMutate ||
-            result !== null ||
-            uncertain
-          }
+          disabled={deletionConfirmBlocked({
+            reviewed: current !== undefined,
+            available: selected?.available === true,
+            canMutate: current?.runtime.canMutate === true,
+            finished: result !== null,
+            uncertain,
+          })}
           onConfirm={(typed) => remove.mutate(typed)}
           onClose={close}
         >

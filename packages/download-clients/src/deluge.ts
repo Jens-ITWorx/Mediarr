@@ -16,6 +16,8 @@ import {
   type FilePriorityUpdate,
   type NormalizedJobState,
   type SeedPolicyUpdate,
+  type SeedGoal,
+  type SeedHandoffResult,
 } from "./types.js";
 import { infohashFromMagnet, infohashFromTorrentFile } from "./infohash.js";
 import { DownloadDispatchRejected } from "./errors.js";
@@ -705,6 +707,27 @@ export class DelugeAdapter implements DownloadClientAdapter {
     // ever sent when the caller explicitly asked for it — never implied by setting a ratio.
     if (policy.removeAtRatio !== undefined) opts.remove_at_ratio = policy.removeAtRatio === true;
     await this.#call(config, "core.set_torrent_options", [[externalId], opts]);
+  }
+
+  async applySeedGoal(
+    cap: EffectCapability,
+    config: ClientConfig,
+    externalId: string,
+    goal: SeedGoal
+  ): Promise<SeedHandoffResult> {
+    assertCapability(cap, "EXTERNAL_MUTATION", "download.setSeedPolicy");
+    if (goal.minRatio != null && !(goal.minRatio > 0)) throw new Error("seed ratio goal must be greater than 0");
+    if (goal.minSeedTimeSeconds != null && !(goal.minSeedTimeSeconds > 0))
+      throw new Error("seed time goal must be greater than 0");
+    // Deluge has a per-torrent stop ratio and no per-torrent seed time. A pure ratio goal stops at
+    // the ratio; any time goal turns the per-torrent stop off so it keeps seeding until Mediarr's
+    // cleanup gate sees the time met. remove_at_ratio is always false: Mediarr owns cleanup.
+    const ratioOnly = goal.minRatio != null && goal.minSeedTimeSeconds == null;
+    const native: Record<string, number | boolean> = ratioOnly
+      ? { stop_at_ratio: true, stop_ratio: goal.minRatio!, remove_at_ratio: false }
+      : { stop_at_ratio: false, remove_at_ratio: false };
+    await this.#call(config, "core.set_torrent_options", [[externalId], native]);
+    return { enforcement: ratioOnly ? "stops-at-goal" : "keeps-seeding", native };
   }
 
   async getTrackers(config: ClientConfig, externalId: string): Promise<ClientTracker[]> {

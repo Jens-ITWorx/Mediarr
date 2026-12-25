@@ -5,6 +5,7 @@ import type {
   TorrentRetirementReview,
 } from "@mediarr/contracts/torrent-retirement";
 import { AppError, ErrorCode } from "@mediarr/contracts";
+import { parseComicRelease } from "@mediarr/comics";
 import { applicationMessage } from "@mediarr/contracts/api-messages";
 import {
   nowIso,
@@ -41,6 +42,14 @@ import { UNREGISTERED } from "./clientOwnershipSync.js";
 import { parseRetirementSourceEvidence } from "./retiredTorrentSource.js";
 
 type TorrentRetirementRow = Selectable<TorrentRetirementsTable>;
+
+// A single-issue search can acquire a range. Use the persisted release, never
+// the mutable client display name, for all three retirement checks.
+function isPackGrab(grab: { resource_ref: string | null; release_title: string }): boolean {
+  const ref = grab.resource_ref ?? "";
+  return /^(?:season|seasons|comic-volume):/.test(ref) ||
+    (ref.startsWith("comic-issue:") && parseComicRelease(grab.release_title).isPack);
+}
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 /** Bind effective target configuration, never health/observation timestamps or routing priority. */
@@ -362,7 +371,7 @@ export class TorrentRetirementService {
       ["migration-adoption", "migration-adoption-released"].includes(contract.source) ||
       (!contract.satisfied_at &&
         !isContractSatisfied(contract, job, {
-          isPack: /^(?:season|seasons):/.test(grab.resource_ref),
+          isPack: isPackGrab(grab),
         }));
     const identity = {
       externalId: job.externalId,
@@ -627,7 +636,7 @@ export class TorrentRetirementService {
       if (
         !(
           await new SeedContractStore(trx).isCleanupEligible(current.grab!, fresh.job, {
-            isPack: /^(?:season|seasons):/.test(current.grab!.resource_ref!),
+            isPack: isPackGrab(current.grab!),
           })
         ).eligible
       )
@@ -792,7 +801,7 @@ export class TorrentRetirementService {
       if (
         !(
           await new SeedContractStore(trx).isCleanupEligible(current.grab!, fresh.job, {
-            isPack: /^(?:season|seasons):/.test(current.grab!.resource_ref!),
+            isPack: isPackGrab(current.grab!),
           })
         ).eligible
       )

@@ -1,5 +1,5 @@
 import path from "node:path";
-import { classifySidecar, type SidecarKind } from "./sidecars.js";
+import { classifySidecar, isTitleArtworkSuffix, type SidecarKind } from "./sidecars.js";
 
 const caseFoldKey = (name: string): string => name.normalize("NFC").toLowerCase();
 const VIDEO_EXTENSIONS = new Set([
@@ -53,10 +53,14 @@ export function planRenameCompanions(input: {
   const rows: RenameCompanion[] = [];
   for (const name of names) {
     if (name === source.base) continue;
-    const associated = name.startsWith(`${source.name}.`);
+    const titleArtwork =
+      name.startsWith(`${source.name}-`) && isTitleArtworkSuffix(name.slice(source.name.length));
+    const associated = titleArtwork || name.startsWith(`${source.name}.`);
     const suffix = associated ? name.slice(source.name.length) : "";
     // Classify the suffix only: dot-separated words in a media title are not subtitle metadata.
-    const classified = classifySidecar(associated ? `asset${suffix}` : name);
+    const classified = titleArtwork
+      ? { kind: "artwork" as const, language: null, forced: false, hearingImpaired: false }
+      : classifySidecar(associated ? `asset${suffix}` : name);
     if (!associated && classified.kind !== "artwork") continue;
     const currentPath = path.join(source.dir, name);
     const row: RenameCompanion = {
@@ -96,7 +100,8 @@ export function planRenameCompanions(input: {
           row.warnings.push("Paired IDX/SUB companion evidence is incomplete.");
         }
       }
-    } else if (classified.kind !== "nfo" || suffix.toLowerCase() !== ".nfo") {
+    } else if (!titleArtwork && (classified.kind !== "nfo" || suffix.toLowerCase() !== ".nfo")) {
+      // An image holds no paths; anything else may name the old location inside it.
       row.warnings.push("This companion may contain internal path references and needs review.");
     }
     if (

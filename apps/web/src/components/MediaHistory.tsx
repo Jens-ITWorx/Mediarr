@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ActivityItem, ActivityListResponse } from "@mediarr/contracts";
-import { api } from "../lib/api.js";
+import { mixedReadScope, useSession } from "../auth.js";
+import { api, ApiRequestError } from "../lib/api.js";
 import { formatDate, formatDateTime } from "../lib/format.js";
 import { groupHistory, historySentence, historyTypeLabel } from "../lib/history-sentence.js";
 import { statusLabel } from "../lib/status-catalog.js";
@@ -51,18 +52,26 @@ export function MediaHistory({
   /** OM018: show each event as one dated, readable sentence instead of state fragments. */
   sentences?: boolean;
 }) {
+  const session = useSession();
+  const scope = mixedReadScope(session.data);
+  const role = session.data?.user.role;
   const history = useQuery({
-    queryKey: ["media-history", resourceRef],
-    queryFn: () => api<ActivityListResponse>(mediaHistoryQueryPath(resourceRef)),
+    queryKey: ["media-history", resourceRef, scope?.[0], scope?.[1], role],
+    enabled: scope !== null && role !== undefined,
+    queryFn: ({ signal }) => api<ActivityListResponse>(mediaHistoryQueryPath(resourceRef), { signal }),
     staleTime: 15_000,
   });
+  if (!scope || !role) return null;
   const items = history.data?.items ?? [];
+  const error = history.error;
+  const showStale = history.isError && items.length > 0 &&
+    (error instanceof TypeError || (error instanceof ApiRequestError && error.status >= 500));
 
   return (
     <section className="mt-8" aria-label={t("mediaHistory.history")}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <SectionLabel as="h2" trailing={history.isSuccess ? String(items.length) : undefined}>{t("mediaHistory.history")}</SectionLabel>
+          <SectionLabel as="h2" trailing={history.isSuccess || showStale ? String(items.length) : undefined}>{t("mediaHistory.history")}</SectionLabel>
         </div>
         <a
           href={mediaHistoryHref(resourceRef)}
@@ -70,11 +79,15 @@ export function MediaHistory({
         >{t("mediaHistory.viewAllHistory")}</a>
       </div>
       {scopeNote ? <p className="mb-2 text-meta text-ink-3">{scopeNote}</p> : null}
+      {history.isError && (
+        <>
+          {showStale && <p className="text-meta text-ink-2">{t("mediaHistory.staleHistory")}</p>}
+          <QueryErrorState error={error} onRetry={() => void history.refetch()} />
+        </>
+      )}
       {history.isPending ? (
         <p role="status" className="py-3 text-sm text-ink-3">{t("mediaHistory.loadingRecentHistory")}</p>
-      ) : history.isError ? (
-        <QueryErrorState error={history.error} onRetry={() => void history.refetch()} />
-      ) : items.length === 0 ? (
+      ) : history.isError && !showStale ? null : items.length === 0 ? (
         <p className="border-y border-rule py-4 text-sm text-ink-3">{t("mediaHistory.noCompletedOrFailedActivity")}</p>
       ) : (
         <div className="divide-y divide-rule border-y border-rule">

@@ -22,6 +22,10 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { requireAdmin } from "../plugins/auth.js";
 import { toClientConfig } from "@mediarr/download-clients";
+import { MediaServerClient } from "@mediarr/integrations";
+import { SafeHttpClient } from "@mediarr/networking";
+import { buildIntegrationClient } from "./integrations.js";
+import type { LibraryProbe } from "../services/cutoverConnections.js";
 import { createBackup } from "../services/backup.js";
 import { validateClientPaths } from "../services/clientPathValidation.js";
 import type { CutoverPathValidator } from "../services/cutoverClientPaths.js";
@@ -86,7 +90,7 @@ const previewBody = z.object({
 export function registerMigrationTakeoverRoutes(
   app: FastifyInstance,
   db: Db,
-  config: TakeoverConfig & Pick<AppConfig, "database">,
+  config: TakeoverConfig & Pick<AppConfig, "database"> & Partial<Pick<AppConfig, "allowPrivateHosts">>,
   runtime: Runtime
 ): void {
   const validateCutoverPaths: CutoverPathValidator = async (client) => {
@@ -101,7 +105,13 @@ export function registerMigrationTakeoverRoutes(
       { verifyNativeInventory: true, requireComplete: true }
     );
   };
-  const service = new MigrationTakeoverService(db, config, validateCutoverPaths);
+  const http = new SafeHttpClient({ allowPrivateHosts: config.allowPrivateHosts ?? [] });
+  const probe: LibraryProbe = async row => {
+    const client = buildIntegrationClient(http, row, runtime.secretBox);
+    if (!(client instanceof MediaServerClient)) return false;
+    return (await client.libraries({ verifyResponse: true })).length > 0;
+  };
+  const service = new MigrationTakeoverService(db, config, validateCutoverPaths, probe);
   app.post("/migration/takeover/backup", { schema: { tags: ["migration"] } }, async (req) => {
     requireAdmin(req);
     // Recovery audit artifact only: no restore, pruning, donor mutation or library filesystem effects.
@@ -119,7 +129,7 @@ export function registerMigrationTakeoverRoutes(
   // ST117: cutover-day checklist for the live folders. Read-only; never transitions the takeover.
   app.get("/migration/cutover-checklist", { schema: { tags: ["migration"] } }, async (req) => {
     requireAdmin(req);
-    return cutoverChecklist(db, config, validateCutoverPaths);
+    return cutoverChecklist(db, config, validateCutoverPaths, Date.now(), probe);
   });
   app.get(
     "/migration/takeover/resources",

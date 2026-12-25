@@ -12,6 +12,8 @@ import type {
 } from "./orchestrator.js";
 import { normalizeBookFormat } from "./domain-target-handlers.js";
 import { recordGrabImportCompletion } from "./import-completion.js";
+import { albumIdOf } from "./music-album.js";
+import { isStorageProblem } from "./recovery.js";
 import {
   importAcquiredAudiobook,
   preflightAcquiredAudiobookImport,
@@ -66,9 +68,11 @@ export function createAcquisitionImportRegistry(
   services: {
     isSeedingSource: (grab: GrabsTable) => Promise<boolean>;
     markGrabFailed: (grab: GrabsTable, reason: string) => Promise<void>;
+    /** the whole completed payload, contained in its registered root (the §30 payload gate input) */
+    payloadFiles: (outputPath: string, sourceRoot: string) => Promise<string[]>;
   }
 ) {
-  const { isSeedingSource, markGrabFailed } = services;
+  const { isSeedingSource, markGrabFailed, payloadFiles } = services;
   const registry = new DomainBehaviorRegistry<AcquisitionImportPorts>();
   registry.register({
     declaration: getDomain("audiobook"),
@@ -144,11 +148,25 @@ export function createAcquisitionImportRegistry(
         const preflight = await preflightAcquiredAudiobookImport(audioImport, { grabId });
         if (preflight.status !== "ready") return { kind: "result", result: audioResult(preflight) };
         audioResumePlanId = preflight.planId;
-        if (!preflight.requiresSources)
-          return {
-            kind: "result",
-            result: audioResult(await importAcquiredAudiobook(audioImport, { grabId })),
-          };
+        if (!preflight.requiresSources) {
+          // A resumed import (byte work already journaled) completes here, not in the main path,
+          // so it announces its completion the same way. An already-finished import returns no
+          // files and stays silent, so a replayed job never notifies twice.
+          const resumed = await importAcquiredAudiobook(audioImport, { grabId });
+          if (resumed.status === "imported" && resumed.files.length)
+            await deps.events.append("import.completed", {
+              correlationId: grab.correlation_id,
+              resourceRef: grab.resource_ref,
+              payload: {
+                grabId,
+                planId: resumed.planId,
+                representationId: resumed.representationId,
+                importedFiles: resumed.files,
+                resumed: true,
+              },
+            });
+          return { kind: "result", result: audioResult(resumed) };
+        }
         return { kind: "continue", audioImport, audioResumePlanId };
       },
     },
@@ -174,6 +192,7 @@ export function createAcquisitionImportRegistry(
             authorizeMutation: trx => deps.domainImportMetadataCapability?.(trx) ?? Promise.resolve(null),
             assertCurrent: async trx => { await opts.assertActive?.(trx); },
           },
+          ...(deps.comicArchiveTool ? { rar: deps.comicArchiveTool } : {}),
           ...(deps.domainImportStageRoot ? { stageDir: path.join(deps.domainImportStageRoot, "comics") } : {}),
           writeComicInfo: tagSetting?.value === "true",
           ...(opts.assertActive ? { assertActive: opts.assertActive } : {}),
@@ -333,6 +352,96 @@ export function createAcquisitionImportRegistry(
           replacedFiles: [],
           reason: null,
         };
+      },
+    },
+  });
+  registry.register({
+    declaration: getDomain("music"),
+    resourceKinds: ["album"],
+    ports: {
+      // After any archive staging: the music import probes actual streams, matches files to the
+      // album's tracks, retags, names and journals each placement, exactly as Soulseek imports do.
+      prepared: async ({ grab, opts, importOutput, prepared, outputMapping }) => {
+        const review = (reason: string): ImportResult => ({
+          status: "needs_review",
+          planId: null,
+          importedFiles: [],
+          replacedFiles: [],
+          reason,
+        });
+        const albumId = albumIdOf(grab.resource_ref);
+        if (!deps.musicAlbum || !albumId) {
+          if (prepared) await prepared.cleanup().catch(() => undefined);
+          return review("Music album import is not configured");
+        }
+        const sourceRoot = prepared?.outputPath ?? outputMapping.root;
+        if (deps.screenPayload) {
+          let files: string[];
+          try {
+            files = await payloadFiles(importOutput, sourceRoot);
+          } catch (error) {
+            if (prepared) await prepared.cleanup().catch(() => undefined);
+            const reason = error instanceof Error ? error.message : "payload inventory failed";
+            await markGrabFailed(grab, reason);
+            return { status: "failed", planId: null, importedFiles: [], replacedFiles: [], reason };
+          }
+          const screened = await deps.screenPayload({ grabId: grab.id, files });
+          if (screened.failClosed) {
+            if (prepared) await prepared.cleanup().catch(() => undefined);
+            const detail = screened.reason ?? "payload contains a file that must not be imported";
+            await markGrabFailed(grab, `denied payload: ${detail}`);
+            return {
+              status: "failed",
+              planId: null,
+              importedFiles: [],
+              replacedFiles: [],
+              reason: `unsafe_payload: ${detail}`,
+            };
+          }
+        }
+        const result = await deps.musicAlbum.importCompleted({
+          grabId: grab.id,
+          albumIdentityId: albumId,
+          resourceRef: grab.resource_ref,
+          outputPath: importOutput,
+          sourceRoot,
+          preserveSource: await isSeedingSource(grab),
+          importPolicy: deps.importPolicy,
+          ...(opts.jobId ? { jobId: opts.jobId } : {}),
+          ...(opts.signal ? { signal: opts.signal } : {}),
+          ...(opts.assertActive ? { assertActive: opts.assertActive } : {}),
+        });
+        const failure = result.reason ?? result.rejected[0]?.reason ?? "music import failed";
+        // The storage refused the files: the release is fine, so the download and its unpacked stage stay for the retry.
+        if (result.status === "failed" && !result.importedFiles.length && isStorageProblem(failure))
+          return { status: "failed", planId: null, importedFiles: [], replacedFiles: [], reason: failure, retryable: true };
+        if (prepared) await prepared.cleanup().catch(() => undefined);
+        if ((result.status === "imported" || result.status === "partial") && result.importedFiles.length) {
+          await recordGrabImportCompletion(deps.db, grab.id, null, result.importedFiles, opts.assertActive);
+          await deps.events.append("import.completed", {
+            correlationId: grab.correlation_id ?? undefined,
+            resourceRef: grab.resource_ref,
+            payload: {
+              grabId: grab.id,
+              importedFiles: result.importedFiles,
+              fulfilledTracks: result.fulfilledTracks,
+              // a partial album stays wanted; its remaining tracks are searched again
+              partial: result.status === "partial",
+              rejectedFiles: result.rejected.length,
+            },
+          });
+          return {
+            status: "imported",
+            planId: null,
+            importedFiles: result.importedFiles,
+            replacedFiles: [],
+            reason: result.status === "partial" ? (result.reason ?? "some album tracks were not imported") : null,
+          };
+        }
+        // A pending journal or changed authority is review work: the release is not blocklisted.
+        if (result.status === "needs_review") return review(result.reason ?? "Music import requires review");
+        await markGrabFailed(grab, failure);
+        return { status: "failed", planId: null, importedFiles: [], replacedFiles: [], reason: failure };
       },
     },
   });

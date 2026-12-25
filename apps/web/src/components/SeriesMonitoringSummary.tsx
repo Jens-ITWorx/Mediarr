@@ -10,8 +10,7 @@ import { Button, QueryErrorState } from "./ui/index.js";
 export function SeriesMonitoringSummary({ id, monitored, editor }: { id: string; monitored: boolean; editor: ReactNode }) {
   const session = useSession(), scope = mixedReadScope(session.data), role = session.data?.user.role;
   // The real editor remains mounted even when the summary read fails.
-  return <section aria-label={t("videoClarity.monitorTitle")} className="basis-full min-w-0 space-y-2 border-t border-rule pt-3 text-meta text-ink-2">
-    <h2 className="font-medium">{t("videoClarity.monitorTitle")}</h2>
+  return <section aria-label={t("videoClarity.monitorTitle")} className="min-w-0 space-y-2 text-meta text-ink-2">
     {session.isSuccess && <p>{t(monitored ? "videoClarity.seriesActive" : "videoClarity.seriesPaused")}</p>}
     {scope && role ? <ScopedMonitoring key={JSON.stringify([id, ...scope, role])} id={id} scope={scope} role={role} ready={session.isSuccess} /> : session.isError ? <QueryErrorState error={session.error} onRetry={() => void session.refetch()} code="HERO-MONITOR-SESSION" /> : <p role="status">{t("heroLanguage.loading")}</p>}
     <p className="text-ink-3">{t("videoClarity.monitorIntent")}</p>

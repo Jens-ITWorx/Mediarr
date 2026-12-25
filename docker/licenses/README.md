@@ -4,7 +4,7 @@ The Unix zipimport release of yt-dlp 2026.08.19 is pinned and SHA-256 verified b
 `scripts/install-yt-dlp.sh`. It contains yt-dlp/yt-dlp-ejs (Unlicense), Meriyah (ISC) and Astring (MIT).
 The adjacent notices come from the same upstream release. This is not the PyInstaller distribution.
 
-FFmpeg/ffprobe come from Ubuntu Noble's signed 20261115T000000Z snapshot, package
+FFmpeg/ffprobe come from Ubuntu Noble's signed 20261212T000000Z snapshot, package
 `ffmpeg=7:6.1.1-3ubuntu5`. Ubuntu package notices remain in `/usr/share/doc`; the installed system
 binary/source inventories are `/app/runtime-packages.tsv` and `/app/runtime-sources.tsv`.
 Corresponding Ubuntu sources are available from the same snapshot (`deb-src` entries matching the
@@ -25,6 +25,12 @@ snapshot (owner decision 2026-10-28, Decision Log). They are used only to conver
 subtitles to text on request. Their dynamically linked Ubuntu libraries (Leptonica BSD-2-Clause;
 cairo, pango and GLib under LGPL/MPL) keep their notices in `/usr/share/doc` and are covered by the same
 system-package review and inventory files as FFmpeg; the npm permissive-license gate is unchanged.
+
+`bsdtar` from `libarchive-tools=3.7.2-2ubuntu0.9` (libarchive, BSD-2-Clause) comes from the same signed Ubuntu
+snapshot. It opens RAR and 7z downloads and `.cbr` comics. libarchive reads the RAR formats with its own
+BSD-licensed code; no RARLAB or unRAR source or binary is distributed. It cannot read RAR archives with
+solid compression: Mediarr refuses those and leaves the download for review, unless the operator
+configures an own 7-Zip through `MEDIARR_7Z_PATH`.
 
 Upstream evidence:
 

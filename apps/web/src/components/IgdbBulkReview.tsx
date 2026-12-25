@@ -70,9 +70,9 @@ export function IgdbBulkReview() {
       try {
         const result = await api<{ candidates: IgdbCandidate[] }>(`/games/${encodeURIComponent(game.id)}/artwork/search`, {
           method: "POST",
-          body: JSON.stringify({ query: game.title.slice(0, 200) }),
+          body: JSON.stringify({ query: (game.displayTitle ?? game.title).slice(0, 200) }),
         });
-        setProposals((current) => new Map(current).set(game.id, { ranked: rankCandidates(game.title, result.candidates), chosen: 0 }));
+        setProposals((current) => new Map(current).set(game.id, { ranked: rankCandidates(game.displayTitle ?? game.title, result.candidates), chosen: 0 }));
         setRow(game.id, null);
       } catch (error) {
         setRow(game.id, { kind: "error", message: message(error) });
@@ -108,7 +108,7 @@ export function IgdbBulkReview() {
 
   const games = list.data?.games ?? [];
   return (
-    <details className="rounded-panel border border-rule bg-raised p-4" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details className="border-t border-rule py-4" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary className="cursor-pointer text-ui font-semibold">{t("igdbReview.title")}</summary>
       <div className="mt-3 grid gap-3 text-ui">
         <p className="text-meta text-ink-3">{t("igdbReview.intro", { threshold: BULK_THRESHOLD })}</p>
@@ -146,7 +146,7 @@ export function IgdbBulkReview() {
                     )}
                     <div className="grid min-w-0 gap-1">
                       <p className="font-medium text-ink">
-                        <Link to="/games/$id" params={{ id: game.id }} className="hover:underline">{game.title}</Link>
+                        <Link to="/games/$id" params={{ id: game.id }} className="hover:underline">{game.displayTitle ?? game.title}</Link>
                         <span className="text-meta text-ink-3"> · {game.platform}</span>
                       </p>
                       {game.blocked === "platform" && <p className="text-meta text-ink-3">{t("igdbReview.noPlatform")}</p>}
@@ -178,7 +178,7 @@ export function IgdbBulkReview() {
                       )}
                       <div className="flex flex-wrap items-center gap-2">
                         {chosen && row?.kind !== "accepted" && row?.kind !== "skipped" && (
-                          <Button onClick={() => void accept(game.id, chosen.candidate)} disabled={blocked || row?.kind === "accepting"} aria-label={t("igdbReview.acceptNamed", { name: chosen.candidate.name, title: game.title })}>
+                          <Button onClick={() => void accept(game.id, chosen.candidate)} disabled={blocked || row?.kind === "accepting"} aria-label={t("igdbReview.acceptNamed", { name: chosen.candidate.name, title: game.displayTitle ?? game.title })}>
                             {t("igdbReview.accept")}
                           </Button>
                         )}

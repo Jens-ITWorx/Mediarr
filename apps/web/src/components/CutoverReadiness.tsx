@@ -29,9 +29,10 @@ const VERDICT_TONE: Record<SourceApp["verdict"], StateTone> = {
 export const appName = (app: string) => app.charAt(0).toUpperCase() + app.slice(1);
 
 /** Fixed in-app destinations per condition; a server-sent path is never followed blindly. */
-const FIX_LINKS: Record<ConditionId, { to: "/system" | "/settings" | "/migration" | "/integrations"; hash: string }> = {
+const FIX_LINKS: Record<ConditionId, { to: "/system" | "/settings" | "/migration" | "/integrations" | "/operations"; hash: string }> = {
   backup: { to: "/system", hash: "backup-restore" },
   client_paths: { to: "/settings", hash: "download-clients" },
+  download_incidents: { to: "/operations", hash: "attention" },
   source_apps: { to: "/migration", hash: "source-readiness" },
   connections: { to: "/integrations", hash: "media-servers" },
   conflicts: { to: "/migration", hash: "migration-source" },
@@ -46,7 +47,7 @@ function SourceCard({ app, now, onFileReport }: {
   const missing = missingItems(app, now);
   const open = missing.length;
   return (
-    <li className="flex min-w-0 flex-col gap-2 rounded-panel border border-rule bg-raised p-4">
+    <li className="flex min-w-0 flex-col gap-2 border-t border-rule py-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-ui font-semibold text-ink">{appName(app.app)}</h3>
         <StateChip tone={VERDICT_TONE[app.verdict]}>{verdictLabel(app.verdict)}</StateChip>
@@ -170,7 +171,7 @@ export function SourceReadinessCards({ visible, onFileReport }: {
             {readiness.data.apps.filter((app) => !visible || visible.has(app.app)).map((app) => (
               <SourceCard key={app.app} app={app} now={now} onFileReport={onFileReport} />
             ))}
-            <li className="flex min-w-0 flex-col gap-2 rounded-panel border border-rule bg-raised p-4">
+            <li className="flex min-w-0 flex-col gap-2 border-t border-rule py-4">
               <h3 className="text-ui font-semibold text-ink">{t("sourceReadiness.seerr")}</h3>
               <p className="text-meta text-ink-3">{t("sourceReadiness.seerrHint")}</p>
               <ul className="space-y-1 text-meta text-ink-2">

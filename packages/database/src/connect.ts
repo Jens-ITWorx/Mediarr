@@ -1,5 +1,12 @@
 import SqliteDatabase from "better-sqlite3";
-import { Kysely, PostgresAdapter, PostgresDialect, SqliteDialect, sql } from "kysely";
+import {
+  Kysely,
+  PostgresAdapter,
+  PostgresDialect,
+  SqliteAdapter,
+  SqliteDialect,
+  sql,
+} from "kysely";
 import pg from "pg";
 import type { AppConfig } from "@mediarr/config";
 import type { Database } from "./types.js";
@@ -26,13 +33,39 @@ export interface DbHandle {
   destroy: () => Promise<void>;
 }
 
+/**
+ * SQLite DDL is transactional, but Kysely's adapter says it is not, so its migrator would run
+ * every migration outside a transaction: a migration that fails halfway leaves a half-applied
+ * schema that the next start cannot re-run ("duplicate column"), and the container restarts in a
+ * loop. Reporting transactional DDL makes the migrator apply all pending migrations, and their
+ * ledger rows, in one transaction. No migration uses PRAGMA or VACUUM, which a transaction would
+ * change or refuse (guarded by migrate.test.ts). Only the migrator reads this flag.
+ */
+class TransactionalDdlSqliteAdapter extends SqliteAdapter {
+  override get supportsTransactionalDdl(): boolean {
+    return true;
+  }
+}
+
+class MediarrSqliteDialect extends SqliteDialect {
+  override createAdapter(): SqliteAdapter {
+    return new TransactionalDdlSqliteAdapter();
+  }
+}
+
+/** The write-ahead log may grow past this during a transaction; the next checkpoint trims it back. */
+export const SQLITE_WAL_LIMIT_BYTES = 32 * 1024 * 1024;
+
 export function createSqliteDb(sqlitePath: string): DbHandle {
   const sqlite = new SqliteDatabase(sqlitePath);
   sqlite.pragma("journal_mode = WAL");
   sqlite.pragma("foreign_keys = ON");
   sqlite.pragma("busy_timeout = 5000");
   sqlite.pragma("synchronous = NORMAL");
-  const db = new Kysely<Database>({ dialect: new SqliteDialect({ database: sqlite }) });
+  // A checkpoint reuses the write-ahead log but never shrinks it, so one large import left it at its
+  // peak size for good (and in every configuration archive). Give the excess back after a checkpoint.
+  sqlite.pragma(`journal_size_limit = ${SQLITE_WAL_LIMIT_BYTES}`);
+  const db = new Kysely<Database>({ dialect: new MediarrSqliteDialect({ database: sqlite }) });
   return { db, driver: "sqlite", destroy: () => db.destroy() };
 }
 
@@ -48,12 +81,28 @@ export interface PostgresDbOptions {
   statementTimeoutMs?: number;
   /** Client-side query backstop, slightly wider than the server-side cancellation by default. */
   queryTimeoutMs?: number;
+  /**
+   * Schema migrations only: no server-side statement timeout and no client-side query backstop.
+   * A migration that rewrites or indexes a large table can take longer than the 30 s bound of the
+   * normal pool, and a timeout there failed the start (the migration rolled back and the container
+   * restarted into the same timeout). Never use it for request or job work.
+   */
+  unboundedStatements?: boolean;
 }
 
 export function postgresPoolConfig(
   connectionString: string,
   options: PostgresDbOptions = {}
 ): pg.PoolConfig {
+  if (options.unboundedStatements)
+    return {
+      connectionString,
+      max: options.max ?? 1,
+      connectionTimeoutMillis: options.connectionTimeoutMs ?? 10_000,
+      // explicit, so a database- or role-level default timeout does not apply either
+      options: "-c statement_timeout=0",
+      application_name: "mediarr-migrate",
+    };
   const statementTimeoutMs = options.statementTimeoutMs ?? 30_000;
   return {
     connectionString,

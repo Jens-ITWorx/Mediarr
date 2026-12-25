@@ -71,7 +71,7 @@ export function HomeSuggestions() {
     onError: failed,
   });
   return (
-    <section className="mt-4 rounded-panel border border-rule bg-raised p-3" aria-label={t("insights.suggestions.title")}>
+    <section className="mt-4 border-t border-rule py-4" aria-label={t("insights.suggestions.title")}>
       <div id="home-suggestions">
         <SectionLabel>{t("insights.suggestions.title")}</SectionLabel>
       </div>

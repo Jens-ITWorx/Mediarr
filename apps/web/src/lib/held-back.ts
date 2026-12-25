@@ -56,6 +56,7 @@ const EXACT: Record<string, JobLabel> = {
   "representation.retention.prune": "heldBack.type.cleanup",
   "torrent.retire": "heldBack.type.cleanup",
   "library.scan-existing": "heldBack.type.scan",
+  "library.scan-sweep": "heldBack.type.scan",
   "workbench.scan": "heldBack.type.scan",
   "cleanup.observe-weekly": "heldBack.type.cleanupAdvice",
   "periodicals.archive-retention": "heldBack.type.periodicalArchive",
@@ -63,6 +64,7 @@ const EXACT: Record<string, JobLabel> = {
   "download-clients.speed-mode": "heldBack.type.clientSpeedMode",
   "library.scan": { label: "heldBack.type.scan", historyLabel: "historyType.libraryScan" },
   "comics.library-scan": "heldBack.type.scan",
+  "comics.adopt": "heldBack.type.scan",
   "library.integrity": "heldBack.type.scan",
   "series.sync-episodes": {
     label: "historyType.syncEpisodes",

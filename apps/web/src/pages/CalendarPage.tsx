@@ -386,8 +386,8 @@ export function CalendarPage() {
         <div className="chip-row-scroll flex max-w-full flex-wrap items-center gap-1.5" role="group" aria-label={t("calendar.filters.domains")}>
           {CALENDAR_DOMAINS.map((d) => {
             const on = activeDomains.has(d);
-            // AU-H02: a media type with nothing in this period needs no switch
-            if (on && calendar.data && counts.byDomain[d] === 0) return null;
+            // AU-H02: compact the unfiltered, confirmed view only. Applied filters must stay editable.
+            if (!filtersActive && on && calendar.isSuccess && counts.byDomain[d] === 0) return null;
             return (
               <button
                 key={d}
@@ -400,7 +400,7 @@ export function CalendarPage() {
               >
                 <span aria-hidden="true" className={`h-2 w-2 rounded-full ${DOMAIN_BG[d]} ${on ? "" : "opacity-30"}`} />
                 {domainLabel(d)}
-                {calendar.data && on ? <span className="text-meta text-ink-3">{counts.byDomain[d]}</span> : null}
+                {calendar.isSuccess && on ? <span className="text-meta text-ink-3">{counts.byDomain[d]}</span> : null}
               </button>
             );
           })}
@@ -470,7 +470,7 @@ export function CalendarPage() {
         )}
       </div>
 
-      {calendar.data && (
+      {calendar.isSuccess && (
         <p className="mt-2 text-meta text-ink-3" aria-live="polite">
           {t("calendar.summary", {
             total: entries.length,

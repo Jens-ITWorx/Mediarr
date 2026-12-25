@@ -1,3 +1,4 @@
+import { parseGameName } from "@mediarr/domain";
 import { createHash } from "node:crypto";
 import { AppError, ErrorCode } from "@mediarr/contracts";
 import { applicationMessage } from "@mediarr/contracts/api-messages";
@@ -81,6 +82,7 @@ export function registerGameDumpRoutes(app: FastifyInstance, db: Db, runtime: Ru
         limit,
         games: rows.map((row) => ({
           ...row,
+          displayTitle: parseGameName(row.title).title,
           searchable: igdbPlatformSupported(row.platform) && !locked.has(row.id),
           blocked: locked.has(row.id) ? "locked" : igdbPlatformSupported(row.platform) ? null : "platform",
         })),

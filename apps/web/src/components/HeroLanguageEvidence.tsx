@@ -1,4 +1,5 @@
 import { HeroProfileIntent, useHeroProfileCatalogs } from "./HeroProfileIntent.js";
+import { SubtitleProfileChoice } from "./SubtitleProfileChoice.js";
 import { plainQualityLine, plainSubtitleLine } from "../lib/add-profile-plain.js";
 import { type ReactNode } from "react";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
@@ -61,6 +62,7 @@ function ScopedHeroLanguageEvidence({ kind, id, assignment, settingsAction, scop
       {scan.windowed && <p className="text-ink-3">{t("heroLanguage.windowed")}</p>}
       {!scan.complete && <Button disabled={query.isFetching} onClick={() => void query.fetchNextPage()}>{t(query.isFetchingNextPage ? "heroLanguage.loading" : "heroLanguage.more")}</Button>}
     </>}
+    {role === "admin" && sessionReady && <SubtitleProfileChoice kind={kind} id={id} />}
     <div className="flex flex-wrap items-center gap-2"><Link to="/subtitles" className="text-accent underline">{t("heroLanguage.subtitles")}</Link>
       {role === "admin" && <div hidden={!sessionReady} className="flex flex-wrap items-center gap-2">{settingsAction}<Link to="/settings/profiles" className="text-accent underline">{t("heroLanguage.manageQuality")}</Link></div>}
     </div>

@@ -51,6 +51,8 @@ const ComicsPage = page(() => import("./pages/ComicsPage.js"), "ComicsPage");
 const ComicDetailPage = page(() => import("./pages/ComicDetailPage.js"), "ComicDetailPage");
 const PodcastsPage = page(() => import("./pages/PodcastsLibraryPage.js"), "PodcastsLibraryPage");
 const PeriodicalsPage = page(() => import("./pages/PeriodicalsPage.js"), "PeriodicalsPage");
+const CoursesPage = page(() => import("./pages/CoursesPage.js"), "CoursesPage");
+const CourseDetailPage = page(() => import("./pages/CourseDetailPage.js"), "CourseDetailPage");
 // Lazy chunk: sessions without the adult feature never load it.
 const AdultPage = page(() => import("./pages/AdultPage.js"), "AdultPage");
 const PeriodicalDetailPage = page(
@@ -131,6 +133,7 @@ import { startTabSync } from "./lib/tab-sync.js";
 import { loadUiCatalog } from "./i18n/messages.js";
 import { isChunkLoadError, reloadOnceForChunkError } from "./lib/chunk-reload.js";
 import { startKeyboardInset } from "./lib/keyboard-inset.js";
+import { startAmbient } from "./lib/ambient.js";
 import { startPageVisibilityFlag } from "./lib/page-visibility.js";
 import { markLowPowerDevice } from "./lib/device-class.js";
 import { startAppBadgeClearing } from "./lib/app-badge.js";
@@ -202,6 +205,8 @@ const routes = [
     component: PeriodicalsPage,
   }),
   createRoute({ getParentRoute: () => rootRoute, path: "/adult", component: AdultPage }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/courses", component: CoursesPage }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/courses/$id", component: CourseDetailPage }),
   createRoute({
     getParentRoute: () => rootRoute,
     path: "/periodicals/$id",
@@ -419,6 +424,7 @@ declare module "@tanstack/react-router" {
 
 // VI099: the black night look is set before the first paint, so dark mode never flashes graphite.
 applyNightTheme();
+startAmbient();
 // MA045: this browser measures its own LCP and interaction latency; nothing leaves the device.
 try {
   startDeviceVitals();

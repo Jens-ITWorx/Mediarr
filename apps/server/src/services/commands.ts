@@ -404,6 +404,10 @@ export class CommandService {
           .deleteFrom("movie_editions")
           .where("movie_identity_id", "=", identityId)
           .execute();
+        // Release the provider ids: a later add (UI, Seerr, donor sync) must create the film again
+        // instead of resolving to this identity, which no longer has a library row. The identity row
+        // stays for history, and the deletion tombstone still fences list re-adds by title.
+        await this.deps.db.deleteFrom("external_aliases").where("identity_id", "=", identityId).execute();
         await this.deps.db.deleteFrom("movies").where("identity_id", "=", identityId).execute();
       },
     });
@@ -461,21 +465,24 @@ export class CommandService {
       correlationId,
       tombstone,
       removeEntity: async () => {
-        const episodes = await this.deps.db
+        // Subqueries, not id lists: a long-running series has thousands of episodes, more than a
+        // statement may bind.
+        const seriesEpisodes = this.deps.db
           .selectFrom("episodes")
           .select("identity_id")
-          .where("series_identity_id", "=", identityId)
+          .where("series_identity_id", "=", identityId);
+        await this.deps.db
+          .deleteFrom("episode_file_mappings")
+          .where("episode_identity_id", "in", seriesEpisodes)
           .execute();
-        if (episodes.length > 0) {
-          await this.deps.db
-            .deleteFrom("episode_file_mappings")
-            .where(
-              "episode_identity_id",
-              "in",
-              episodes.map((e) => e.identity_id)
-            )
-            .execute();
-        }
+        // Release the provider ids of the series and its episodes so the series can be added again
+        // (see deleteMovie); the identities themselves stay for history.
+        await this.deps.db
+          .deleteFrom("external_aliases")
+          .where((eb) =>
+            eb.or([eb("identity_id", "=", identityId), eb("identity_id", "in", seriesEpisodes)])
+          )
+          .execute();
         await this.deps.db
           .deleteFrom("episodes")
           .where("series_identity_id", "=", identityId)

@@ -403,8 +403,9 @@ export class SafeHttpClient {
             : typeof modified === "string"
               ? modified
               : undefined;
-        resumeFrom = validator ? partial : undefined;
-        if (!validator) await rm(destination, { force: true });
+        // A dropped response can leave a zero-byte file. Retry it as a new download.
+        resumeFrom = validator && partial > 0 ? partial : undefined;
+        if (resumeFrom === undefined) await rm(destination, { force: true });
         resumed++;
         await sleep(this.#retryDelayMs(resumed - 1, err));
       }

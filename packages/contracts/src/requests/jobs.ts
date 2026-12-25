@@ -32,6 +32,8 @@ export const postSearchAcquireCandidateBodySchema = z
     videoComparisonReview: videoComparisonReviewSchema.optional(),
     representationTag: z.string().min(1).optional(),
     representationSlotKey: z.string().min(1).optional(),
+    /** "Grab anyway": the exact rejection reasons the operator accepted for this release. */
+    override: z.strictObject({ reasons: z.array(z.string().min(1).max(1000)).min(1).max(50) }).optional(),
   })
   .strict().refine(value => !value.videoComparisonReview || /^(movie|episode):/.test(value.resourceRef));
 

@@ -1,4 +1,5 @@
 import {
+  copyFileSync,
   mkdtempSync,
   rmSync,
   readFileSync,
@@ -11,7 +12,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, type TestContext } from "vitest";
 import SqliteDatabase from "better-sqlite3";
 import { createSqliteDb, migrateToLatest, type DbHandle } from "@mediarr/database";
 import { loadConfig, SecretBox } from "@mediarr/config";
@@ -29,16 +30,30 @@ import {
   stageBootstrapRestore,
 } from "./services/bootstrapRestore.js";
 
-let directory: string | undefined;
-let handle: DbHandle | undefined;
-afterEach(async () => {
-  await handle?.destroy();
-  handle = undefined;
-  if (directory) rmSync(directory, { recursive: true, force: true });
-  directory = undefined;
+// Migrate a completely empty database once. Only copy it after closing the last
+// connection so the snapshot contains the entire ledger and no live WAL.
+const templateDir = mkdtempSync(path.join(tmpdir(), "mediarr-restore-template-"));
+const template = path.join(templateDir, "empty.db");
+beforeAll(async () => {
+  const empty = createSqliteDb(template);
+  try {
+    await migrateToLatest(empty.db);
+  } finally {
+    await empty.destroy();
+  }
 });
-async function fixture() {
-  directory = mkdtempSync(path.join(tmpdir(), "mediarr-bootstrap-restore-"));
+afterAll(() => rmSync(templateDir, { recursive: true, force: true }));
+
+async function fixture({ onTestFinished }: TestContext) {
+  const directory = mkdtempSync(path.join(tmpdir(), "mediarr-bootstrap-restore-"));
+  const handles: DbHandle[] = [];
+  onTestFinished(async () => {
+    try {
+      for (const handle of handles) await handle.destroy();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
   const config = loadConfig({
     MEDIARR_ENV: "test",
     MEDIARR_LOG_LEVEL: "error",
@@ -46,8 +61,18 @@ async function fixture() {
     MEDIARR_SECRET_KEY: "disposable-bootstrap-fixture-key",
   });
   if (config.database.driver !== "sqlite") throw new Error("Fixture must use SQLite");
-  handle = createSqliteDb(config.database.sqlitePath);
-  await migrateToLatest(handle.db);
+  const dbPath = config.database.sqlitePath;
+  copyFileSync(template, dbPath);
+  const open = () => {
+    const handle = createSqliteDb(dbPath);
+    handles.push(handle);
+    return handle;
+  };
+  const handle = open();
+  const close = async () => {
+    await handle.destroy();
+    handles.splice(handles.indexOf(handle), 1);
+  };
   const db = handle.db;
   const now = new Date().toISOString();
   await db
@@ -68,11 +93,116 @@ async function fixture() {
   });
   const backup = await createBackup(db, config);
   await db.deleteFrom("users").execute();
-  return { config, db, backup };
+  return { config, db, backup, handle, open, close };
 }
 
-it("stages exact local bytes and activates only at startup, retaining empty DB and restoring Observe/accounts", async () => {
-  const { config, db, backup } = await fixture();
+it("restores a first administrator from an API backup on a second empty install in Observe", async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "mediarr-first-run-drill-"));
+  const source = path.join(directory, "source");
+  const target = path.join(directory, "target");
+  const bootstrapToken = "disposable-first-install-bootstrap-token";
+  const credentials = { username: "original-admin", password: "disposable-first-install-password" };
+  const configFor = (dataDir: string) =>
+    loadConfig({
+      MEDIARR_ENV: "production",
+      MEDIARR_HOST: "127.0.0.1",
+      MEDIARR_DATA_DIR: dataDir,
+      MEDIARR_LOG_LEVEL: "error",
+      MEDIARR_BOOTSTRAP_TOKEN: bootstrapToken,
+      MEDIARR_SECRET_KEY: "disposable-first-install-backup-key",
+    });
+  async function withInstall<T>(
+    dataDir: string,
+    run: (app: Awaited<ReturnType<typeof buildApp>>) => Promise<T>,
+  ) {
+    mkdirSync(dataDir, { recursive: true });
+    const config = configFor(dataDir);
+    if (config.database.driver !== "sqlite") throw new Error("SQLite required");
+    const fresh = !existsSync(config.database.sqlitePath);
+    if (fresh) copyFileSync(template, config.database.sqlitePath);
+    const dbHandle = createSqliteDb(config.database.sqlitePath);
+    try {
+      if (!fresh) await migrateToLatest(dbHandle.db);
+      const runtime = createRuntime(dbHandle.db, {
+        dataDir,
+        masterKey: config.secretKey.reveal(),
+        appConfig: config,
+      });
+      await runtime.secretsKey!.validate();
+      const app = await buildApp({ config, dbHandle, runtime });
+      try {
+        return await run(app);
+      } finally {
+        await app.close();
+      }
+    } finally {
+      await dbHandle.destroy();
+    }
+  }
+  // Restore only the database and its manifest into a separate empty installation.
+  try {
+    const name = await withInstall(source, async (first) => {
+      const setup = await first.inject({
+        method: "POST",
+        url: "/api/v1/auth/setup",
+        payload: { ...credentials, bootstrapToken },
+      });
+      expect(setup.statusCode, setup.body).toBe(200);
+      const cookie = setup.cookies.find((item) => item.name === "mediarr_session")!;
+      const created = await first.inject({
+        method: "POST",
+        url: "/api/v1/system/backups",
+        cookies: { mediarr_session: cookie.value },
+      });
+      expect(created.statusCode, created.body).toBe(201);
+      return created.json<{ name: string }>().name;
+    });
+    mkdirSync(path.join(target, "backups"), { recursive: true });
+    for (const suffix of [".db", ".manifest.json"]) {
+      copyFileSync(
+        path.join(source, "backups", name + suffix),
+        path.join(target, "backups", name + suffix),
+      );
+    }
+    await withInstall(target, async (empty) => {
+      const preview = await empty.inject({
+        method: "POST",
+        url: "/api/v1/auth/restore/preview",
+        payload: { bootstrapToken, name },
+      });
+      expect(preview.statusCode, preview.body).toBe(200);
+      expect(preview.json()).toMatchObject({ accounts: 1, keyFingerprintCompatible: true });
+      const staged = await empty.inject({
+        method: "POST",
+        url: "/api/v1/auth/restore/stage",
+        payload: { bootstrapToken, name, confirmationToken: preview.json().confirmationToken },
+      });
+      expect(staged.statusCode, staged.body).toBe(202);
+    });
+    expect((await activateBootstrapRestore(configFor(target))).restored).toBe(true);
+    await withInstall(target, async (restored) => {
+      const login = await restored.inject({
+        method: "POST",
+        url: "/api/v1/auth/login",
+        payload: credentials,
+      });
+      expect(login.statusCode, login.body).toBe(200);
+      expect(login.json().user).toMatchObject({ username: credentials.username, role: "admin" });
+      const cookie = login.cookies.find((item) => item.name === "mediarr_session")!;
+      const status = await restored.inject({
+        method: "GET",
+        url: "/api/v1/operations/observe",
+        cookies: { mediarr_session: cookie.value },
+      });
+      expect(status.json()).toMatchObject({ observe: true });
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("stages exact local bytes and activates only at startup, retaining empty DB and restoring Observe/accounts", async (context) => {
+  const { config, db, backup, open, close } = await fixture(context);
   expect((await listBootstrapBackups(config)).backups[0]?.name).toBe(backup.name);
   const preview = await previewBootstrapRestore(config, backup.name);
   expect(preview).toMatchObject({
@@ -85,8 +215,7 @@ it("stages exact local bytes and activates only at startup, retaining empty DB a
   ).toMatchObject({ restartRequired: true, mode: "observe" });
   expect(await db.selectFrom("users").select("id").execute()).toEqual([]);
   await expect(assertBootstrapEmpty(db, config)).rejects.toThrow(/already staged/);
-  await handle!.destroy();
-  handle = undefined;
+  await close();
   const outcome = await activateBootstrapRestore(config);
   expect(outcome.restored).toBe(true);
   expect(existsSync(outcome.setAside!)).toBe(true);
@@ -110,7 +239,7 @@ it("stages exact local bytes and activates only at startup, retaining empty DB a
   expect(existsSync(path.join(config.dataDir, "backups", `${backup.name}.db`))).toBe(true);
   expect(await hasPendingBootstrapRestore(config)).toBe(false);
   expect(await activateBootstrapRestore(config)).toEqual({ restored: false });
-  handle = createSqliteDb(config.database.sqlitePath);
+  const handle = open();
   const runtime = createRuntime(handle.db, {
     dataDir: config.dataDir,
     masterKey: config.secretKey.reveal(),
@@ -134,14 +263,14 @@ it("stages exact local bytes and activates only at startup, retaining empty DB a
   }
 });
 
-it("refuses changed bytes, wrong keys and forged paths without staging", async () => {
-  const { config, db, backup } = await fixture();
+it("refuses changed bytes, wrong keys and forged paths without staging", async (context) => {
+  const { config, db, backup } = await fixture(context);
   await expect(previewBootstrapRestore(config, "../outside")).rejects.toThrow();
   const badKey = {
     ...config,
     secretKey: loadConfig({
       MEDIARR_ENV: "test",
-      MEDIARR_DATA_DIR: directory!,
+      MEDIARR_DATA_DIR: config.dataDir,
       MEDIARR_SECRET_KEY: "different-disposable-fixture-key-long-enough",
     }).secretKey,
   };
@@ -163,8 +292,8 @@ it("refuses changed bytes, wrong keys and forged paths without staging", async (
   expect(await hasPendingBootstrapRestore(config)).toBe(false);
 });
 
-it("serializes competing stage attempts and refuses accounts created before startup activation", async () => {
-  const { config, db, backup } = await fixture();
+it("serializes competing stage attempts and refuses accounts created before startup activation", async (context) => {
+  const { config, db, backup } = await fixture(context);
   const preview = await previewBootstrapRestore(config, backup.name);
   const attempts = await Promise.allSettled([
     stageBootstrapRestore(db, config, backup.name, preview.confirmationToken),
@@ -194,12 +323,11 @@ it("serializes competing stage attempts and refuses accounts created before star
   );
 });
 
-it("refuses staged corruption at startup and leaves live bytes available", async () => {
-  const { config, db, backup } = await fixture();
+it("refuses staged corruption at startup and leaves live bytes available", async (context) => {
+  const { config, db, backup, close } = await fixture(context);
   const preview = await previewBootstrapRestore(config, backup.name);
   await stageBootstrapRestore(db, config, backup.name, preview.confirmationToken);
-  await handle!.destroy();
-  handle = undefined;
+  await close();
   const attempt = readdirSync(config.dataDir).find(
     (entry) => entry.startsWith(".bootstrap-restore-") && !entry.endsWith(".json")
   )!;
@@ -251,15 +379,14 @@ it("uses direct loopback or configured token, not arbitrary remote bootstrap req
   ).not.toThrow();
 });
 
-it("ignores unpublished attempts and recovers publication after a crash without replaying restored accounts", async () => {
-  const { config, db, backup } = await fixture();
+it("ignores unpublished attempts and recovers publication after a crash without replaying restored accounts", async (context) => {
+  const { config, db, backup, close } = await fixture(context);
   mkdirSync(path.join(config.dataDir, ".bootstrap-restore-unpublished-attempt"), { mode: 0o700 });
   expect(await hasPendingBootstrapRestore(config)).toBe(false);
   await assertBootstrapEmpty(db, config);
   const preview = await previewBootstrapRestore(config, backup.name);
   await stageBootstrapRestore(db, config, backup.name, preview.confirmationToken);
-  await handle!.destroy();
-  handle = undefined;
+  await close();
   const first = await activateBootstrapRestore(config);
   const attempt = readdirSync(config.dataDir).find(
     (entry) =>
@@ -275,7 +402,8 @@ it("ignores unpublished attempts and recovers publication after a crash without 
   const before = readFileSync(first.setAside!);
   const recovered = await activateBootstrapRestore(config);
   expect(recovered).toEqual(first);
-  expect(readFileSync(first.setAside!)).toEqual(before);
+  // Compare the entire database byte-for-byte without enumerating every Buffer index in Vitest.
+  expect(readFileSync(first.setAside!).equals(before)).toBe(true);
   expect(await hasPendingBootstrapRestore(config)).toBe(false);
   // Crash after completion but before pending unlink must reprove the actual published DB too.
   linkSync(
@@ -289,16 +417,16 @@ it("ignores unpublished attempts and recovers publication after a crash without 
     /completed restore database changed/
   );
   expect(await hasPendingBootstrapRestore(config)).toBe(true);
-  expect(readFileSync(first.setAside!)).toEqual(before);
+  expect(readFileSync(first.setAside!).equals(before)).toBe(true);
 });
 
-it("binds the real pre-account API, rejects remote/token/path misuse and blocks account setup after staging", async () => {
-  const { config, db, backup } = await fixture();
+it("binds the real pre-account API, rejects remote/token/path misuse and blocks account setup after staging", async (context) => {
+  const { config, db, backup, handle } = await fixture(context);
   const runtime = createRuntime(db, {
     dataDir: config.dataDir,
     masterKey: config.secretKey.reveal(),
   });
-  const app = await buildApp({ config, dbHandle: handle!, runtime });
+  const app = await buildApp({ config, dbHandle: handle, runtime });
   try {
     await app.ready();
     const list = "/api/v1/auth/restore/list";

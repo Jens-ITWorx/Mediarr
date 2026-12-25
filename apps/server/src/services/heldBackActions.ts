@@ -1,5 +1,4 @@
-import type { Db } from "@mediarr/database";
-import { sql } from "@mediarr/database";
+import { isPostgresDb, sql, type Db } from "@mediarr/database";
 import { sanitizeForEgress } from "@mediarr/networking";
 import { hideAdultRef, hidePrivateCorrelation } from "./adultScope.js";
 
@@ -61,6 +60,17 @@ const KIND_BY_EVENT: Record<HeldBackEventType, HeldBackGroup["kind"]> = {
   "import.suppressed": "import",
 };
 
+/**
+ * One text field of the event payload (a JSON text column, always written by the event log).
+ * SQLite's json_extract does not exist on PostgreSQL, where the held-back summary, its list and the
+ * Observe release preview failed; there the payload is read as jsonb, as the other event readers do.
+ */
+function payloadField(db: Db, field: "type" | "effectClass") {
+  return isPostgresDb(db)
+    ? sql<string | null>`(events.payload::jsonb ->> ${sql.lit(field)})`
+    : sql<string | null>`json_extract(events.payload, ${sql.lit(`$.${field}`)})`;
+}
+
 function str(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
@@ -75,8 +85,8 @@ export async function summarizeHeldBackActions(
   options: { since: string; hidePrivate: boolean; now?: Date }
 ): Promise<HeldBackSummary> {
   const until = (options.now ?? new Date()).toISOString();
-  const jobTypeExpr = sql<string | null>`json_extract(events.payload, '$.type')`;
-  const effectExpr = sql<string | null>`json_extract(events.payload, '$.effectClass')`;
+  const jobTypeExpr = payloadField(db, "type");
+  const effectExpr = payloadField(db, "effectClass");
   let base = db
     .selectFrom("events")
     .where("events.type", "in", [...HELD_BACK_EVENT_TYPES])
@@ -212,7 +222,7 @@ export async function listHeldBackActions(
     labels: (refs: string[]) => Promise<Map<string, { title: string; href: string | null }>>;
   }
 ): Promise<{ since: string; items: HeldBackItem[]; truncated: boolean }> {
-  const jobTypeExpr = sql<string | null>`json_extract(events.payload, '$.type')`;
+  const jobTypeExpr = payloadField(db, "type");
   let query = db
     .selectFrom("events")
     .select(["events.id", "events.type", "events.occurred_at", "events.resource_ref", "events.payload"])

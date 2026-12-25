@@ -8,6 +8,7 @@ import {
   SONARR_PROVIDER_REVIEW_LIMIT,
   type SonarrProviderReviewed,
 } from "../lib/sonarr-provider-review.js";
+import { validCorrection } from "../lib/sonarr-report-review.js";
 
 type SonarrMode = "links" | "metadata" | "provider";
 
@@ -57,6 +58,9 @@ const providerDispositionLabels = {
   link: "migrationPage.scopedSonarrProviderLinkPaths",
   retain: "migrationPage.scopedSonarrProviderRetainPaths",
   rebind: "migrationPage.scopedSonarrProviderRebindPaths",
+  release: "migrationPage.scopedSonarrProviderReleasePaths",
+  accept: "migrationPage.scopedSonarrProviderAcceptPaths",
+  detach: "migrationPage.scopedSonarrProviderDetachPaths",
 } as const;
 
 export function SonarrProviderReviewList({ rows }: { rows: SonarrProviderReviewed[] }) {
@@ -72,7 +76,9 @@ export function SonarrProviderReviewList({ rows }: { rows: SonarrProviderReviewe
                   previous: previousEpisodeId || t("migrationPage.scopedSonarrProviderMissingEpisodeId"),
                   proposed: episodeIds.join(", ") || t("migrationPage.scopedSonarrProviderMissingEpisodeId"),
                 })
-              : t("migrationPage.scopedSonarrProviderEpisodeIds", { ids: episodeIds.join(", ") })}
+              : episodeIds.length
+                ? t("migrationPage.scopedSonarrProviderEpisodeIds", { ids: episodeIds.join(", ") })
+                : t("migrationPage.scopedSonarrProviderNoEpisode")}
           </li>
         ))}
       </ul>
@@ -173,8 +179,8 @@ export function RadarrLinksRules({ source = "radarr" }: { source?: "radarr" | "s
   const providerBlocked = providerMode &&
     (!preview?.providerReviewed?.length || Boolean(preview.held?.length) ||
       preview.providerReviewed.some((row) =>
-        row.disposition === "rebind" && (!row.previousEpisodeId || row.episodeIds.length !== 1 ||
-          !row.episodeIds[0] || row.previousEpisodeId === row.episodeIds[0])));
+        row.disposition === "rebind" &&
+          !validCorrection(row.episodeIds, row.previousEpisodeId, row.previousEpisodeIds)));
   const providerApplied = applied &&
     (applied.retainedConfirmed !== undefined || applied.aliasesVerified !== undefined ||
       applied.linksRebound !== undefined);

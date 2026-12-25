@@ -59,6 +59,8 @@ export interface FlareSolverrOptions {
   targetPolicy?: TargetPolicy;
   /** Test hook: resolve the target host (defaults to dns.lookup with all addresses). */
   lookup?: (hostname: string) => Promise<{ address: string }[]>;
+  /** Client for the calls to FlareSolverr itself (defaults to the wrapped client). */
+  solver?: HttpRequester;
 }
 
 /** Same default body cap as SafeHttpClient. */
@@ -111,6 +113,7 @@ export class FlareSolverrHttp implements HttpRequester {
   readonly #maxTimeoutMs: number;
   readonly #policy: TargetPolicy;
   readonly #lookup: (hostname: string) => Promise<{ address: string }[]>;
+  readonly #solver: HttpRequester;
 
   constructor(
     private readonly inner: HttpRequester,
@@ -125,6 +128,7 @@ export class FlareSolverrHttp implements HttpRequester {
     this.#maxTimeoutMs = options.maxTimeoutMs ?? 60_000;
     this.#policy = options.targetPolicy ?? { allowPrivateHosts: [] };
     this.#lookup = options.lookup ?? ((hostname) => dnsLookup(hostname, { all: true }));
+    this.#solver = options.solver ?? inner;
   }
 
   async request(rawUrl: string | URL, options: SafeRequestOptions = {}): Promise<SafeResponse> {
@@ -168,7 +172,7 @@ export class FlareSolverrHttp implements HttpRequester {
 
     const maxBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
     const solverTimeout = Math.max(options.timeoutMs ?? 0, this.#maxTimeoutMs + SOLVER_TIMEOUT_HEADROOM_MS);
-    const res = await this.inner.request(this.#endpoint, {
+    const res = await this.#solver.request(this.#endpoint, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify({ cmd: "request.get", url: target, maxTimeout: this.#maxTimeoutMs }),

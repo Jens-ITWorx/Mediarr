@@ -85,7 +85,7 @@ function TrialFollow({ seriesId, trial, disabled }: { seriesId: string; trial: T
   });
   const progress = trial.progress;
   return (
-    <section aria-labelledby="trial-follow-heading" className="rounded-panel border border-rule bg-raised p-3">
+    <section aria-labelledby="trial-follow-heading" className="border-t border-rule py-4">
       <h3 id="trial-follow-heading" className="text-ui font-medium">
         {t("insights.trial.title")}
       </h3>

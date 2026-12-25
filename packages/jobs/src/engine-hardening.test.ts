@@ -129,6 +129,19 @@ describe("A8 abandoned-lease recovery counts abandonments, not attempts", () => 
     expect(await engine.recoverAbandoned()).toBe(0);
   });
 
+  it("a requeued abandonment hands back the attempt its claim consumed", async () => {
+    const engine = new JobEngine(db, { pollMs: 10_000 });
+    const id = await engine.enqueue("journaled", null, { maxAttempts: 3 });
+    await abandon(id);
+    expect((await engine.get(id))!.attempt).toBe(1);
+    expect(await engine.recoverAbandoned()).toBe(1);
+    expect((await engine.get(id))!).toMatchObject({ status: "queued", attempt: 0 });
+    // a second crash still leaves the whole retry budget for real handler failures
+    await abandon(id);
+    expect(await engine.recoverAbandoned()).toBe(1);
+    expect((await engine.get(id))!).toMatchObject({ status: "queued", attempt: 0 });
+  });
+
   it("a restarted journaled job with maxAttempts 1 actually runs to success", async () => {
     const engine = new JobEngine(db, { pollMs: 20 });
     let runs = 0;

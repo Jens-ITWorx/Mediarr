@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { HttpRequestError, type HttpRequester } from "@mediarr/networking";
-import { CredentialMissingError, MetadataNoMatchError, RateLimitError } from "../governance.js";
+import { CredentialMissingError, CredentialRejectedError, MetadataNoMatchError, RateLimitError } from "../governance.js";
 import type { MetadataLookup, MetadataProvider, ProviderFieldValues } from "../orchestrator.js";
 
 /**
@@ -117,6 +117,9 @@ export class TvdbProvider implements MetadataProvider {
         ...(signal ? { signal } : {}),
       });
     } catch (err) {
+      // TheTVDB answers a wrong API key or PIN with 401 (sometimes 403) at login.
+      if (err instanceof HttpRequestError && (err.statusCode === 401 || err.statusCode === 403))
+        throw new CredentialRejectedError("tvdb");
       throw asRateLimitOrRethrow(err);
     }
     const parsed = res.json() as { data?: { token?: string } };
@@ -157,7 +160,7 @@ export class TvdbProvider implements MetadataProvider {
       this.#token = null; // token expired/invalid — force a fresh login once
       token = await this.#ensureToken(apiKey, signal);
       result = await attempt(token);
-      if (result === "reauth") throw new Error("tvdb: authorization failed after re-login");
+      if (result === "reauth") throw new CredentialRejectedError("tvdb");
     }
     if (result.body.status && result.body.status !== "success") {
       throw new Error(`tvdb: ${result.body.message ?? result.body.status}`);

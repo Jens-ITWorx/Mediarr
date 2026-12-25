@@ -27,6 +27,8 @@ const SECRET_STORES: { table: string; idCol: string; keys?: string[]; cols: { na
   { table: "web_push_subscriptions", idCol: "id", cols: [{ name: "endpoint", kind: "blob" }, { name: "keys", kind: "blob" }] },
   { table: "indexers", idCol: "id", cols: [{ name: "api_key", kind: "blob" }, { name: "settings", kind: "json" }] },
   { table: "download_clients", idCol: "id", cols: [{ name: "password", kind: "blob" }, { name: "api_key", kind: "blob" }, { name: "settings", kind: "json" }] },
+  // Kept source links (0326): the sealed donor API key the scheduled source sync opens.
+  { table: "source_links", idCol: "id", cols: [{ name: "api_key", kind: "blob" }] },
 ];
 
 const isEnvelope = (v: unknown): v is string => typeof v === "string" && v.startsWith("enc:v1:");

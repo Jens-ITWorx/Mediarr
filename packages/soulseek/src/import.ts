@@ -20,7 +20,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readdir, stat } from "node:fs/promises";
 import { assertCapability, type EffectCapability } from "@mediarr/effects";
 import type { Db } from "@mediarr/database";
-import { NamingEngine } from "@mediarr/naming";
+import { musicMediumForDisc, NamingEngine } from "@mediarr/naming";
 import { readMusicImportEditionName } from "./edition-naming.js";
 import {
   assertMusicImportTemplates,
@@ -537,6 +537,16 @@ export class SoulseekMusicImport {
     } catch {
       return review("Music edition naming evidence changed or is invalid; review the transfer");
     }
+    // Albums with several discs may use the multi-disc template (disc folders such as "CD 02").
+    const discCount = Math.max(1, ...binding.tracks.map((track) => track.discNumber));
+    const mediaFormats =
+      (
+        await this.db
+          .selectFrom("album_editions")
+          .select("media_formats")
+          .where("id", "=", binding.editionId)
+          .executeTakeFirst()
+      )?.media_formats ?? null;
     const claimed = new Set(fulfilled.map((track) => track.trackId));
     const probe = async (file: string) => {
       const source = await sourceContentSnapshot(file);
@@ -664,6 +674,8 @@ export class SoulseekMusicImport {
           ...(editionName !== null ? { edition: editionName } : {}),
           ...(binding.releaseYear != null ? { year: binding.releaseYear } : {}),
           disc: match.target.discNumber,
+          discCount,
+          medium: musicMediumForDisc(mediaFormats, match.target.discNumber),
           track: match.target.trackNumber,
           title: match.target.title,
           extension: path.extname(file) || `.${codec}`,

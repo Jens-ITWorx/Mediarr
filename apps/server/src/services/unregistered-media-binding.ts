@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { ComicRepository } from "@mediarr/comics";
 import { nowIso, sql, type Db } from "@mediarr/database";
 import {
   lstatSourceIdentity,
@@ -1372,7 +1373,7 @@ export class UnregisteredMediaBindingService {
     };
   }
 
-  #attachTarget(trx: Db, target: BindingTargetState, fileAssetId: string, now: string) {
+  async #attachTarget(trx: Db, target: BindingTargetState, fileAssetId: string, now: string) {
     const previous = target.fileAssetId;
     // When replacing a missing attachment, retain the exact predicate that made it eligible. A
     // concurrent Integrity repair can restore the old asset without changing the target foreign
@@ -1411,14 +1412,17 @@ export class UnregisteredMediaBindingService {
           .where("file_asset_id", previous === null ? "is" : "=", previous)
           .where(attachmentStillEligible)
           .executeTakeFirst();
-      case "comic":
-        return trx
+      case "comic": {
+        const linked = await trx
           .updateTable("comic_issues")
           .set({ file_asset_id: fileAssetId, wanted: 0, updated_at: now })
           .where("identity_id", "=", target.id)
           .where("file_asset_id", previous === null ? "is" : "=", previous)
           .where(attachmentStillEligible)
           .executeTakeFirst();
+        if (Number(linked.numUpdatedRows) === 1) await new ComicRepository(trx).releaseMylarHold(target.id);
+        return linked;
+      }
       case "book":
         return this.#attachBookFormat(trx, target, fileAssetId, now);
       case "audiobook":

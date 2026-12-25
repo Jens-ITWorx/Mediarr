@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -5,6 +6,8 @@ import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "@mediarr/config";
 import { createSqliteTestDb, type TestDbContext } from "@mediarr/database/testing";
+import { capabilityTable, type ClientJob, type DownloadClientAdapter } from "@mediarr/download-clients";
+import { assertCapability } from "@mediarr/effects";
 import { buildApp } from "./app.js";
 import { issueToken } from "./services/tokens.js";
 import { createRuntime, type Runtime } from "./services/runtime.js";
@@ -53,6 +56,39 @@ describe("FE101 action webhooks", () => {
     expect((await hook(action, "resume")).statusCode).toBe(429);
     // a session cookie alone is not an action token
     expect((await app.inject({ method: "POST", url: "/webhooks/downloads/pause", headers: { cookie } })).statusCode).toBe(401);
+  });
+
+  it("pauses an active download, re-checking the token instead of a session", async () => {
+    const db = dbCtx.handle.db;
+    const admin = await db.selectFrom("users").select("id").executeTakeFirstOrThrow();
+    const action = (await issueToken(db, { userId: admin.id, name: "ha-active", scopes: ["action:downloads-pause"] })).raw;
+    const now = new Date().toISOString(), clientId = randomUUID(), grabId = randomUUID(), externalId = "a".repeat(40);
+    const calls: string[] = [];
+    const job: ClientJob = { externalId, name: "Payload", state: "downloading", progress: 0.2, sizeBytes: 100, uploadedBytes: 0, ratio: 0,
+      seedingTimeSeconds: 0, etaSeconds: 10, category: null, tags: [grabId], savePath: "/synthetic", contentPath: "/synthetic/a", seeding: false, errorMessage: null };
+    const adapter: DownloadClientAdapter = {
+      kind: "action-hook-fixture", capabilities: capabilityTable("torrent", { supportsPause: true }),
+      testConnection: async () => ({ ok: true }), add: async () => { throw new Error("No add permitted"); },
+      getJobs: async () => [structuredClone(job)],
+      pause: async (cap, _config, id) => { assertCapability(cap, "EXTERNAL_MUTATION", "download.pause"); calls.push(`pause:${id}`); job.state = "paused"; },
+      resume: async () => { throw new Error("not expected"); },
+      remove: async () => { throw new Error("not expected"); },
+    };
+    runtime.clientRegistry.register(adapter);
+    await db.insertInto("download_clients").values({ id: clientId, name: "Hook client", kind: "action-hook-fixture", enabled: 1, priority: 0,
+      host: "fixture.invalid", port: 1, use_ssl: 0, url_base: null, username: null, password: null, api_key: null, category: null, settings: "{}", created_at: now, updated_at: now }).execute();
+    await db.insertInto("grabs").values({ id: grabId, release_title: "Active release", resource_ref: `movie:${randomUUID()}`, indexer_id: null, download_client_id: clientId,
+      external_client_job_id: externalId, status: "downloading", grabbed_at: now, completed_at: null, import_plan_id: null, correlation_id: randomUUID(),
+      stall_strikes: null, last_progress: null, last_progress_at: null, failure_reason: null, output_path: null, representation_slot: null,
+      representation_slot_id: null, representation_slot_key: null, idempotency_key: null }).execute();
+    try {
+      const res = await app.inject({ method: "POST", url: "/webhooks/downloads/pause", headers: { authorization: `Bearer ${action}` } });
+      expect(res.statusCode, res.body).toBe(200);
+      expect(res.json().results).toEqual([{ grabId, outcome: "confirmed" }]);
+      expect(calls).toEqual([`pause:${externalId}`]);
+    } finally {
+      await db.updateTable("grabs").set({ status: "failed" }).where("id", "=", grabId).execute();
+    }
   });
 
   it("is refused under Observe like every other guarded webhook", async () => {

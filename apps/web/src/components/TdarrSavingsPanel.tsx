@@ -22,7 +22,7 @@ export function TdarrSavingsPanel() {
   });
   const data = query.data;
   return (
-    <section aria-labelledby="tdarr-savings-title" className="mt-5 rounded-panel border border-rule bg-raised p-3">
+    <section aria-labelledby="tdarr-savings-title" className="mt-5 border-t border-rule py-4">
       <div id="tdarr-savings-title">
         <SectionLabel>{t("tdarrSavings.title")}</SectionLabel>
       </div>

@@ -32,6 +32,8 @@ export function planBazarrSubtitleDefaults(input: {
   languageProfileItems: PlanItem[];
   existingDefaults: Partial<Record<SubtitleDefaultDomain, SubtitleDomainDefault>>;
   provenance: string;
+  /** The per-item list is known: `planBazarrItemAssignments` writes the notes for the rest. */
+  perItem?: boolean;
 }): { items: PlanItem[]; unsupported: PlanNote[]; conflicts: PlanNote[] } {
   const items: PlanItem[] = [];
   const unsupported: PlanNote[] = [];
@@ -122,7 +124,7 @@ export function planBazarrSubtitleDefaults(input: {
   }
 
   // Everything the domain defaults do not cover stays visible with its counts.
-  for (const row of usage) {
+  for (const row of input.perItem ? [] : usage) {
     const covered = row.profileId === null ? undefined : coveredBy.get(row.profileId);
     const series = covered?.has("series") ? 0 : row.series;
     const movies = covered?.has("movie") ? 0 : row.movies;

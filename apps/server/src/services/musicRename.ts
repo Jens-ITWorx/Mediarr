@@ -34,13 +34,23 @@ import type { RenamePreviewResult, RenamePreviewRow } from "./renamePreview.js";
 import type { Runtime } from "./runtime.js";
 import { hasMusicRenditionStageReviewAdmission } from "./musicRenditionStageOwnership.js";
 import { createMusicRenameDirectoryReview } from "./musicRenameDirectory.js";
+import { musicDiscNaming } from "./musicDiscFolders.js";
 
 export { assertMusicRenameDirectory } from "./musicRenameDirectory.js";
 
 const LIMIT = 250;
+/** The multi-disc track template, or "" (albums with several discs then use the track template). */
+async function readMultiDiscTemplate(db: Db): Promise<string> {
+  const setting = await db
+    .selectFrom("app_settings")
+    .select(text(db, "value", 4000).as("value"))
+    .where("key", "=", "naming.multiDiscTrackFile")
+    .executeTakeFirst();
+  return setting ? parse(display, setting.value) : DEFAULT_TEMPLATES.multiDiscTrackFile;
+}
 export function musicOrganizationTarget(
   rootPath: string,
-  templates: Record<"trackFile" | "artistFolder" | "albumFolder", string>,
+  templates: Record<"trackFile" | "artistFolder" | "albumFolder", string> & { multiDiscTrackFile?: string },
   track: Parameters<NamingEngine["track"]>[0]
 ) {
   const named = new NamingEngine({ templates }).track(track);
@@ -326,6 +336,8 @@ async function readProof(
     .select([
       text(db, "name", 4000).as("name"),
       sql<number>`case when name is null then 1 else 0 end`.as("name_null"),
+      number("disc_count").as("discCount"),
+      text(db, "media_formats", 64000).as("mediaFormats"),
     ])
     .where("id", "=", link.editionId)
     .where("album_group_identity_id", "=", albumId)
@@ -367,13 +379,14 @@ async function readProof(
     }
     const relativePath = musicOrganizationTarget(
       root.path,
-      { ...naming, ...folders },
+      { ...naming, ...folders, multiDiscTrackFile: await readMultiDiscTemplate(db) },
       {
         artist: artist.name,
         album: album.title,
         edition: edition.name,
         year: album.year,
         disc: track.disc,
+        ...musicDiscNaming(editionRow!.discCount, editionRow!.mediaFormats, track.disc),
         track: track.track,
         title: track.title,
         extension: path.extname(file.path),
@@ -773,15 +786,22 @@ export async function readMusicRenditionRenameBindings(
       else folders[key] = parse(display, setting.value);
     }
   }
+  const discs = await db
+    .selectFrom("album_editions")
+    .select([number("disc_count").as("discCount"), text(db, "media_formats", 64000).as("mediaFormats")])
+    .where("id", "=", proof.ownership.editionId)
+    .executeTakeFirst();
+  if (!discs) conflict();
   const relativePath = musicOrganizationTarget(
     proof.root.path,
-    { ...naming, ...folders },
+    { ...naming, ...folders, multiDiscTrackFile: await readMultiDiscTemplate(db) },
     {
       artist: proof.artist.name,
       album: proof.album.title,
       edition: proof.edition.name,
       year: proof.album.year,
       disc: proof.track.disc,
+      ...musicDiscNaming(discs.discCount, discs.mediaFormats, proof.track.disc),
       track: proof.track.track,
       title: proof.track.title,
       extension: path.extname(file.path),

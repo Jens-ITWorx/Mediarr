@@ -5,7 +5,7 @@ const receipt = {
   seriesId: "s1", currentTmdbId: "335211", proposedTmdbId: "1234", tvdbId: "72860",
   localTitle: "Tom and Jerry", localYear: 1940, providerTitle: "Tom and Jerry", providerYear: 1940,
   seasonDifferences: [{ season: 1, local: 3, provider: 2, localBeyondProviderCount: 1 }],
-  fileLinkCount: 2, linkedOutsideProviderCount: 0, queuedJobCount: 0, canApply: true, blockedReason: null,
+  fileLinkCount: 2, linkedOutsideProviderCount: 0, strayEpisodeCount: 0, queuedJobCount: 0, canApply: true, blockedReason: null,
   evidenceRevision: "a".repeat(64),
 };
 

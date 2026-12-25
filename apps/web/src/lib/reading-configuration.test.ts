@@ -71,3 +71,12 @@ it("requires precise creation and update acknowledgements", () => {
   expect(isReadingConfigurationAck({ ok: true }, id)).toBe(false);
   expect(isReadingConfigurationAck({ id, revision: "unknown" }, null)).toBe(false);
 });
+it("keeps the library refresh off by default and round-trips the owner's choice", () => {
+  expect(readerConfigurationDraft("kavita")?.refreshAfterImport).toBe(false);
+  expect(buildReadingConfiguration("komga", draft(), null, false)?.settings.refreshAfterImport).toBe(false);
+  const settings = buildReadingConfiguration("komga", { ...draft(), refreshAfterImport: true }, null, false)!.settings;
+  expect(settings.refreshAfterImport).toBe(true);
+  const row = { id, kind: "komga", name: "Reader", enabled: true, revision, settings: { ...settings, apiKey: "redacted" } };
+  expect(readerConfigurationDraft("komga", row)?.refreshAfterImport).toBe(true);
+  expect(readerConfigurationDraft("komga", { ...row, settings: { ...row.settings, refreshAfterImport: "yes" } })).toBeNull();
+});

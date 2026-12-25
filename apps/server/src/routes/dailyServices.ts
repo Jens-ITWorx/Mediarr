@@ -18,19 +18,14 @@ import { EventLog } from "@mediarr/jobs";
 import { requireAdmin } from "../plugins/auth.js";
 import { createBackup, verifyBackup } from "../services/backup.js";
 import { currentAdminDailyServices } from "../services/currentAdminDatabaseWrite.js";
+import { currentAdminReadScope } from "../services/currentAdminReadScope.js";
+import { plexSetup, readLocalPlexSetup } from "../services/localPlexSetup.js";
 import { NOTIFICATION_SECRET_KEY_RE, sealSettings } from "../services/secret-fields.js";
 import type { Runtime } from "../services/runtime.js";
 
 const connection = mediaServerConnectionPreviewBody.shape;
 const body = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.literal("plex"),
-    url: connection.url,
-    token: connection.token,
-    pathMappings: z.array(connection.pathMapping.unwrap()).min(1).max(12)
-      .refine((value) => new Set(value.map(({ mediarrPath }) => mediarrPath)).size === value.length &&
-        new Set(value.map(({ serverPath }) => serverPath)).size === value.length),
-  }),
+  plexSetup,
   z.strictObject({
     kind: z.literal("subtitles"),
     languages: z.array(z.enum(["nl", "en"])).min(1).max(2).refine((value) => new Set(value).size === value.length),
@@ -59,6 +54,9 @@ const body = z.discriminatedUnion("kind", [
   }),
 ]);
 type Stage = z.infer<typeof body>;
+const request = z.union([body, z.strictObject({
+  kind: z.literal("local-plex"), expectedRevision: z.string().regex(/^[a-f0-9]{64}$/), confirm: z.literal(true),
+})]);
 const CONFIGURATION_LOCK = 184705281;
 
 function conflict(message: string): never {
@@ -156,10 +154,26 @@ export function registerDailyServices(
   runtime: Runtime,
   config: Pick<AppConfig, "dataDir" | "database">
 ) {
-  app.post("/migration/daily-services", { schema: { body, tags: ["migration"] } }, async (req, reply) => {
+  app.get("/migration/daily-services/plex", { schema: { tags: ["migration"] } }, async (req, reply) => {
+    reply.header("cache-control", "private, no-store");
+    const actor = await currentAdminReadScope(req, db);
+    const setup = await readLocalPlexSetup();
+    if (setup) await checkStage(db, setup.stage);
+    if ((await currentAdminReadScope(req, db)).key !== actor.key) conflict("Administrator scope changed.");
+    return { review: setup?.review ?? null };
+  });
+  app.post("/migration/daily-services", { schema: { body: request, tags: ["migration"] } }, async (req, reply) => {
     const actor = requireAdmin(req);
     const cipher = runtime.secretBox;
-    const stage = req.body as Stage;
+    const input = req.body as z.infer<typeof request>;
+    const resolveStage = async (): Promise<Stage> => {
+      if (input.kind !== "local-plex") return input;
+      const local = await readLocalPlexSetup();
+      if (!local || local.review.revision !== input.expectedRevision)
+        conflict("The local Plex settings expired or changed. Review them again.");
+      return local.stage;
+    };
+    const stage = await resolveStage();
     const authorize = currentAdminDailyServices(req, runtime);
     if (!cipher) throw new AppError(ErrorCode.INTERNAL, "A deployment key is required to stage daily services.", 503);
     const check = async (trx: Db) => {
@@ -173,6 +187,7 @@ export function registerDailyServices(
     if (!(await verifyBackup(config, backup.name)).ok) conflict("The configuration backup could not be verified.");
     const id = await db.transaction().execute(async (trx) => {
       await check(trx);
+      if (input.kind === "local-plex") await resolveStage();
       const id = await stageConfiguration(trx, stage, cipher);
       await authorize(trx);
       await new EventLog(trx).append("migration.daily_services.prepared", {

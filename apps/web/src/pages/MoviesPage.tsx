@@ -272,7 +272,7 @@ function MoviesLibraryPage({ scope, role }: { scope: readonly [string, boolean];
           </div>
         </div>
         {showAdvanced && (
-          <div className="mb-3 rounded-panel border border-rule bg-raised/40 p-3">
+          <div className="mb-3 border-t border-rule py-4">
             <QualityBar
               buckets={list.qualityBuckets}
               active={search.filter}

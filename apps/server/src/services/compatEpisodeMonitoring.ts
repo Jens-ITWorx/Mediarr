@@ -14,6 +14,7 @@ import {
   withRepresentationWrite,
 } from "@mediarr/domain";
 import { representationSelectionError } from "./representationSelection.js";
+import { personaScopedProfileIds } from "./compatRepresentation.js";
 
 /** The per-persona choice is subordinate to native Series/season/episode OFF authority. */
 export async function compatEpisodeMonitoring(
@@ -23,6 +24,7 @@ export async function compatEpisodeMonitoring(
 ): Promise<Map<string, boolean>> {
   const result = new Map<string, boolean>();
   const profiles = new Map<string, Awaited<ReturnType<RepresentationProfileRepository["get"]>>>();
+  const scopedProfiles = await personaScopedProfileIds(db, slotKey);
   for (let offset = 0; offset < ids.length; offset += 500) {
     const chunk = ids.slice(offset, offset + 500);
     const rows = await db
@@ -54,7 +56,7 @@ export async function compatEpisodeMonitoring(
       : [];
     const explicit = new Map(reps.map((row) => [row.episode_identity_id, row.monitored]));
     for (const row of rows) {
-      if (!slotKey || !row.representation_profile_id) {
+      if (!slotKey || !row.representation_profile_id || !scopedProfiles.has(row.representation_profile_id)) {
         result.set(row.identity_id, row.monitored === 1);
         continue;
       }
@@ -134,7 +136,8 @@ export async function setCompatEpisodeMonitoring(
         .select("representation_profile_id")
         .where("identity_id", "=", seriesId)
         .executeTakeFirstOrThrow();
-      if (!slotKey || owner.representation_profile_id === null) {
+      if (!slotKey || owner.representation_profile_id === null ||
+          !(await personaScopedProfileIds(trx, slotKey)).has(owner.representation_profile_id)) {
         await setNativeEpisodeMonitoring(trx, selected, monitored);
       } else {
         await bumpSeriesSlotMonitoringRevisions(trx, seriesId);

@@ -6,6 +6,8 @@ import { api } from "../lib/api.js";
 import { applyRequest, kindLabel, parseConfigDrafts, type ConfigDraft } from "../lib/config-drafts.js";
 import { formatRecent } from "../lib/format.js";
 import { Button, ExactTime, QueryErrorState, SectionLabel } from "./ui/index.js";
+import { confirmDestructive } from "./ConfirmHost.js";
+import { confirmThen } from "../lib/confirm-then.js";
 
 /** ST004: drafts prepared during Observe, applied one by one through the normal guarded routes. */
 export function ConfigDrafts({ observe }: { observe: boolean | undefined }) {
@@ -52,7 +54,7 @@ export function ConfigDrafts({ observe }: { observe: boolean | undefined }) {
       {discard.isError && <p role="alert" className="mt-2 text-ui text-danger">{discard.error.message || t("settings.error.request")}</p>}
       <ul className="mt-2 grid gap-2">
         {list.map((draft) => (
-          <li key={draft.id} className="grid gap-1 rounded-panel border border-rule bg-raised p-3">
+          <li key={draft.id} className="grid gap-1 border-t border-rule py-4">
             <p className="flex flex-wrap items-baseline gap-x-2 text-ui text-ink">
               <span className="font-medium">{draft.label}</span>
               <span className="text-meta text-ink-2">{kindLabel(draft)}</span>
@@ -73,7 +75,16 @@ export function ConfigDrafts({ observe }: { observe: boolean | undefined }) {
               >
                 {t("configDrafts.apply")}
               </Button>
-              <Button onClick={() => discard.mutate(draft)} disabled={discard.isPending}>
+              <Button
+                onClick={() =>
+                  void confirmThen(
+                    (question) => confirmDestructive(question, { confirmLabel: t("configDrafts.discard") }),
+                    t("configDrafts.discardQuestion", { kind: kindLabel(draft) }),
+                    () => discard.mutate(draft)
+                  )
+                }
+                disabled={discard.isPending}
+              >
                 {t("configDrafts.discard")}
               </Button>
             </div>

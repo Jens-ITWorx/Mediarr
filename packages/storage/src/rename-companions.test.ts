@@ -24,6 +24,28 @@ describe("read-only rename companion association", () => {
     ]);
   });
 
+  it("renames the title's own Kodi artwork with it, never another title's", () => {
+    expect(
+      preview([
+        "Old.Movie-poster.jpg",
+        "Old.Movie-fanart2.png",
+        "Old.Movie-notes.jpg",
+        "Old.Movie2-poster.jpg",
+      ])
+    ).toEqual([
+      expect.objectContaining({
+        proposedPath: path.join("library", "New Movie-fanart2.png"),
+        kind: "artwork",
+        status: "ready",
+      }),
+      expect.objectContaining({
+        proposedPath: path.join("library", "New Movie-poster.jpg"),
+        kind: "artwork",
+        status: "ready",
+      }),
+    ]);
+  });
+
   it("does not attach prefix-lookalikes or another video's subtitle", () => {
     expect(preview(["Old.Movie Extended.nl.srt", "Old.Movie2.en.srt", "Other.en.srt"])).toEqual([]);
   });

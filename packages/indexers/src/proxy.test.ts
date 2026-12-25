@@ -185,6 +185,12 @@ describe("FlareSolverrHttp", () => {
     expect(err.url).not.toContain("topsecret");
   });
 
+  it("calls FlareSolverr through its own client when one is given", async () => {
+    const wrapped = { request: () => Promise.reject(new Error("the site's client must not be used")) };
+    const own = new FlareSolverrHttp(wrapped, base, INDEXER, { acknowledgeRisk: true, lookup: publicLookup, solver: inner });
+    expect((await own.request(`https://${INDEXER}/api?t=caps`)).text()).toBe(CAPS_XML);
+  });
+
   it("keeps non-GET traffic on the wrapped SafeHttpClient", async () => {
     const response = await new FlareSolverrHttp(inner, "http://unused.invalid", INDEXER, { acknowledgeRisk: true, lookup: publicLookup }).request(base, {
       method: "POST",

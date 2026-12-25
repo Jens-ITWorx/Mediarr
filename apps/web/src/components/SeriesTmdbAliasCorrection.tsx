@@ -84,6 +84,8 @@ export function SeriesTmdbAliasCorrection({ seriesId, scope }: Props) {
           season: formatNumber(row.season), local: formatNumber(row.local), provider: formatNumber(row.provider),
         })}</li>)}</ul>}
       <p>{t("seriesAlias.files", { files: formatNumber(receipt.fileLinkCount) })}</p>
+      {receipt.canApply && receipt.strayEpisodeCount > 0 &&
+        <p>{t("seriesAlias.stray", { count: formatNumber(receipt.strayEpisodeCount) })}</p>}
       {!receipt.canApply && <p role="alert" className="text-warning">{t("seriesAlias.blocked", { count: formatNumber(receipt.linkedOutsideProviderCount) })}</p>}
       {receipt.canApply && <Button className="mt-2" disabled={busy || !write.readReady || !mode.mutationsAllowed} onClick={() => apply.mutate(receipt)}>
         {t(apply.isPending ? "seriesAlias.applying" : "seriesAlias.apply")}

@@ -1,3 +1,4 @@
+import { ApiRequestError } from "../lib/api.js";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -51,15 +52,17 @@ function item(overrides: Partial<ActivityItem> = {}): ActivityItem {
   };
 }
 
-function render(resourceRef: string, response?: ActivityListResponse, error?: Error, sentences = false): string {
+function render(resourceRef: string, response?: ActivityListResponse, error?: Error, sentences = false, currentActor = "fixture-user"): string {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, retryOnMount: false } },
   });
-  if (response) client.setQueryData(["media-history", resourceRef], response);
+  client.setQueryData(["session"], { user: { id: currentActor, role: "user" } });
+  const key = ["media-history", resourceRef, "fixture-user", false, "user"];
+  if (response) client.setQueryData(key, response);
   if (error) {
     client
       .getQueryCache()
-      .build(client, { queryKey: ["media-history", resourceRef] })
+      .build(client, { queryKey: key })
       .setState({ status: "error", error, fetchStatus: "idle" });
   }
   return renderToStaticMarkup(
@@ -68,6 +71,46 @@ function render(resourceRef: string, response?: ActivityListResponse, error?: Er
 }
 
 describe("MediaHistory", () => {
+  it.each([
+    new ApiRequestError({ code: "INTERNAL", message: "Unavailable", correlationId: "test" }, 503),
+    new TypeError("Network unavailable"),
+  ])("preserves previously loaded history when a background refresh fails (%s)", (error) => {
+    const html = render("movie:abc", {
+      items: [item({ source: "Known history fixture" })],
+      page: { cursor: null, hasMore: false, limit: 8 },
+    }, error);
+    expect(html).toContain("Known history fixture");
+    expect(html).toContain("Showing previously loaded history. It may be out of date.");
+    expect(html).toContain('role="alert"');
+    expect(html).toContain(">Retry</button>");
+  });
+
+  it("shows a first-load failure without implying that history is empty or cached", () => {
+    const html = render("movie:abc", undefined, new TypeError("Network unavailable"));
+    expect(html).toContain('role="alert"');
+    expect(html).not.toContain("No completed or failed activity");
+    expect(html).not.toContain("Showing previously loaded history");
+  });
+
+  it.each([401, 403, 404])("does not display cached rows after HTTP %i", (status) => {
+    const html = render("movie:abc", {
+      items: [item({ source: "Known history fixture" })],
+      page: { cursor: null, hasMore: false, limit: 8 },
+    }, new ApiRequestError({ code: "INTERNAL", message: "Refused", correlationId: "test" }, status));
+    expect(html).not.toContain("Known history fixture");
+    expect(html).not.toContain("Showing previously loaded history");
+    expect(html).toContain('role="alert"');
+  });
+
+  it("does not reuse history cached by another account for the same resource", () => {
+    const html = render("movie:abc", {
+      items: [item({ source: "Known history fixture" })],
+      page: { cursor: null, hasMore: false, limit: 8 },
+    }, undefined, false, "other-account");
+    expect(html).toContain("Loading recent history");
+    expect(html).not.toContain("Known history fixture");
+  });
+
   it("keeps the immutable replaced filename and its recorded outcome in both history presentations", () => {
     const response: ActivityListResponse = { page: { cursor: null, hasMore: false, limit: 8 }, items: [item({ origin: "upgrade",
       replacementHistory: { status: "recorded", entries: [{ historyId: "33333333-3333-4333-8333-333333333333", binding: {

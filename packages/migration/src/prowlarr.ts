@@ -1,4 +1,5 @@
 import type { HttpRequester } from "@mediarr/networking";
+import { indexerSiteName } from "./plan.js";
 import type { SourceInfo } from "./types.js";
 
 /**
@@ -186,12 +187,6 @@ export function prowlarrIdFromUrl(url: string, prowlarrBase: string): number | n
   }
 }
 
-const normalizeName = (name: string): string =>
-  name
-    .replace(/\s*\((prowlarr)\)\s*$/i, "")
-    .trim()
-    .toLowerCase();
-
 export function reconcileWithProwlarr(
   mediarr: MediarrIndexerView[],
   state: ProwlarrState
@@ -208,7 +203,7 @@ export function reconcileWithProwlarr(
     } else if (m.enabled) {
       dependencies.enabledOther++;
     }
-    const n = normalizeName(m.name);
+    const n = indexerSiteName(m.name);
     if (!byName.has(n)) byName.set(n, m);
   }
   const claimed = new Set<string>();
@@ -235,7 +230,7 @@ export function reconcileWithProwlarr(
   };
 
   for (const p of state.indexers) {
-    const m = byId.get(p.id) ?? byName.get(normalizeName(p.name));
+    const m = byId.get(p.id) ?? byName.get(indexerSiteName(p.name));
     if (!m || claimed.has(m.id)) {
       report.counts.missingInMediarr++;
       if (p.enable) dependencies.enabledMissing++;
@@ -265,9 +260,11 @@ export function reconcileWithProwlarr(
     if (m.priority !== p.priority)
       diffs.push({ field: "priority", mediarr: m.priority, prowlarr: p.priority });
     const expectedProtocol = p.protocol === "usenet" ? "newznab" : "torznab";
-    if (p.enable && (!m.enabled || p.protocol === "unknown" || m.protocol !== expectedProtocol))
+    // A site definition searches the site itself and no longer needs Prowlarr's protocol.
+    const direct = m.protocol === "definition";
+    if (p.enable && (!m.enabled || (!direct && (p.protocol === "unknown" || m.protocol !== expectedProtocol))))
       dependencies.enabledMissing++;
-    if (m.protocol !== expectedProtocol)
+    if (!direct && m.protocol !== expectedProtocol)
       diffs.push({ field: "protocol", mediarr: m.protocol, prowlarr: expectedProtocol });
     report.counts.matched++;
     if (diffs.length > 0) report.counts.withDifferences++;

@@ -2187,7 +2187,7 @@ export function RepresentationGapReconciliationControls({
                   : t("workbenchPage.reviewReconciliation")}
       </Button>
       {currentReview && (
-        <div className="rounded-panel border border-rule bg-raised px-3 py-2 text-xs text-ink-2">
+        <div className="border-t border-rule py-4 text-xs text-ink-2">
           {currentReview.domain === "audiobook" ? (
             <>
               <p>{t("workbenchPage.reviewedAudiobookPart")}<strong>{currentReview.label}</strong>{t("workbenchPage.target2")}

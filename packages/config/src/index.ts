@@ -47,7 +47,10 @@ const envSchema = z.object({
   MEDIARR_SECRET_KEY_PREVIOUS: z.string().min(32).optional(),
   MEDIARR_BOOTSTRAP_TOKEN: z.preprocess(
     (value) => (value === "" ? undefined : value),
-    z.string().min(32).optional()
+    z.string().min(32).refine(
+      (token) => token.trim().length >= 32 && token.trim() !== "replace-with-a-new-random-value-of-at-least-32-characters",
+      "Choose a new random bootstrap token of at least 32 characters"
+    ).optional()
   ),
   /** "1" when served over HTTPS (directly or via a TLS-terminating proxy): cookies get Secure. */
   MEDIARR_SECURE_COOKIES: z.enum(["0", "1"]).default("0"),

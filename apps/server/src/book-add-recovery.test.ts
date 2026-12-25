@@ -7,6 +7,7 @@ import { nowIso, sql } from "@mediarr/database";
 import { testDialects } from "@mediarr/database/testing";
 import { BookRepository, IdentityRepository } from "@mediarr/domain";
 import type { OpenLibraryProvider } from "@mediarr/metadata";
+import { HttpRequestError } from "@mediarr/networking";
 import { buildApp } from "./app.js";
 import { resolveProviderBook } from "./services/bookAdd.js";
 import { createRuntime } from "./services/runtime.js";
@@ -94,6 +95,43 @@ for (const dialect of await testDialects()) {
         },
       };
     }
+
+    it("reuses catalogue hits during an outage but resolves current Work ownership again", async () => {
+      const f = await fixture();
+      try {
+        const hit = {
+          olid: "OL912345W", title: "Synthetic catalogue", authors: ["Fixture author"],
+          firstPublishYear: 2005, coverUrl: null, isbns: [], subjects: [], languages: [], editionCount: 1,
+        };
+        let calls = 0;
+        f.runtime.openLibrary = {
+          searchWorks: async () => {
+            if (++calls > 1) throw new HttpRequestError("unavailable", "https://example.invalid", 503);
+            return [hit];
+          },
+        } as unknown as OpenLibraryProvider;
+        const search = () => f.app.inject({
+          method: "GET",
+          url: "/api/v1/books/search?q=synthetic",
+          headers: { cookie: f.cookie },
+        });
+        const live = await search();
+        expect(live.json().results).toEqual([{ ...hit, identityState: "new", workId: null }]);
+        const { work: workId } = await f.seedWorkAlias("Fixture author", hit.title, hit.olid);
+        const before = await f.snapshot();
+        const fallback = await search();
+        expect(calls).toBe(2);
+        expect(fallback.statusCode).toBe(200);
+        expect(fallback.headers["x-mediarr-book-catalogue"]).toBe("cached");
+        expect(fallback.json()).toEqual({
+          configured: true, provider: "openlibrary",
+          results: [{ ...hit, identityState: "existing", workId }],
+        });
+        expect(await f.snapshot()).toEqual(before);
+      } finally {
+        await f.close();
+      }
+    });
 
     it("rolls back failed format creation completely and allows the same Add to be retried", async () => {
       const f = await fixture();

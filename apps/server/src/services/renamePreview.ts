@@ -823,11 +823,11 @@ export class RenamePreviewService {
     const roots = new Map((await this.#roots.list("movie")).map((root) => [root.id, root]));
     const aliases = await this.db
       .selectFrom("external_aliases")
-      .select(["provider", "value"])
+      .select(["provider", "namespace", "value"])
       .where("identity_id", "=", id)
       .execute();
     const imdbId = aliases.find((alias) => alias.provider === "imdb")?.value ?? null;
-    const tmdbId = aliases.find((alias) => alias.provider === "tmdb")?.value ?? null;
+    const tmdbId = aliases.find((alias) => alias.provider === "tmdb" && alias.namespace === "movie")?.value ?? null;
 
     const assets = movie.editions
       .flatMap((edition) => edition.files.map((file) => ({ edition, file })))

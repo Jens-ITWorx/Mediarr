@@ -72,7 +72,7 @@ export class ComicMetadataService {
     const report = await this.orchestrator.refresh(
       issueIdentityId,
       "comic",
-      { title: issue.title ?? issue.issue_identifier },
+      { title: issue.title ?? issue.issue_identifier, aliasNamespace: "comic-issue" },
       refreshConfigForDomain("comic"),
       priority
     );

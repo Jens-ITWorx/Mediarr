@@ -37,6 +37,9 @@ import { useObserveMode } from "../lib/observe-mode.js";
 import { t } from "../i18n/messages.js";
 import { PACK_SELECTION_LIMIT, selectAllPackCandidates } from "../lib/recovery-actions.js";
 import { candidateBindBlockedReason, filterRecoveryCandidates, type RecoveryStatusFilter } from "../lib/recovery-candidate-list.js";
+import { MovieImportIdentity } from "../components/MovieImportIdentity.js";
+import { SeriesFolderImport } from "../components/SeriesFolderImport.js";
+import { movieImportTmdbId, type MovieImportChoice } from "../lib/movie-import.js";
 
 type Domain = "movie" | "series";
 type CandidateStatus = "available" | "registered" | "review";
@@ -169,12 +172,12 @@ interface ReconstructionPreview {
   source: {
     rootId: string;
     relativePath: string;
-    nfoRelativePath?: string;
+    nfoRelativePath?: string | null;
     episodeNfoRelativePath?: string;
     seriesNfoRelativePath?: string;
   };
   mediaSha256: string;
-  nfoSha256?: string;
+  nfoSha256?: string | null;
   episodeNfoSha256?: string;
   seriesNfoSha256?: string;
   previewToken: string;
@@ -483,6 +486,8 @@ export function VideoRecoveryPage() {
   const [packCandidateIds, setPackCandidateIds] = useState<string[]>([]);
   const [representationProfileId, setRepresentationProfileId] = useState("");
   const [slotKey, setSlotKey] = useState("");
+  // Library import: the TMDB movie confirmed for a movie folder without an NFO
+  const [movieImportChoice, setMovieImportChoice] = useState<MovieImportChoice | null>(null);
   const [reviewedReconstruction, setReviewedReconstruction] =
     useState<ReconstructionPreview | null>(null);
   // OP110: a preview that a changed selection threw away says so, instead of silently vanishing
@@ -650,12 +655,17 @@ export function VideoRecoveryPage() {
   const reconstructionSelection = () => {
     if (!selectedCandidate || !representationProfileId || !slotKey)
       throw new Error(t("videoRecoveryPage.chooseAReconstructionCandidateRepresenta"));
+    const tmdbId =
+      selectedCandidate.domain === "movie"
+        ? movieImportTmdbId(movieImportChoice, selectedCandidate.id)
+        : null;
     return {
       rootId: selectedCandidate.rootId,
       relativePath: selectedCandidate.relativePath,
       candidateId: selectedCandidate.id,
       representationProfileId,
       slotKey,
+      ...(tmdbId ? { tmdbId } : {}),
     };
   };
   const reconstructionPackSelection = () => {
@@ -1110,6 +1120,21 @@ export function VideoRecoveryPage() {
                 </p>
               </div>
 
+              {workflow === "reconstruct" && selectedCandidate.domain === "movie" && (
+                <MovieImportIdentity
+                  candidate={selectedCandidate}
+                  chosen={
+                    movieImportTmdbId(movieImportChoice, selectedCandidate.id)
+                      ? movieImportChoice
+                      : null
+                  }
+                  onChoose={(choice) => {
+                    setMovieImportChoice(choice);
+                    setReviewedReconstruction(null);
+                  }}
+                />
+              )}
+
               {workflow === "reconstruct-pack" && (
                 <div className="grid gap-2">
                   <SectionLabel>{t("videoRecoveryPage.sameShowCandidatesSelect2")}</SectionLabel>
@@ -1457,6 +1482,8 @@ export function VideoRecoveryPage() {
           )}
         </Panel>
       </div>
+
+      <SeriesFolderImport roots={roots.data?.roots ?? []} planOnly={planOnly} />
     </div>
   );
 }

@@ -74,6 +74,44 @@ it("marks TVDB-only provider failure as a failed enrichment job while catalog mi
     await vi.waitFor(async () =>
       expect((await runtime.engine.get(fallback))?.status).toBe("succeeded")
     );
+    // A refused TVDB key finishes the job and raises one Attention item; a later answer clears it.
+    refresh.mockResolvedValue({
+      ...base,
+      providersFailed: [],
+      providersSkipped: [
+        { provider: "tmdb", reason: "no matching catalog entry" },
+        { provider: "tvdb", reason: "credential rejected" },
+      ],
+    });
+    const rejected = await runtime.engine.enqueue(
+      "library.enrich",
+      { identityId: "fixture4", kind: "series", title: "Fixture4", year: null },
+      { maxAttempts: 1 }
+    );
+    await vi.waitFor(async () =>
+      expect((await runtime.engine.get(rejected))?.status).toBe("succeeded")
+    );
+    const incident = () =>
+      ctx.handle.db
+        .selectFrom("attention_incidents")
+        .select(["state"])
+        .where("fingerprint", "=", "enrichment:credential-rejected:tvdb")
+        .executeTakeFirst();
+    expect((await incident())?.state).toBe("open");
+    refresh.mockResolvedValue({
+      ...base,
+      providersFailed: [],
+      providersSkipped: [{ provider: "tvdb", reason: "no matching catalog entry" }],
+    });
+    const recovered = await runtime.engine.enqueue(
+      "library.enrich",
+      { identityId: "fixture5", kind: "series", title: "Fixture5", year: null },
+      { maxAttempts: 1 }
+    );
+    await vi.waitFor(async () =>
+      expect((await runtime.engine.get(recovered))?.status).toBe("succeeded")
+    );
+    expect((await incident())?.state).not.toBe("open");
   } finally {
     refresh.mockRestore();
     await runtime.stop();

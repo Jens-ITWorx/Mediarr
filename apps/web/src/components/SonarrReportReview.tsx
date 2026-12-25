@@ -18,11 +18,14 @@ import { readSonarrHolds, SonarrReportHolds } from "./SonarrReportHolds.js";
 import { Button, ChoiceInput, SelectInput, TextInput } from "./ui/index.js";
 
 const route = "/migration/sonarr/links-rules";
-const actions = ["link", "retain", "rebind", "metadata"] as const;
+const actions = ["link", "retain", "rebind", "release", "accept", "detach", "metadata"] as const;
 const actionLabel = {
   link: "migrationPage.scopedSonarrProviderLinkPaths",
   retain: "migrationPage.scopedSonarrProviderRetainPaths",
   rebind: "migrationPage.scopedSonarrProviderRebindPaths",
+  release: "migrationPage.scopedSonarrProviderReleasePaths",
+  accept: "migrationPage.scopedSonarrProviderAcceptPaths",
+  detach: "migrationPage.scopedSonarrProviderDetachPaths",
   metadata: "migrationPage.scopedSonarrMetadataMode",
 } as const;
 
@@ -304,6 +307,7 @@ export function SonarrReportReview({ reportId, url, reasons, total, label }: {
               episodes: applied.episodesCreated, backup: applied.backup,
             })}
         {Boolean(applied.linksRebound) && " " + t("migrationPage.scopedSonarrProviderRebound", { count: applied.linksRebound ?? 0 })}
+        {Boolean(applied.decisionsRecorded) && " " + t("migrationPage.scopedSonarrProviderDecided", { count: applied.decisionsRecorded ?? 0 })}
       </p>}
     </section>
   );

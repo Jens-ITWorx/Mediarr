@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { FastifyInstance, InjectOptions } from "fastify";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "@mediarr/config";
 import { createSqliteTestDb, type TestDbContext } from "@mediarr/database/testing";
 import { Observatory } from "@mediarr/indexers";
@@ -12,6 +12,7 @@ import { buildApp } from "./app.js";
 import { createRuntime, type Runtime } from "./services/runtime.js";
 import { createIndexerServices } from "./routes/indexers.js";
 import { retestPausedIndexers } from "./services/indexerRetest.js";
+import * as preparedAccounts from "./services/preparedAccounts.js";
 
 let app: FastifyInstance;
 let ctx: TestDbContext;
@@ -94,6 +95,27 @@ describe("indexer configuration lifecycle", () => {
     })).statusCode).toBe(400);
   });
 
+  it("counts only enabled indexers with the same configured transport as replacements", async () => {
+    const add = async (protocol: string, releaseProtocol?: string) => {
+      const created = await api("POST", "/indexers", {
+        name: protocol, protocol, url: "https://indexer.example/api", releaseProtocol,
+      });
+      expect(created.statusCode, created.body).toBe(200);
+      return created.json().id as string;
+    };
+    const last = async (id: string) => (await api("GET", `/indexers/${id}/dependencies`)).json().lastOfItsKind;
+    const direct = await add("getcomics");
+    const torrent = await add("torznab");
+    const nzb = await add("newznab");
+    const rss = await add("rss", "usenet");
+    expect(await last(direct)).toBe(true);
+    expect(await last(torrent)).toBe(true);
+    expect(await last(nzb)).toBe(false);
+    expect(await last(rss)).toBe(false);
+    expect((await api("PUT", `/indexers/${rss}`, { enabled: false })).statusCode).toBe(200);
+    expect(await last(nzb)).toBe(true);
+  });
+
   it("persists an explicit RSS transport and keeps legacy RSS unknown until declared", async () => {
     const created = await api("POST", "/indexers", {
       name: "Legacy RSS", protocol: "rss", url: "https://rss.example/feed",
@@ -149,7 +171,10 @@ search:
     title:
       selector: title
 `;
-    const imported = await api("POST", "/indexers/definitions/import", { yaml });
+    // Published definitions leave the transport out: they describe torrent sites.
+    const imported = await api("POST", "/indexers/definitions/import", {
+      yaml: yaml.replace("type: public", "type: public\nprotocol: usenet"),
+    });
     expect(imported.json()).toMatchObject({ valid: true });
     const created = await api("POST", "/indexers", {
       name: "Definition", protocol: "definition", definitionId: "transport-fixture",
@@ -159,11 +184,11 @@ search:
     const listed = async () => ((await api("GET", "/indexers")).json() as {
       indexers: { id: string; releaseProtocol: string }[];
     }).indexers.find((row) => row.id === id)?.releaseProtocol;
-    expect(await listed()).toBe("unknown");
-    const declared = await api("POST", "/indexers/definitions/import", {
-      yaml: yaml.replace("type: public", "type: public\nprotocol: torrent"),
-    });
+    expect(await listed()).toBe("usenet");
+    const dependency = async () => (await api("GET", `/indexers/${id}/dependencies`)).json().lastOfItsKind;
+    const declared = await api("POST", "/indexers/definitions/import", { yaml });
     expect(declared.json()).toMatchObject({ valid: true });
+    expect(await dependency()).toBe(true);
     expect(await listed()).toBe("torrent");
 
     expect((await api("POST", `/indexers/${id}/test`)).json()).toMatchObject({
@@ -192,6 +217,119 @@ search:
     } })).toEqual({ retested: [] });
     await observatory.recordSearch(id, { ok: true, durationMs: 1, resultCount: 1 });
     expect(await observatory.health(id)).toMatchObject({ results24h: 1 });
+  });
+  it("offers what a definition asks for, stores it per setting and never returns a secret", async () => {
+    const imported = await api("POST", "/indexers/definitions/import", { yaml: `id: accountSite-1
+name: Account site
+type: private
+links: [https://one.example/, https://two.example/]
+caps: { modes: { search: [q] } }
+settings:
+  - { name: username, type: text, label: Username }
+  - { name: password, type: password, label: Password }
+  - { name: pin, type: password, label: Pin code }
+  - { name: note, type: info, label: Note, default: Read me }
+  - { name: sort, type: select, label: Sort, default: added, options: { added: Date, seeders: Seeders } }
+login:
+  path: login.php
+  method: form
+  inputs: { user: "{{ .Config.username }}", pass: "{{ .Config.password }}" }
+search:
+  paths: [{ path: browse }]
+  rows: { selector: tr }
+  fields:
+    title: { selector: a }
+` });
+    expect(imported.json()).toMatchObject({ valid: true });
+
+    // a proxied indexer becomes a direct one in place, keeping its limits
+    const created = await api("POST", "/indexers", {
+      name: "Account site", protocol: "torznab", url: "https://proxy.example/7/api", apiKey: "proxy-secret", queryLimitPerDay: 40,
+    });
+    const { id } = created.json() as { id: string };
+    const saved = await api("PUT", `/indexers/${id}`, {
+      protocol: "definition", definitionId: "accountSite-1", url: "https://one.example/", apiKey: null,
+      definitionSettings: { username: "ann", password: "first-password", pin: "4711", sort: "seeders" },
+    });
+    expect(saved.statusCode).toBe(200);
+    const settings = async () => (await api("GET", `/indexers/definitions/accountSite-1/settings?indexerId=${id}`));
+    const shown = await settings();
+    expect(shown.json()).toMatchObject({
+      links: ["https://one.example/", "https://two.example/"], login: "form", prepared: [],
+      settings: [
+        { name: "username", type: "text", stored: true, value: "ann" },
+        { name: "password", type: "password", stored: true, value: null },
+        { name: "pin", type: "password", stored: true, value: null },
+        { name: "sort", type: "select", default: "added", stored: true, value: "seeders", options: { added: "Date", seeders: "Seeders" } },
+      ],
+    });
+    expect(shown.body).not.toMatch(/first-password|4711/);
+    const row = async () => ctx.handle.db.selectFrom("indexers").selectAll().where("id", "=", id).executeTakeFirstOrThrow();
+    expect(await row()).toMatchObject({ protocol: "definition", api_key: null, query_limit_per_day: 40 });
+
+    // changing one setting keeps the others; null clears one
+    expect((await api("PUT", `/indexers/${id}`, { definitionSettings: { sort: null, username: "bea" } })).statusCode).toBe(200);
+    expect(JSON.parse((await row()).settings)).toMatchObject({ username: "bea", password: expect.anything(), pin: expect.anything() });
+    expect(JSON.parse((await row()).settings)).not.toHaveProperty("sort");
+    expect((await settings()).json().settings.at(-1)).toMatchObject({ name: "sort", stored: false, value: null });
+
+    // Mediarr's own reserved settings cannot be reached this way
+    expect((await api("PUT", `/indexers/${id}`, { definitionSettings: { mediarrWebsiteUrl: "https://x.example" } })).statusCode).toBe(400);
+    expect((await api("GET", "/indexers/definitions/none/settings")).statusCode).toBe(404);
+  });
+  it("takes the account prepared on the server for the old address, never showing it", async () => {
+    await api("POST", "/indexers/definitions/import", { yaml: `id: prepared-site
+name: Prepared site
+type: private
+links: [https://prepared.example/]
+caps: { modes: { search: [q] } }
+settings:
+  - { name: username, type: text }
+  - { name: password, type: password }
+  - { name: sort, type: select, default: added, options: { added: Date } }
+search:
+  paths: [{ path: browse }]
+  rows: { selector: tr }
+  fields:
+    title: { selector: a }
+` });
+    const relayed = async (name: string, number: number) => (await api("POST", "/indexers", {
+      name, protocol: "torznab", url: `http://prowlarr.example:9696/${number}/api`, apiKey: "prowlarr-secret",
+    })).json().id as string;
+    const site = await relayed("Prepared site", 4), usenet = await relayed("Usenet site", 5), other = await relayed("Other", 6);
+    const row = (id: string) => ctx.handle.db.selectFrom("indexers").selectAll().where("id", "=", id).executeTakeFirstOrThrow();
+    const toSite = { protocol: "definition", definitionId: "prepared-site", url: "https://prepared.example/", preparedAccount: true };
+    expect((await api("PUT", `/indexers/${site}`, toSite)).statusCode).toBe(409);
+
+    const prepared = preparedAccounts.parsePreparedAccounts(Buffer.from(JSON.stringify({ accounts: [
+      { kind: "indexer", url: "http://prowlarr.example:9696/4/api", settings: { username: "ann", password: "site-password", sort: "3", unknown: "x" } },
+      { kind: "indexer", url: "http://prowlarr.example:9696/5/api", settings: { apiKey: "usenet-key" } },
+    ] })))!;
+    const reader = vi.spyOn(preparedAccounts, "preparedAccount").mockImplementation(async (kind, url) =>
+      prepared.accounts.find((account) => account.kind === kind && account.url === url) ?? null);
+    const used = vi.spyOn(preparedAccounts, "markPreparedAccountUsed").mockResolvedValue();
+    try {
+      const asked = await api("GET", `/indexers/definitions/prepared-site/settings?indexerId=${site}`);
+      expect(asked.json().prepared).toEqual(["username", "password"]);
+      expect(asked.body).not.toMatch(/site-password|ann/);
+      const saved = await api("PUT", `/indexers/${site}`, toSite);
+      expect(saved.statusCode, saved.body).toBe(200);
+      // choices keep their own value, and Prowlarr's key does not travel to the site
+      expect(await row(site)).toMatchObject({ protocol: "definition", api_key: null });
+      expect(JSON.parse((await row(site)).settings)).toEqual({ username: "ann", password: "site-password" });
+
+      expect((await api("PUT", `/indexers/${usenet}`, { protocol: "newznab", url: "https://usenet.example/api", preparedAccount: true })).statusCode).toBe(200);
+      expect(await row(usenet)).toMatchObject({ protocol: "newznab", url: "https://usenet.example/api", api_key: "usenet-key" });
+      expect(used).toHaveBeenCalledTimes(2);
+      expect((await api("PUT", `/indexers/${other}`, { preparedAccount: true })).statusCode).toBe(409);
+    } finally {
+      reader.mockRestore();
+      used.mockRestore();
+    }
+    const parse = (accounts: unknown) => preparedAccounts.parsePreparedAccounts(Buffer.from(JSON.stringify({ accounts })));
+    expect(parse([{ kind: "indexer", url: "file:///x", settings: { a: "b" } }])).toBeNull();
+    expect(parse([{ kind: "indexer", url: "http://a/1/api", settings: { mediarrWebsiteUrl: "b" } }])).toBeNull();
+    expect(parse([{ kind: "slskd", url: "http://a", settings: { apiKey: "b" } }, { kind: "slskd", url: "http://a/", settings: { apiKey: "b" } }])).toBeNull();
   });
   it("reports corrupt RSS settings as an error without exposing stored values", async () => {
     const created = await api("POST", "/indexers", {

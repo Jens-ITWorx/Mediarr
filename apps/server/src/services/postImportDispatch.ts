@@ -97,3 +97,42 @@ export async function dispatchPostImport(
     return { dispatched: true };
   });
 }
+
+/** The still-present files among an import's placed paths (a direct import's own result). */
+export async function presentImportedPaths(db: Db, paths: readonly string[]): Promise<string[]> {
+  const unique = [...new Set(paths)].filter((file) => typeof file === "string" && file.length > 0 &&
+    file.length <= 8192 && path.isAbsolute(file) && !file.includes("\0"));
+  return unique.length ? presentPaths(db, unique) : [];
+}
+
+/**
+ * Post-import dispatch for an import that does not run through a grab (podcast episode, periodical
+ * issue, creator media): the same child jobs and delivery intents, committed with a durable receipt
+ * keyed on the importing job, so a retry of that job never duplicates delivered work.
+ */
+export async function dispatchDirectPostImport(
+  ctx: JobContext, engine: JobEngine, source: { resourceRef: string; actorUserId?: string | null }, plan: PostImportPlan
+): Promise<{ dispatched: boolean }> {
+  if (!ctx.withActiveTransaction) throw new Error("Post-import dispatch requires a current execution transaction");
+  return ctx.withActiveTransaction(async (trx) => {
+    const key = `post-import.dispatched:job:${ctx.jobId}`;
+    const previous = await trx.selectFrom("app_settings").select("value").where("key", "=", key).executeTakeFirst();
+    if (previous) return { dispatched: false };
+    const deliveries = new Outbox(trx);
+    for (const step of plan.steps) {
+      if (step.kind === "job") {
+        await engine.enqueueInTransaction(trx, step.type, step.payload, {
+          ...(step.priority === undefined ? {} : { priority: step.priority }),
+          resourceRef: source.resourceRef,
+          actorUserId: source.actorUserId ?? null,
+          correlationId: ctx.correlationId,
+          parentJobId: ctx.jobId,
+        });
+      } else await deliveries.enqueue(step.topic, step.payload);
+    }
+    await trx.insertInto("app_settings").values({
+      key, value: JSON.stringify({ version: 1, resourceRef: source.resourceRef }), updated_at: nowIso(),
+    }).execute();
+    return { dispatched: true };
+  });
+}

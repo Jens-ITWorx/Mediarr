@@ -1,7 +1,7 @@
 /** Shared structural request validation; domain authority remains in server services. */
 import { z } from "zod";
 
-export const protocolSchema = z.enum(["torznab", "newznab", "rss", "definition"]);
+export const protocolSchema = z.enum(["torznab", "newznab", "rss", "definition", "getcomics"]);
 
 export const releaseProtocolSchema = z.enum(["torrent", "usenet"]);
 
@@ -36,6 +36,12 @@ export const proxyInputSchema = z.discriminatedUnion("kind", [
 export const indexerDomainSchema = z.enum(["movie", "series", "music", "audiobook", "book", "comic"]);
 export const disabledDomainsSchema = z.array(indexerDomainSchema).max(6);
 
+/** The settings an indexer definition asks for (sign-in, sort order); null clears one again. */
+export const definitionSettingsSchema = z.record(
+  z.string().regex(/^[A-Za-z0-9_-]{1,100}$/).refine((name) => !/^mediarr/i.test(name), "reserved setting name"),
+  z.string().max(8000).nullable()
+);
+
 export const indexerInputSchema = z.object({
   name: z.string().trim().min(1).max(120),
   protocol: protocolSchema,
@@ -48,6 +54,7 @@ export const indexerInputSchema = z.object({
   disabledDomains: disabledDomainsSchema.default([]),
   definitionId: z.string().trim().min(1).optional(),
   settings: settingsSchema.default({}),
+  definitionSettings: definitionSettingsSchema.optional(),
   requestTimeoutMs: requestTimeoutMsSchema.optional(),
   requestDelayMs: z.number().int().positive().optional(),
   rateLimitPerHour: z.number().int().positive().optional(),
@@ -73,6 +80,10 @@ export const indexerUpdateSchema = z.object({
   disabledDomains: disabledDomainsSchema.optional(),
   definitionId: z.string().trim().min(1).nullable().optional(),
   settings: settingsSchema.optional(),
+  /** Changes only the named definition settings; every other stored setting stays. */
+  definitionSettings: definitionSettingsSchema.optional(),
+  /** Take the account an administrator prepared on the server for this indexer's current address. */
+  preparedAccount: z.literal(true).optional(),
   requestTimeoutMs: requestTimeoutMsSchema.nullable().optional(),
   requestDelayMs: nullablePositiveInt.optional(),
   rateLimitPerHour: nullablePositiveInt.optional(),
@@ -93,6 +104,10 @@ export const deleteIndexersDefinitionsByIdParamsSchema = z.object({
   id: z.string().min(1).max(200),
 });
 
+export const getIndexersDefinitionsByIdSettingsQuerySchema = z.object({
+  indexerId: z.string().min(1).max(200).optional(),
+});
+
 export const postIndexersDefinitionsFetchBodySchema = z.object({
   url: z
     .string()
@@ -107,6 +122,25 @@ export const postIndexersDefinitionsImportBodySchema = z.object({
 });
 
 export const postIndexersByIdTestParamsSchema = z.object({ id: z.string() });
+
+/**
+ * "Test this definition": one real search against the operator's own site, either an existing
+ * indexer that uses the definition (its proxy, budget and timeout apply) or a URL plus settings.
+ */
+export const postIndexersDefinitionsByIdTestBodySchema = z
+  .object({
+    indexerId: z.string().min(1).max(200).optional(),
+    url: z.string().url().max(2000).regex(/^https?:\/\//).optional(),
+    settings: z.record(z.string().max(100), z.string().max(4000)).optional(),
+    q: z.string().trim().max(200).optional(),
+  })
+  .strict()
+  .refine((body) => (body.indexerId === undefined) !== (body.url === undefined), {
+    message: "give either indexerId or url",
+  })
+  .refine((body) => body.indexerId === undefined || body.settings === undefined, {
+    message: "settings come from the indexer when indexerId is given",
+  });
 
 export const postIndexersTestAllBodySchema = z
   .object({ concurrency: z.number().int().min(1).max(8).default(3) })

@@ -90,7 +90,8 @@ export function registerComicInfoCheckRoutes(app: FastifyInstance, db: Db, runti
       .executeTakeFirst();
     if (!issue) throw new AppError(ErrorCode.NOT_FOUND, "Issue not found", 404);
     if (!issue.path || issue.missing_since !== null) return { state: "noFile" };
-    if (issue.detected_archive_format !== "cbz" && !/\.cbz$/i.test(issue.path)) return { state: "notZip" };
+    if (!["cbz", "cbr"].includes(issue.detected_archive_format ?? "") && !/\.cb[zr]$/i.test(issue.path))
+      return { state: "notZip" };
     const roots: RegisteredRoot[] = runtime.workbench
       .roots()
       .filter((root) => root.kind === "library" && root.domain === "comic");

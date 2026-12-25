@@ -308,7 +308,7 @@ function WantedWorkspace() {
           description={subtitleNoticeText(targets.data.noticeCode) ?? t("subtitlesPage.empty.description")}
           action={
             subtitleNoticeNeedsProfile(targets.data.noticeCode) ? (
-              <Link to="/subtitles" hash="profiles" className="inline-flex min-h-11 items-center rounded-control bg-accent px-3 font-medium text-on-accent md:min-h-8">
+              <Link to="/subtitles" hash="profiles" className="inline-flex min-h-11 items-center cut-corner rounded-control bg-accent px-3 font-medium text-on-accent md:min-h-8">
                 {t("subtitleNotice.createProfile")}
               </Link>
             ) : undefined
@@ -320,13 +320,17 @@ function WantedWorkspace() {
 }
 
 export function SubtitlesPage() {
-  const hash = useRouterState({ select: (state) => state.location.hash });
+  // The router already points at the next page while this one is still on screen. Without its own
+  // path check, the correction below would pull every departing visitor back to this page.
+  const hash = useRouterState({
+    select: ({ location }) => (location.pathname.replace(/\/+$/, "") === "/subtitles" ? location.hash : null),
+  });
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const activeTab = tabFromHash(hash);
+  const activeTab = tabFromHash(hash ?? "");
 
   useEffect(() => {
-    if (!TABS.some((tab) => tab.id === hash.replace(/^#/, "")))
+    if (hash !== null && !TABS.some((tab) => tab.id === hash.replace(/^#/, "")))
       void navigate({ to: "/subtitles", hash: "wanted", replace: true });
   }, [hash, navigate]);
 

@@ -1,9 +1,15 @@
 import { evaluateSubtitleCoverage } from "./coverage.js";
+import { TAG_PROFILE_SETTING, parseTagProfileSetting, subtitleTagMatch } from "./tag-profile.js";
 import { randomUUID } from "node:crypto";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import type { Db, SubtitleArtifactsTable } from "@mediarr/database";
-import { nowIso, resolveSubtitleProfileId, type SubtitleDefaultDomain } from "@mediarr/database";
+import {
+  nowIso,
+  resolveSubtitleProfileId,
+  subtitleAssignmentRef,
+  type SubtitleDefaultDomain,
+} from "@mediarr/database";
 import {
   classifySidecar,
   isBitmapSubtitleCodec,
@@ -35,7 +41,7 @@ const SIBLING_MEDIA_EXTENSIONS = new Set([
 export interface EffectiveSubtitleProfile {
   enabled: boolean;
   profile: LanguageProfile;
-  /** The domain default is unreadable or names a deleted profile; it is reported, never replaced. */
+  /** A configured profile cannot safely be resolved. Never substitute another language. */
   invalidDefault?: true;
 }
 
@@ -218,9 +224,11 @@ export class SubtitleInventory {
   /**
    * R3 representation policy lookup. File ownership is durable through the realized representation
    * mappings. We resolve the CURRENT profile for that item/series and then the canonical slot key.
-   * ST072: the profile follows the shared order slot `subtitleProfileId` → domain default → the
-   * caller's fallback (the first language profile). A slot profile that no longer exists continues
-   * down that order rather than silently disabling all subtitles. A domain default that is
+   * ST072: the profile follows the order per-item assignment (the series' for an episode) → slot →
+   * title tag → foreign audio → domain default → the caller's fallback (the first language
+   * profile). A slot with subtitles switched off stays off: the assignment only picks the profile.
+   * A slot profile or assignment that no longer exists continues down that order rather than
+   * silently disabling all subtitles. A domain default that is
    * unreadable or points at a deleted profile is NOT replaced: the file reports `invalidDefault`
    * and gets no wanted entries until the operator repairs the default. Unmapped files keep the
    * caller's fallback.
@@ -241,6 +249,7 @@ export class SubtitleInventory {
       .select([
         "movie_representations.slot_key as slot_key",
         "movies.representation_profile_id as profile_id",
+        "movies.identity_id as item_id",
       ])
       .where("movie_representation_files.file_asset_id", "=", mediaFileAssetId)
       .executeTakeFirst();
@@ -248,10 +257,12 @@ export class SubtitleInventory {
     let domain: SubtitleDefaultDomain;
     let slotKey: string;
     let assignedProfileId: string | null;
+    let resourceRef: string;
     if (movie) {
       domain = "movie";
       slotKey = movie.slot_key;
       assignedProfileId = movie.profile_id;
+      resourceRef = subtitleAssignmentRef("movie", movie.item_id);
     } else {
       const episode = await this.db
         .selectFrom("episode_representation_files")
@@ -269,19 +280,24 @@ export class SubtitleInventory {
         .select([
           "episode_representations.slot_key as slot_key",
           "series.representation_profile_id as profile_id",
+          "series.identity_id as item_id",
         ])
         .where("episode_representation_files.file_asset_id", "=", mediaFileAssetId)
         .executeTakeFirst();
-      if (!episode)
+      if (!episode) {
+        const legacy = await this.#legacyOwner(mediaFileAssetId);
         return this.#withDefault(
-          await this.#legacyDomain(mediaFileAssetId),
+          legacy?.domain ?? null,
           null,
           fallback,
-          mediaFileAssetId
+          mediaFileAssetId,
+          legacy?.resourceRef
         );
+      }
       domain = "series";
       slotKey = episode.slot_key;
       assignedProfileId = episode.profile_id;
+      resourceRef = subtitleAssignmentRef("series", episode.item_id);
     }
 
     const profileRow = assignedProfileId
@@ -296,13 +312,14 @@ export class SubtitleInventory {
           .where("domain", "=", domain)
           .where("is_default", "=", 1)
           .executeTakeFirst();
-    if (!profileRow) return this.#withDefault(domain, null, fallback, mediaFileAssetId);
+    if (!profileRow)
+      return this.#withDefault(domain, null, fallback, mediaFileAssetId, resourceRef);
 
     let slots: StoredRepresentationSlot[] = [];
     try {
       slots = JSON.parse(profileRow.slots) as StoredRepresentationSlot[];
     } catch {
-      return this.#withDefault(domain, null, fallback, mediaFileAssetId);
+      return this.#withDefault(domain, null, fallback, mediaFileAssetId, resourceRef);
     }
     const lifecycle = slots.find((slot) => slot.key === slotKey)?.lifecycle;
     if (lifecycle?.subtitlesEnabled === false) return { enabled: false, profile: fallback };
@@ -310,28 +327,42 @@ export class SubtitleInventory {
       domain,
       lifecycle?.subtitleProfileId ?? null,
       fallback,
-      mediaFileAssetId
+      mediaFileAssetId,
+      resourceRef
     );
   }
 
-  /** Legacy (pre-representation) mappings still prove the domain, so the domain default applies. */
-  async #legacyDomain(mediaFileAssetId: string): Promise<SubtitleDefaultDomain | null> {
-    if (
-      await this.db
-        .selectFrom("movie_edition_files")
-        .select("file_asset_id")
-        .where("file_asset_id", "=", mediaFileAssetId)
-        .executeTakeFirst()
-    )
-      return "movie";
-    if (
-      await this.db
-        .selectFrom("episode_file_mappings")
-        .select("file_asset_id")
-        .where("file_asset_id", "=", mediaFileAssetId)
-        .executeTakeFirst()
-    )
-      return "series";
+  /**
+   * Legacy (pre-representation) mappings still prove the domain, so the domain default applies,
+   * and the owning movie or series, so its per-item assignment applies. A file mapped to both a
+   * movie and an episode keeps the movie domain but no owner: no assignment is guessed.
+   */
+  async #legacyOwner(
+    mediaFileAssetId: string
+  ): Promise<{ domain: SubtitleDefaultDomain; resourceRef?: string } | null> {
+    const movie = await this.db
+      .selectFrom("movie_edition_files")
+      .leftJoin("movie_editions", "movie_editions.id", "movie_edition_files.edition_id")
+      .select("movie_editions.movie_identity_id as item_id")
+      .where("movie_edition_files.file_asset_id", "=", mediaFileAssetId)
+      .executeTakeFirst();
+    const episode = await this.db
+      .selectFrom("episode_file_mappings")
+      .leftJoin("episodes", "episodes.identity_id", "episode_file_mappings.episode_identity_id")
+      .select("episodes.series_identity_id as item_id")
+      .where("episode_file_mappings.file_asset_id", "=", mediaFileAssetId)
+      .executeTakeFirst();
+    if (movie && episode) return { domain: "movie" };
+    if (movie)
+      return {
+        domain: "movie",
+        ...(movie.item_id ? { resourceRef: subtitleAssignmentRef("movie", movie.item_id) } : {}),
+      };
+    if (episode)
+      return {
+        domain: "series",
+        ...(episode.item_id ? { resourceRef: subtitleAssignmentRef("series", episode.item_id) } : {}),
+      };
     return null;
   }
 
@@ -340,19 +371,47 @@ export class SubtitleInventory {
     domain: SubtitleDefaultDomain | null,
     slotProfileId: string | null,
     fallback: LanguageProfile,
-    mediaFileAssetId?: string
+    mediaFileAssetId?: string,
+    resourceRef?: string
   ): Promise<EffectiveSubtitleProfile> {
-    let resolution = await resolveSubtitleProfileId(this.db, { domain, slotProfileId });
+    let resolution = await resolveSubtitleProfileId(this.db, {
+      domain,
+      slotProfileId,
+      resourceRef: resourceRef ?? null,
+    });
+    if (resolution.source === "item") {
+      const item = await this.#loadProfile(resolution.profileId);
+      if (item) return { enabled: true, profile: item };
+      resolution = await resolveSubtitleProfileId(this.db, { domain, slotProfileId });
+    }
     if (resolution.source === "slot") {
       const slot = await this.#loadProfile(resolution.profileId);
       if (slot) return { enabled: true, profile: slot };
       resolution = await resolveSubtitleProfileId(this.db, { domain, slotProfileId: null });
     }
-    // FE021 (opt-in): below an explicit slot profile, a file whose audio is entirely outside
-    // Dutch/English uses the configured profile. Setting absent = this block changes nothing.
     if (mediaFileAssetId && domain) {
-      const foreign = await this.#foreignAudioProfile(mediaFileAssetId);
-      if (foreign) return { enabled: true, profile: foreign };
+      const settings = await this.db
+        .selectFrom("app_settings")
+        .select(["key", "value"])
+        .where("key", "in", [TAG_PROFILE_SETTING, FOREIGN_AUDIO_SETTING])
+        .execute();
+      const tag = settings.find((row) => row.key === TAG_PROFILE_SETTING);
+      if (tag) {
+        const rule = parseTagProfileSetting(tag.value);
+        const match = rule ? await subtitleTagMatch(this.db, mediaFileAssetId, rule.tagId) : "unsafe";
+        if (match !== "none") {
+          const profile = rule && match === "match" ? await this.#loadProfile(rule.profileId) : null;
+          return profile
+            ? { enabled: true, profile }
+            : { enabled: false, profile: fallback, invalidDefault: true };
+        }
+      }
+      // FE021: only files whose recorded audio is entirely outside Dutch/English.
+      const foreignId = settings.find((row) => row.key === FOREIGN_AUDIO_SETTING)?.value;
+      if (foreignId) {
+        const foreign = await this.#foreignAudioProfile(mediaFileAssetId, foreignId);
+        if (foreign) return { enabled: true, profile: foreign };
+      }
     }
     if (resolution.source === "domain-invalid")
       return { enabled: false, profile: fallback, invalidDefault: true };
@@ -365,13 +424,7 @@ export class SubtitleInventory {
     return { enabled: true, profile: fallback };
   }
 
-  async #foreignAudioProfile(mediaFileAssetId: string): Promise<LanguageProfile | null> {
-    const setting = await this.db
-      .selectFrom("app_settings")
-      .select("value")
-      .where("key", "=", FOREIGN_AUDIO_SETTING)
-      .executeTakeFirst();
-    if (!setting?.value) return null;
+  async #foreignAudioProfile(mediaFileAssetId: string, profileId: string): Promise<LanguageProfile | null> {
     const asset = await this.db
       .selectFrom("file_assets")
       .select("media_info")
@@ -380,7 +433,7 @@ export class SubtitleInventory {
     const languages = recordedAudioLanguages(asset?.media_info);
     if (!languages || !foreignAudioOnly(languages)) return null;
     // a deleted profile disables the rule (the normal order applies), never a guess
-    return this.#loadProfile(setting.value);
+    return this.#loadProfile(profileId);
   }
 
   async #loadProfile(id: string): Promise<LanguageProfile | null> {

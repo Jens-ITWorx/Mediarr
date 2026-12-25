@@ -1244,7 +1244,9 @@ export async function verifiedCrossDeviceMove(
     // S3/S6 — the copy streams a SHA-256 of every byte it reads (replacing the separate pre-copy
     // hash); the placed object is read back in full and must match that digest.
     let receipt: CopyReceipt | undefined;
+    // A move across filesystems keeps owner, group, permissions and times like a rename would.
     await copyToPartial(sourcePath, targetPath, {
+      preserveMetadata: true,
       ...(options.signal ? { signal: options.signal } : {}),
       onComplete: (value) => {
         receipt = value;
@@ -1415,7 +1417,11 @@ export function partialPathFor(targetPath: string): string {
 }
 
 export interface CopyToPartialOptions {
-  /** Reviewed relocations keep source permissions/times on the exclusive output descriptor. */
+  /**
+   * Keep the source's owner, group, permissions and times on the exclusive output descriptor, so a
+   * copy across filesystems looks like a rename. Owner and group follow what the process may set;
+   * the receipt says what was kept.
+   */
   preserveMetadata?: boolean;
   /** Root-bound creation is Linux-only; never follow mutable parents after the caller's guard. */
   targetContainment?: TargetContainmentEvidence;
@@ -1439,6 +1445,41 @@ export interface CopyReceipt {
   source: ContentFence;
   /** the synced partial as created by the exclusive open */
   partial: ContentFence;
+  /**
+   * With preserveMetadata: whether the source's owner and group were kept. "group-only" and
+   * "not-permitted" mean the process lacked the right to set them (not root, not a member); the
+   * copy then carries the process's own owner. Absent without preserveMetadata and on Windows.
+   */
+  owner?: OwnerPreservation;
+}
+
+export type OwnerPreservation = "kept" | "group-only" | "not-permitted";
+
+/**
+ * Sets the source's owner and group on the copy before its permissions (chown clears set-id bits).
+ * A process that may not give a file away still keeps the group when it belongs to it.
+ */
+export async function preserveOwnerOnHandle(
+  output: Pick<FileHandle, "chown">,
+  source: { uid: bigint | number; gid: bigint | number }
+): Promise<OwnerPreservation> {
+  const uid = Number(source.uid);
+  const gid = Number(source.gid);
+  const denied = (error: unknown) =>
+    ["EPERM", "EACCES", "EINVAL"].includes((error as NodeJS.ErrnoException).code ?? "");
+  try {
+    await output.chown(uid, gid);
+    return "kept";
+  } catch (error) {
+    if (!denied(error)) throw error;
+  }
+  try {
+    await output.chown(-1, gid);
+    return "group-only";
+  } catch (error) {
+    if (!denied(error)) throw error;
+    return "not-permitted";
+  }
 }
 
 /**
@@ -1571,7 +1612,9 @@ export async function copyToPartial(
     )
       throw new Error("Copy source changed during descriptor reads");
     options.signal?.throwIfAborted();
+    let owner: OwnerPreservation | undefined;
     if (options.preserveMetadata) {
+      if (process.platform !== "win32") owner = await preserveOwnerOnHandle(output, before);
       await output.chmod(Number(before.mode & 0o7777n));
       await output.utimes(Number(before.atimeNs) / 1e9, Number(before.mtimeNs) / 1e9);
     }
@@ -1588,6 +1631,7 @@ export async function copyToPartial(
       sha256: digest.digest("hex"),
       source: fenceOf(before),
       partial: { ...fenceOf(completeStats), type: "file" },
+      ...(owner ? { owner } : {}),
     });
     copied = true;
     return partial;

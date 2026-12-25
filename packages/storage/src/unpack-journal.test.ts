@@ -1,9 +1,12 @@
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import AdmZip from "adm-zip";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { nowIso } from "@mediarr/database";
 import { testDialects, type TestDbContext } from "@mediarr/database/testing";
+import { testWriteAuthorizer } from "./testing.js";
+import { cleanupPreparedImport, prepareImportOutput } from "./unpack.js";
 import { UnpackOperationJournal } from "./unpack-journal.js";
 
 for (const dialect of await testDialects()) {
@@ -118,6 +121,82 @@ for (const dialect of await testDialects()) {
       });
       await first.progress(1, 80);
       await expect(second.reserve(60, outB)).resolves.toBeUndefined();
+    });
+
+    it("reuses the grab's own finished stage after an interruption between unpack and import", async () => {
+      const downloads = path.join(root, "downloads");
+      await fsp.mkdir(downloads);
+      const zip = new AdmZip();
+      zip.addFile("Movie.Release/Movie.Release.mkv", Buffer.from("media-truth"));
+      zip.writeZip(path.join(downloads, "Movie.Release.zip"));
+      await grab("grab-deploy", downloads);
+      const prepare = () =>
+        prepareImportOutput(downloads, {
+          stagingRoot: staging,
+          authorizeWrite: testWriteAuthorizer(),
+          minFreeBytes: 0,
+          reservation: () =>
+            UnpackOperationJournal.begin(ctx.handle.db, {
+              grabId: "grab-deploy",
+              sourcePath: downloads,
+              stagingRoot: staging,
+              dialect: dialect.name,
+              minFreeBytes: 0,
+            }),
+        });
+      const first = await prepare();
+      // a deploy stops the import job here: no cleanup, no release, the row stays staged
+      const second = await prepare();
+      expect(second.outputPath).toBe(first.outputPath);
+      expect(second.extractedFiles).toEqual(first.extractedFiles);
+      expect(second.archives).toEqual(first.archives);
+      expect(await fsp.readdir(staging)).toEqual([path.basename(first.outputPath)]);
+      const staged = await ctx.handle.db
+        .selectFrom("unpack_operations")
+        .select(["status", "released_at"])
+        .where("grab_id", "=", "grab-deploy")
+        .executeTakeFirstOrThrow();
+      expect(staged).toEqual({ status: "staged", released_at: null });
+      await cleanupPreparedImport(second, testWriteAuthorizer());
+      const released = await ctx.handle.db
+        .selectFrom("unpack_operations")
+        .select(["status", "released_at"])
+        .where("grab_id", "=", "grab-deploy")
+        .executeTakeFirstOrThrow();
+      expect(released.status).toBe("imported");
+      expect(released.released_at).not.toBeNull();
+    });
+
+    it("keeps a damaged prior stage for review instead of reusing it", async () => {
+      const downloads = path.join(root, "downloads-damaged");
+      await fsp.mkdir(downloads);
+      const zip = new AdmZip();
+      zip.addFile("movie.mkv", Buffer.from("movie"));
+      zip.writeZip(path.join(downloads, "movie.zip"));
+      await grab("grab-damaged", downloads);
+      const prepare = () =>
+        prepareImportOutput(downloads, {
+          stagingRoot: staging,
+          authorizeWrite: testWriteAuthorizer(),
+          minFreeBytes: 0,
+          reservation: () =>
+            UnpackOperationJournal.begin(ctx.handle.db, {
+              grabId: "grab-damaged",
+              sourcePath: downloads,
+              stagingRoot: staging,
+              dialect: dialect.name,
+              minFreeBytes: 0,
+            }),
+        });
+      const first = await prepare();
+      await fsp.rm(first.extractedFiles[0]!);
+      await expect(prepare()).rejects.toMatchObject({ code: "EXTRACTION_FAILED" });
+      const row = await ctx.handle.db
+        .selectFrom("unpack_operations")
+        .select(["status"])
+        .where("grab_id", "=", "grab-damaged")
+        .executeTakeFirstOrThrow();
+      expect(row.status).toBe("needs_review");
     });
 
     it("fails closed on a live prior owner or changed source identity", async () => {

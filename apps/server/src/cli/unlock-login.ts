@@ -1,7 +1,9 @@
 /**
  * Operator recovery (audit D14): clear the cross-address login lock of one account.
  *
- *   docker exec -u <PUID>:<PGID> mediarr ./node_modules/.bin/tsx src/cli/unlock-login.ts <username>
+ *   docker exec -u <PUID>:<PGID> mediarr node src/cli/unlock-login.js <username>
+ *
+ * (From a source checkout: `pnpm --filter @mediarr/server exec tsx src/cli/unlock-login.ts <username>`.)
  *
  * A distributed password spray (20 failures from any mix of addresses) locks an account for the
  * lockout window. The owner can still sign in from an address without failures of its own; this
@@ -20,7 +22,7 @@ export async function unlockLogin(db: Db, username: string): Promise<boolean> {
 async function main(argv: string[]): Promise<number> {
   const username = argv[0]?.trim();
   if (!username || argv.length !== 1) {
-    console.error("usage: tsx src/cli/unlock-login.ts <username>");
+    console.error("usage: node src/cli/unlock-login.js <username>");
     return 2;
   }
   const handle = createDb(loadConfig());

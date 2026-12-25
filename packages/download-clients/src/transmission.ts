@@ -17,6 +17,8 @@ import {
   type FilePriorityUpdate,
   type NormalizedJobState,
   type SeedPolicyUpdate,
+  type SeedGoal,
+  type SeedHandoffResult,
 } from "./types.js";
 import { infohashFromMagnet, infohashFromTorrentFile } from "./infohash.js";
 
@@ -428,6 +430,28 @@ export class TransmissionAdapter implements DownloadClientAdapter {
       seedRatioLimit: policy.stopRatio,
       seedRatioMode: 1,
     });
+  }
+
+  async applySeedGoal(
+    cap: EffectCapability,
+    config: ClientConfig,
+    externalId: string,
+    goal: SeedGoal
+  ): Promise<SeedHandoffResult> {
+    assertCapability(cap, "EXTERNAL_MUTATION", "download.setSeedPolicy");
+    if (goal.minRatio != null && !(goal.minRatio > 0)) throw new Error("seed ratio goal must be greater than 0");
+    if (goal.minSeedTimeSeconds != null && !(goal.minSeedTimeSeconds > 0))
+      throw new Error("seed time goal must be greater than 0");
+    // Transmission has a per-torrent ratio limit but no seed-time limit. A pure ratio goal stops at
+    // the ratio (mode 1); any time goal lifts the ratio limit (mode 2 = unlimited) so the torrent
+    // keeps seeding until Mediarr's cleanup gate sees the time met. The idle limit is always lifted
+    // so a global idle stop cannot end seeding early.
+    const ratioOnly = goal.minRatio != null && goal.minSeedTimeSeconds == null;
+    const native: Record<string, number> = ratioOnly
+      ? { seedRatioLimit: goal.minRatio!, seedRatioMode: 1, seedIdleMode: 2 }
+      : { seedRatioMode: 2, seedIdleMode: 2 };
+    await this.#call(config, "torrent-set", { ids: [externalId], ...native });
+    return { enforcement: ratioOnly ? "stops-at-goal" : "keeps-seeding", native };
   }
 
   async getTrackers(config: ClientConfig, externalId: string): Promise<ClientTracker[]> {

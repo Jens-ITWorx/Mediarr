@@ -4,7 +4,12 @@ import path from "node:path";
 import type { Db } from "@mediarr/database";
 import { nowIso, sql } from "@mediarr/database";
 import { freeBytes } from "./fsops.js";
-import { GeneralUnpackError, type UnpackReservation } from "./unpack.js";
+import {
+  GeneralUnpackError,
+  type PreparedImportOutput,
+  type ResumedUnpackStage,
+  type UnpackReservation,
+} from "./unpack.js";
 
 interface BeginUnpackInput {
   grabId: string;
@@ -22,13 +27,16 @@ interface BeginUnpackInput {
  */
 export class UnpackOperationJournal implements UnpackReservation {
   readonly #id: string;
+  readonly resumedStage?: ResumedUnpackStage;
 
   private constructor(
     private readonly db: Db,
     private readonly input: BeginUnpackInput,
-    id: string
+    id: string,
+    resumedStage?: ResumedUnpackStage
   ) {
     this.#id = id;
+    if (resumedStage) this.resumedStage = resumedStage;
   }
 
   static async begin(db: Db, input: BeginUnpackInput): Promise<UnpackOperationJournal> {
@@ -63,6 +71,12 @@ export class UnpackOperationJournal implements UnpackReservation {
           `prior unpack operation requires reconciliation: ${existing.staging_path ?? existing.error ?? "unknown staging state"}`,
           "EXTRACTION_FAILED"
         );
+      }
+      if (existing.released_at == null && existing.status === "staged") {
+        // The same grab was interrupted after its stage completed (a deploy between unpack and
+        // import). The source is unchanged, so its own finished stage is reused when still intact.
+        const resumed = await intactStage(existing, input);
+        if (resumed) return new UnpackOperationJournal(db, input, existing.id, resumed);
       }
       if (existing.released_at == null && existing.status !== "failed") {
         // A prior worker may have left staging output. Never create a second stage or guess whether
@@ -270,6 +284,41 @@ export class UnpackOperationJournal implements UnpackReservation {
       .where("released_at", "is", null)
       .execute();
   }
+}
+
+/** The recorded stage, only when it is inside the staging root and every staged file is present. */
+async function intactStage(
+  row: { staging_path: string | null; manifest: string | null; extracted_bytes: number },
+  input: BeginUnpackInput
+): Promise<ResumedUnpackStage | null> {
+  if (!row.staging_path || !row.manifest) return null;
+  const stagingPath = path.resolve(row.staging_path);
+  if (!stagingPath.startsWith(path.resolve(input.stagingRoot) + path.sep)) return null;
+  if (!(await fsp.lstat(stagingPath).catch(() => null))?.isDirectory()) return null;
+  let manifest: {
+    sourcePath?: unknown;
+    archives?: PreparedImportOutput["archives"];
+    extractedFiles?: unknown;
+  };
+  try {
+    manifest = JSON.parse(row.manifest) as typeof manifest;
+  } catch {
+    return null;
+  }
+  if (manifest.sourcePath !== input.sourcePath || !Array.isArray(manifest.archives)) return null;
+  const files = manifest.extractedFiles;
+  if (!Array.isArray(files) || files.some((file) => typeof file !== "string")) return null;
+  for (const file of files as string[]) {
+    if (!path.resolve(file).startsWith(stagingPath + path.sep)) return null;
+    const stat = await fsp.lstat(file).catch(() => null);
+    if (!stat?.isFile()) return null;
+  }
+  return {
+    stagingPath: row.staging_path,
+    archives: manifest.archives,
+    extractedFiles: files as string[],
+    extractedBytes: Number(row.extracted_bytes),
+  };
 }
 
 async function sourceIdentityFor(sourcePath: string): Promise<Record<string, string | number>> {

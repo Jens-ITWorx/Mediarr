@@ -4,6 +4,12 @@ import { summarizeArrConnections } from "./connect.js";
 const field = (name: string, value: unknown) => ({ name, value });
 
 describe("donor Connect summary", () => {
+  it("recognizes Lidarr release imports without a track upgrade", () => {
+    expect(summarizeArrConnections([
+      { implementation: "PlexServer", onReleaseImport: true, fields: [field("host", "plex")] },
+    ])).toMatchObject([{ kind: "plex", onImport: true }]);
+  });
+
   it("keeps kind, host and the import trigger, and never a token, path or query", () => {
     const summary = summarizeArrConnections([
       { name: "Plex", implementation: "PlexServer", onDownload: true, onUpgrade: true,

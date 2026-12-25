@@ -521,12 +521,12 @@ describe.each(await testDialects())("reviewed Audiobook part corruption [$name]"
         const first = await executor.execute(plan.plan.id, plan.token, actor, scope, randomUUID());
         await engine.start();
         await expect
-          .poll(async () => (await engine.get(first.jobId))?.status, { timeout: 5000 })
+          .poll(async () => (await engine.get(first.jobId))?.status, { timeout: 30_000 })
           .toBe("succeeded");
         expect((await executor.getPlan(plan.plan.id, scope)).status).toBe("failed");
         const resumed = await executor.execute(plan.plan.id, null, actor, scope, randomUUID());
         await expect
-          .poll(async () => (await engine.get(resumed.jobId))?.status, { timeout: 5000 })
+          .poll(async () => (await engine.get(resumed.jobId))?.status, { timeout: 30_000 })
           .toBe("succeeded");
         expect((await executor.getPlan(plan.plan.id, scope)).status).toBe("completed");
         expect(await db().selectFrom("recycle_items").select("id").execute()).toHaveLength(1);

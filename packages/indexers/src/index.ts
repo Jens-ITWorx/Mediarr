@@ -1,6 +1,7 @@
 export * from "./types.js";
 export * from "./torznab.js";
 export * from "./rss.js";
+export * from "./getcomics.js";
 export * from "./policies.js";
 export * from "./observatory.js";
 export * from "./dedupe.js";

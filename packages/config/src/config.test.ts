@@ -97,6 +97,13 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...base, MEDIARR_MEDIA_ROOTS_READ_ONLY: "yes" })).toThrow();
   });
 
+  it.each(["replace-with-a-new-random-value-of-at-least-32-characters", " ".repeat(32), "short".padEnd(32)])(
+    "refuses an unchanged example or whitespace-padded short bootstrap token %#",
+    (token) => {
+      expect(() => loadConfig({ ...base, MEDIARR_BOOTSTRAP_TOKEN: token })).toThrow(ConfigError);
+    }
+  );
+
   it("accepts an empty bootstrap token after setup while rejecting short configured tokens", () => {
     expect(loadConfig({ ...base, MEDIARR_BOOTSTRAP_TOKEN: "" }).bootstrapToken).toBeNull();
     expect(() => loadConfig({ ...base, MEDIARR_BOOTSTRAP_TOKEN: "too-short" })).toThrow();

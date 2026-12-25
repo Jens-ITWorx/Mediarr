@@ -10,6 +10,15 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { authorizeAction, requireAdmin } from "../plugins/auth.js";
 import { createMusicArtistLinkService } from "../services/musicArtistLink.js";
+import {
+  MUSIC_FOLLOW_TYPES_KEY,
+  isArtistFollowed,
+  musicFollowTypesSchema,
+  readMusicFollowTypes,
+  setArtistFollowed,
+} from "../services/musicFollow.js";
+import { AppError, ErrorCode } from "@mediarr/contracts";
+import { nowIso } from "@mediarr/database";
 import type { Runtime } from "../services/runtime.js";
 import { searchArtworkUrl } from "./artwork.js";
 
@@ -49,7 +58,12 @@ export function registerMusicCatalogRoutes(app: FastifyInstance, db: Db, runtime
   app.get(
     "/music/artists/:id/catalog/status",
     { schema: { params, tags: ["music"] } },
-    async (req) => runtime.musicCatalog.status((req.params as { id: string }).id)
+    async (req) => {
+      const id = (req.params as { id: string }).id;
+      const status = await runtime.musicCatalog.status(id);
+      // Lidarr "monitor new items" rides along, so the artist page needs no extra request.
+      return { ...status, followed: await isArtistFollowed(db, id) };
+    }
   );
   app.get(
     "/music/artists/:id/catalog",
@@ -75,6 +89,45 @@ export function registerMusicCatalogRoutes(app: FastifyInstance, db: Db, runtime
           ),
         })),
       };
+    }
+  );
+  /** Lidarr "monitor new items": add new release groups of this artist automatically. */
+  app.put(
+    "/music/artists/:id/follow",
+    { schema: { params, body: z.object({ followed: z.boolean() }).strict(), tags: ["music"] } },
+    async (req) => {
+      requireAdmin(req);
+      const { id } = req.params as { id: string };
+      const { followed } = req.body as { followed: boolean };
+      if (!(await db.selectFrom("artists").select("identity_id").where("identity_id", "=", id).executeTakeFirst()))
+        throw new AppError(ErrorCode.NOT_FOUND, "Artist not found", 404);
+      await setArtistFollowed(db, id, followed);
+      // The first scan after following is the baseline that later scans are compared with.
+      let baseline: "started" | "unavailable" | null = null;
+      if (followed)
+        baseline = await runtime.musicCatalog.start(id).then(
+          () => "started" as const,
+          () => "unavailable" as const
+        );
+      return { followed, baseline };
+    }
+  );
+  app.get("/music/follow/release-types", { schema: { tags: ["music"] } }, async () =>
+    readMusicFollowTypes(db)
+  );
+  app.put(
+    "/music/follow/release-types",
+    { schema: { body: musicFollowTypesSchema, tags: ["music"] } },
+    async (req) => {
+      requireAdmin(req);
+      const types = musicFollowTypesSchema.parse(req.body);
+      const value = JSON.stringify(types);
+      await db
+        .insertInto("app_settings")
+        .values({ key: MUSIC_FOLLOW_TYPES_KEY, value, updated_at: nowIso() })
+        .onConflict((oc) => oc.column("key").doUpdateSet({ value, updated_at: nowIso() }))
+        .execute();
+      return types;
     }
   );
   app.post(

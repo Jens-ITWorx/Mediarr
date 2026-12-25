@@ -45,7 +45,7 @@ function ScopedBars({
       </p>
     );
   return (
-    <section className="mt-4 rounded-panel border border-rule bg-raised p-4" aria-labelledby="shadow-bars-heading">
+    <section className="mt-4 border-t border-rule py-4" aria-labelledby="shadow-bars-heading">
       <SectionLabel as="h2">
         <span id="shadow-bars-heading">{t("vima.shadowBars.heading", { days: summary.data.windowDays })}</span>
       </SectionLabel>

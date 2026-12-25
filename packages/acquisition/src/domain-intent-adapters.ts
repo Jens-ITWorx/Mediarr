@@ -26,6 +26,7 @@ import {
   type AudiobookDelayBinding,
 } from "./audiobook-delay-binding.js";
 import type { OrchestratorDeps, AcquisitionOrchestrator, AcquireResult } from "./orchestrator.js";
+import { albumIdOf } from "./music-album.js";
 
 type AcquireOptions = NonNullable<Parameters<AcquisitionOrchestrator["acquire"]>[2]>;
 type DurableSlot = NonNullable<Parameters<AcquisitionOrchestrator["grab"]>[6]>;
@@ -109,6 +110,17 @@ export class AcquisitionIntentAdapters {
         grab: commonGrab,
         checkGrab,
         category: () => "adult",
+      },
+    });
+    this.#registry.register({
+      declaration: getDomain("music"),
+      resourceKinds: ["album"],
+      ports: {
+        acquire: commonAcquire,
+        grab: commonGrab,
+        // re-read right before dispatch: an album completed or unmonitored mid-search is not sent
+        checkGrab: (ref) => this.albumStillWanted(ref),
+        category: () => "music",
       },
     });
     this.#registry.register({
@@ -417,6 +429,11 @@ export class AcquisitionIntentAdapters {
       return { denied: true, audioIntent: undefined, bookIntent: undefined };
     }
     return { denied: false, audioIntent: undefined, bookIntent };
+  }
+  private async albumStillWanted(resourceRef: string) {
+    const albumId = albumIdOf(resourceRef);
+    if (!albumId || !this.deps.musicAlbum) return false;
+    return (await this.deps.musicAlbum.wanted(albumId))?.status === "missing";
   }
   private async comicStillWanted(resourceRef: string) {
     if (!resourceRef.startsWith("comic-issue:")) return true;

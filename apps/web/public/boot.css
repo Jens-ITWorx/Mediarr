@@ -1,0 +1,199 @@
+/*
+ * The first thing Mediarr shows, before any script has run: the mark draws itself station by station
+ * (Wanted, Choice, Download, Import, Subtitles), then keeps a request travelling along the chain until
+ * the app takes over. Plain CSS in its own file: the server's CSP allows no inline style. The face "Jost Variable" arrives with the app stylesheet.
+ */
+
+.boot {
+  --boot-canvas: #071315;
+  --boot-ink: #eef1ec;
+  --boot-quiet: #8fa3a0;
+  --boot-line: #eef1ec;
+  --boot-station: #f0bd66;
+  --boot-rule: #1d3236;
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  background: var(--boot-canvas);
+  color: var(--boot-ink);
+  font-family: "Jost Variable", ui-sans-serif, system-ui, sans-serif;
+  transition:
+    opacity 260ms cubic-bezier(0.2, 0, 0, 1),
+    visibility 0s linear 260ms;
+}
+@media (prefers-color-scheme: light) {
+  .boot {
+    --boot-canvas: #eff4f2;
+    --boot-ink: #141a24;
+    --boot-quiet: #4d5d5f;
+    --boot-line: #141a24;
+    --boot-station: #795a1f;
+    --boot-rule: #c9d4d2;
+  }
+}
+.boot[data-done] {
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+.boot-figure {
+  display: grid;
+  justify-items: center;
+  gap: 1.25rem;
+  margin: 0;
+  transition: transform 260ms cubic-bezier(0.2, 0, 0, 1);
+}
+.boot[data-done] .boot-figure {
+  transform: scale(1.04);
+}
+/* The words leave at once: only the mark fades, so no half-transparent text is ever on screen. */
+.boot[data-done] .boot-name,
+.boot[data-done] .boot-status {
+  visibility: hidden;
+  animation: none;
+}
+.boot-mark {
+  width: 7.5rem;
+  height: auto;
+  overflow: visible;
+}
+.boot-mark polyline {
+  fill: none;
+  stroke: var(--boot-line);
+  stroke-width: 3.2;
+  stroke-linejoin: round;
+  stroke-dasharray: 220;
+  stroke-dashoffset: 220;
+  animation: boot-draw 900ms cubic-bezier(0.4, 0, 0.2, 1) 120ms forwards;
+}
+.boot-mark path {
+  fill: var(--boot-station);
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: scale(0);
+  animation:
+    boot-station 360ms cubic-bezier(0.34, 1.4, 0.64, 1) forwards,
+    boot-travel 2400ms cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+/* each corner lights as the line reaches it, then the request keeps walking the chain */
+.boot-mark path:nth-of-type(1) {
+  animation-delay: 120ms, 1500ms;
+}
+.boot-mark path:nth-of-type(2) {
+  animation-delay: 330ms, 1740ms;
+}
+.boot-mark path:nth-of-type(3) {
+  animation-delay: 540ms, 1980ms;
+}
+.boot-mark path:nth-of-type(4) {
+  animation-delay: 750ms, 2220ms;
+}
+.boot-mark path:nth-of-type(5) {
+  animation-delay: 960ms, 2460ms;
+}
+.boot-name {
+  margin: 0;
+  font-size: 2rem;
+  font-weight: 400;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  opacity: 0;
+  animation: boot-rise 600ms cubic-bezier(0.2, 0, 0, 1) 500ms forwards;
+}
+.boot-status {
+  display: grid;
+  justify-items: center;
+  gap: 0.75rem;
+  min-height: 5.5rem;
+  max-width: min(22rem, calc(100vw - 3rem));
+  margin: 0;
+  color: var(--boot-quiet);
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-size: 0.9375rem;
+  line-height: 1.45;
+  text-align: center;
+}
+.boot-status p {
+  margin: 0;
+}
+.boot-status p:empty {
+  visibility: hidden;
+}
+.boot-status button {
+  min-height: 2.75rem;
+  padding: 0 1.25rem;
+  border: 1px solid var(--boot-rule);
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--boot-ink);
+  font: inherit;
+  cursor: pointer;
+}
+.boot-status button:hover {
+  border-color: var(--boot-quiet);
+}
+.boot-status button:focus-visible {
+  outline: 2px solid var(--boot-station);
+  outline-offset: 2px;
+}
+.boot-status button[hidden] {
+  display: none;
+}
+.boot[data-state="failed"] .boot-mark path {
+  animation: none;
+  scale: 1;
+  transform: scale(1);
+  opacity: 0.35;
+}
+
+@keyframes boot-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes boot-station {
+  to {
+    transform: scale(1);
+  }
+}
+/* one station at a time swells, like a request moving down the chain */
+@keyframes boot-travel {
+  0%,
+  22%,
+  100% {
+    scale: 1;
+  }
+  9% {
+    scale: 1.32;
+  }
+}
+@keyframes boot-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .boot,
+  .boot-figure {
+    transition-duration: 120ms;
+  }
+  .boot[data-done] .boot-figure {
+    transform: none;
+  }
+  .boot-mark polyline,
+  .boot-mark path,
+  .boot-name {
+    animation: none;
+    stroke-dashoffset: 0;
+    transform: none;
+    opacity: 1;
+  }
+}

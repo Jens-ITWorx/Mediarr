@@ -228,7 +228,7 @@ accepted. If that is not possible, clear the account lock from the host (per-add
 sessions are untouched):
 
 ```bash
-docker exec -u <PUID>:<PGID> mediarr ./node_modules/.bin/tsx src/cli/unlock-login.ts <username>
+docker exec -u <PUID>:<PGID> mediarr node src/cli/unlock-login.js <username>
 ```
 
 ## Backups & disaster recovery

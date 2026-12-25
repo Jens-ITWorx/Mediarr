@@ -65,22 +65,25 @@ const issues = [
   },
 ];
 
-function renderPage(observe: boolean, reviewedMissing = false): string {
+function renderPage(observe: boolean, reviewedMissing = false, extraWanted = 0): string {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
   client.setQueryData(["session"], { user: { id: "admin-id", role: "admin" } });
   client.setQueryData(["operations-observe"], { observe });
+  const extraIssues = Array.from({ length: extraWanted }, (_, index) => ({
+    ...issues[2]!, identityId: `wanted-${index + 4}`, issueIdentifier: String(index + 4),
+  }));
   client.setQueryData(["comics", "series", "series-1"], {
-    series,
-    issues: issues.map((issue) =>
+    series: { ...series, total_issues: series.total_issues + extraWanted },
+    issues: [...issues, ...extraIssues].map((issue) =>
       issue.identityId === "missing-2" ? { ...issue, wanted: reviewedMissing } : issue
     ),
   });
   client.setQueryData(["comics", "wanted", "series-1"], {
     wanted: reviewedMissing
       ? [{ identityId: "missing-2" }, { identityId: "wanted-3" }]
-      : [{ identityId: "wanted-3" }],
+      : [{ identityId: "wanted-3" }, ...extraIssues],
   });
 
   return renderToStaticMarkup(
@@ -93,6 +96,14 @@ function wantedBatchButton(html: string): string | undefined {
 }
 
 describe("comic issue availability evidence", () => {
+  it("offers navigation past 25 without increasing the number of automatic requests per click", () => {
+    const html = renderPage(false, false, 25);
+    expect(html).toContain("1–25 of 26");
+    expect(html).toMatch(/<button[^>]* disabled=""[^>]*>Previous<\/button>/);
+    expect(html).toMatch(/<button(?![^>]* disabled="")[^>]*>Next<\/button>/);
+    expect(html).toContain("Automatic search wanted (25)");
+    expect(renderPage(false, false, 24)).not.toContain("1–25 of 25");
+  });
   it("counts only registered issues and keeps recorded-missing separate from Wanted", () => {
     const html = renderPage(false);
 

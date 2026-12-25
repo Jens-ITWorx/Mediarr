@@ -6,6 +6,7 @@ import { useWorkerOrder } from "../lib/use-worker-order.js";
 import type { OrderStep } from "../lib/worker-order.js";
 import { artistHitFacts } from "../lib/artist-hit-facts.js";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { MusicAlbumLink } from "../components/MusicAlbumLink.js";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSession, mixedReadScope, isCurrentMixedReadScope } from "../auth.js";
 import { api, ApiRequestError } from "../lib/api.js";
@@ -699,7 +700,12 @@ export function MusicLibraryPage() {
                         </td>
                       )}
                       <td className="py-2 pr-3">
-                        <span className="font-medium">{album.title}</span>
+                        <MusicAlbumLink
+                          artistId={album.artistId}
+                          className="font-medium text-ink outline-none hover:text-accent focus-visible:ring-2 focus-visible:ring-accent"
+                        >
+                          <span className="font-medium">{album.title}</span>
+                        </MusicAlbumLink>
                         {isIncompleteAlbum(album) && (
                           <span className="block text-meta text-warning">
                             {t("musicLibraryPage.tracksPresent", { present: album.presentTrackCount, total: album.trackCount })}
@@ -736,9 +742,13 @@ export function MusicLibraryPage() {
           <div>
             <PosterGrid dense={dense} minCardWidth={170}>
               {data.albums.map((album) => (
+                <MusicAlbumLink
+                  key={album.identityId}
+                  artistId={album.artistId}
+                  className="rounded-panel outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
                 <PosterCard
                   aspect="square"
-                  key={album.identityId}
                   title={album.title}
                   subtitle={[
                     album.artistName,
@@ -757,6 +767,7 @@ export function MusicLibraryPage() {
                     </div>
                   }
                 />
+                </MusicAlbumLink>
               ))}
             </PosterGrid>
             <MusicPagination

@@ -294,7 +294,8 @@ export type AudioPreviewRunner = (
   demuxer: Demuxer,
   signal: AbortSignal
 ) => Promise<Buffer>;
-export const nativeAudioPreview: AudioPreviewRunner = async (source, demuxer, signal) => {
+// Reserve the WAV prefix while joining ffmpeg output so the response owns one buffer.
+const nativeWav: AudioPreviewRunner = async (source, demuxer, signal) => {
   signal.throwIfAborted();
   if (process.platform !== "linux")
     unavailable("Native descriptor-bound audio preview requires the supported Linux runtime.", 503);
@@ -306,7 +307,7 @@ export const nativeAudioPreview: AudioPreviewRunner = async (source, demuxer, si
     });
     let size = 0,
       failed = false;
-    const chunks: Buffer[] = [];
+    const chunks: Buffer[] = [Buffer.alloc(44)];
     const stop = () => {
       failed = true;
       child.kill("SIGKILL");
@@ -336,14 +337,21 @@ export const nativeAudioPreview: AudioPreviewRunner = async (source, demuxer, si
             503
           )
         );
-      else resolve(Buffer.concat(chunks));
+      else resolve(Buffer.concat(chunks, 44 + size));
     });
   });
 };
+export const nativeAudioPreview: AudioPreviewRunner = async (source, demuxer, signal) =>
+  (await nativeWav(source, demuxer, signal)).subarray(44);
+
 export function audioPreviewWav(pcm: Buffer) {
+  return finishWav(pcm);
+}
+
+function finishWav(pcm: Buffer, reserved?: Buffer) {
   if (!pcm.length || pcm.length > MAX_PCM || pcm.length % BLOCK)
     unavailable("The decoded preview exceeded its sample budget.", 503);
-  const header = Buffer.alloc(44);
+  const header = reserved ?? Buffer.alloc(44 + pcm.length);
   header.write("RIFF", 0);
   header.writeUInt32LE(36 + pcm.length, 4);
   header.write("WAVEfmt ", 8);
@@ -356,7 +364,8 @@ export function audioPreviewWav(pcm: Buffer) {
   header.writeUInt16LE(16, 34);
   header.write("data", 36);
   header.writeUInt32LE(pcm.length, 40);
-  return Buffer.concat([header, pcm]);
+  if (!reserved) pcm.copy(header, 44);
+  return header;
 }
 function measuredDuration(state: Snapshot, actual: Physical): number | null {
   try {
@@ -416,7 +425,8 @@ export async function renderAudioPreview(
     await prove(db, state, target.kind, roots, before);
     signal.throwIfAborted();
     const demuxer = await audioPreviewDemuxer(source),
-      pcm = await runner(source, demuxer, signal);
+      reserved = runner === nativeAudioPreview ? await nativeWav(source, demuxer, signal) : undefined,
+      pcm = reserved ? reserved.subarray(44) : await runner(source, demuxer, signal);
     signal.throwIfAborted();
     if (
       !equal(before, await physical(source)) ||
@@ -433,7 +443,7 @@ export async function renderAudioPreview(
       unavailable("Registered preview scope changed.");
     signal.throwIfAborted();
     return {
-      body: audioPreviewWav(pcm),
+      body: finishWav(pcm, reserved),
       durationSeconds: pcm.length / (RATE * BLOCK),
       sourceDurationSeconds: measuredDuration(current, before),
     };

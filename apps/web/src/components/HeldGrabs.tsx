@@ -61,7 +61,7 @@ export function HeldGrabs({
   if (holds.length === 0) return null;
   const blocked = !isAdmin || observe.isPending || observe.isError || observe.data?.observe === true;
   return (
-    <section aria-label={t("st041.region")} className="mt-4 rounded-panel border border-warning/60 bg-warning/5 p-3 text-ui">
+    <section aria-label={t("st041.region")} className="mt-4 border-y border-rule py-3 text-ui">
       <ul className="grid gap-2">
         {holds.map((hold) => (
           <li key={hold.id} className="flex min-w-0 flex-wrap items-center gap-2">
@@ -100,6 +100,26 @@ export function HeldGrabs({
           {message.text}
         </p>
       ) : null}
+    </section>
+  );
+}
+
+/** The titles behind the chain's Choice number, on that station's own page. */
+export function WaitingChoices() {
+  const session = useSession();
+  const holds = useQuery({
+    queryKey: ["acquisition-holds"],
+    queryFn: async () => readHeldAcquisitions((await api<{ holds: unknown }>("/acquisition/holds")).holds),
+    enabled: session.data?.user.role === "admin",
+    refetchInterval: 60_000,
+  });
+  if (holds.isError)
+    return <p role="alert" className="mt-4 text-ui text-danger">{t("st041.listError", { message: holds.error.message })}</p>;
+  if (!holds.data?.length) return null;
+  return (
+    <section className="mb-6" aria-labelledby="waiting-choices">
+      <h2 id="waiting-choices" className="text-body text-ink">{t("chain.waitingTitle")}</h2>
+      <HeldGrabs holds={holds.data} showTitles onChanged={() => holds.refetch()} />
     </section>
   );
 }

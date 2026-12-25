@@ -10,6 +10,8 @@ export interface SeriesTmdbAliasReceipt {
   seasonDifferences: { season: number; local: number; provider: number; localBeyondProviderCount: number }[];
   fileLinkCount: number;
   linkedOutsideProviderCount: number;
+  /** Episodes without a file that only the current entry has; applying stops searching for them. */
+  strayEpisodeCount: number;
   queuedJobCount: number;
   canApply: boolean;
   blockedReason: string | null;
@@ -28,7 +30,7 @@ export function readSeriesTmdbAliasReceipt(value: unknown, seriesId: string): Se
   if (r.seriesId !== seriesId || !id(r.currentTmdbId) || !id(r.proposedTmdbId) || !id(r.tvdbId) ||
     r.currentTmdbId === r.proposedTmdbId || !text(r.localTitle) || !year(r.localYear) || !text(r.providerTitle) ||
     !year(r.providerYear) || !count(r.fileLinkCount) || !count(r.linkedOutsideProviderCount) ||
-    !count(r.queuedJobCount) || typeof r.canApply !== "boolean" ||
+    !count(r.strayEpisodeCount) || !count(r.queuedJobCount) || typeof r.canApply !== "boolean" ||
     !(r.blockedReason === null || text(r.blockedReason)) || r.canApply !== (r.linkedOutsideProviderCount === 0) ||
     typeof r.evidenceRevision !== "string" || !/^[a-f0-9]{64}$/.test(r.evidenceRevision) ||
     !Array.isArray(r.seasonDifferences) || r.seasonDifferences.length > 500)

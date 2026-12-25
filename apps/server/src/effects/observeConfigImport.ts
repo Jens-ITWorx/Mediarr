@@ -6,7 +6,7 @@
  * keeps deny-all on. With the import refused there, the only way to refresh it was to switch Observe
  * off, which makes every side effect live at once. The owner chose to allow the import itself.
  *
- * A reviewed operation writes Mediarr's own configuration or one recovery snapshot under
+ * A reviewed operation writes Mediarr's own configuration, a cutover review receipt or one recovery snapshot under
  * its data directory. It starts no job and makes no native or media changes. A path
  * preparation may read the queue and local folders to verify the proposed configuration.
  * The effects that later consume the configuration remain under the same guard.
@@ -24,10 +24,16 @@ export const PREPARE_DELUGE_VIDEO_LABELS = "download-client.prepare-deluge-video
 export const PREPARE_DELUGE_REPLACEMENT = "download-client.prepare-deluge-replacement";
 export const PREPARE_EMPTY_MOVIE_ROOT = "library.prepare-empty-movie-root";
 export const PROWLARR_CREDENTIALS_APPLY = "migration.prowlarr.credentials.apply";
+export const PROWLARR_TAKEOVER_APPLY = "migration.prowlarr.takeover";
 export const REGISTRATION_ROOT_APPLY = "migration.registration-root.apply";
 export const DAILY_SERVICES_APPLY = "migration.daily-services.apply";
+export const REVIEW_DELUGE_REJECTION = "operations.attention.resolve-deluge-rejection";
 
 export const DENY_ALL_CONFIG_IMPORT_INVENTORY: readonly DenyAllConfigImportExemption[] = [
+  {
+    op: REVIEW_DELUGE_REJECTION,
+    rationale: "record a current administrator's explicit review of a terminal Deluge URL rejection before cutover, changing only the stale incident and its receipt",
+  },
   {
     op: DAILY_SERVICES_APPLY,
     rationale: "stage the first Plex, subtitle and ntfy settings after a verified snapshot; no remote requests, media processing or delivery jobs",
@@ -43,6 +49,10 @@ export const DENY_ALL_CONFIG_IMPORT_INVENTORY: readonly DenyAllConfigImportExemp
   {
     op: PROWLARR_CREDENTIALS_APPLY,
     rationale: "refresh only the connection credentials of existing, verified Prowlarr feeds without adding feeds, jobs or media mutations",
+  },
+  {
+    op: PROWLARR_TAKEOVER_APPLY,
+    rationale: "add only the reviewed Prowlarr feeds Mediarr is missing as Prowlarr proxy indexers in Mediarr's own table, after re-reading Prowlarr read-only; nothing changes in Prowlarr and no job or search starts",
   },
   {
     op: PREPARE_DOWNLOAD_PATH_MAPPINGS,

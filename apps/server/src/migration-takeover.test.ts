@@ -64,7 +64,7 @@ async function fixture(sourceApp = "radarr", validateClient = async () => workin
       ...source,
       id: configurationId,
       mode: "apply",
-      plan: "{}",
+      plan: JSON.stringify({ connections: [] }),
       result: JSON.stringify({ failed: [], created: 1 }),
     })
     .execute();
@@ -127,7 +127,7 @@ async function fixture(sourceApp = "radarr", validateClient = async () => workin
     .execute();
   const backup = await createBackup(db, config);
   const drill = await restoreDrill(config, backup.name);
-  expect(drill.ok).toBe(true);
+  expect(drill.ok, drill.detail).toBe(true);
   recordRestoreDrill(config, backup.name, drill);
   const evidence: TakeoverEvidence = {
     configurationReportIds: [configurationId],
@@ -139,6 +139,42 @@ async function fixture(sourceApp = "radarr", validateClient = async () => workin
 }
 
 describe("migration takeover control", () => {
+  it("holds Full when a donor media server update is missing or unknown", async () => {
+    const f = await fixture();
+    const setPlan = async (plan: object) => f.db.updateTable("migration_reports")
+      .set({ plan: JSON.stringify(plan) }).where("id", "=", f.configurationId).execute();
+    await setPlan({});
+    expect((await f.service.preview("full", f.evidence)).blockers).toContain(
+      "Refresh donor configuration imports to check media server updates before Full takeover");
+    await setPlan({ connections: [{ kind: "plex", host: "plex.fixture:32400", onImport: true }] });
+    expect((await f.service.preview("full", f.evidence)).blockers).toContain(
+      "Configure and test the matching media server integrations before Full takeover");
+  });
+
+  it("rechecks the library before Full and rejects changed credentials during the final check", async () => {
+    const f = await fixture();
+    const now = nowIso();
+    await f.db.updateTable("migration_reports").set({ plan: JSON.stringify({
+      connections: [{ kind: "plex", host: "plex.fixture:32400", onImport: true }],
+    }) }).where("id", "=", f.configurationId).execute();
+    const url = "http://plex.fixture:32400";
+    await f.db.insertInto("integrations").values({
+      id: randomUUID(), kind: "plex", enabled: 1, name: "fixture", settings: JSON.stringify({ url }),
+      updated_at: now, created_at: now, last_health: null, last_health_at: null,
+    }).execute();
+    let checks = 0;
+    const service = new MigrationTakeoverService(f.db, f.config, async () => workingPaths, async () => {
+      if (++checks === 2) await f.db.updateTable("integrations")
+        .set({ settings: JSON.stringify({ url, token: "changed" }) }).execute();
+      return true;
+    });
+    const preview = await service.preview("full", f.evidence);
+    expect(preview.blockers).toEqual([]);
+    await expect(service.transition(preview.reportId, 1, "review")).rejects.toThrow(/media server/);
+    expect(checks).toBe(2);
+    expect((await service.state()).mode).toBe("shadow");
+  });
+
   it("requires complete versioned Sonarr episode identity evidence in Full and source readiness", async () => {
     const f = await fixture("sonarr");
     const read = (id: string) => f.db
@@ -336,8 +372,15 @@ describe("migration takeover control", () => {
     await expect(f.service.transition(preview.reportId, 1, "foreign")).rejects.toThrow(/donor-owned|unadopted/);
     await f.db.updateTable("download_client_observed_jobs").set({ ownership: "mediarr", grab_id: "owned" })
       .where("id", "=", "client:live").execute();
+    await f.db.insertInto("source_links").values({
+      id: "11111111-1111-4111-8111-111111111111", app: "radarr", location: "http://radarr:7878",
+      api_key: "enc:v1:sealed", created_at: observedAt, updated_at: observedAt,
+      last_run_at: null, last_status: null, last_detail: null,
+    }).execute();
     const full = await f.service.transition(preview.reportId, 1, "cutover");
     expect(full).toMatchObject({ mode: "full", version: 2 });
+    // Full takeover ends the source sync: every kept key is forgotten in the same transaction.
+    expect(await f.db.selectFrom("source_links").select("id").execute()).toEqual([]);
     expect(
       (
         await f.db

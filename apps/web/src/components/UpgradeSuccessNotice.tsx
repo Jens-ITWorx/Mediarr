@@ -52,7 +52,7 @@ export function UpgradeSuccessNotice() {
   return (
     <section
       aria-label={t("upgradeNotice.region")}
-      className="mt-3 flex flex-wrap items-start justify-between gap-3 rounded-panel border border-rule bg-raised px-4 py-3 text-meta"
+      className="mt-3 flex flex-wrap items-start justify-between gap-3 border-t border-rule py-4 text-meta"
     >
       <ul className="grid gap-1">
         {items.map((item) => (

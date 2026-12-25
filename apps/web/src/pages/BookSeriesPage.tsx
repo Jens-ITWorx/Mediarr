@@ -126,7 +126,7 @@ export function BookSeriesPage() {
     <div className="grid gap-8 border-t border-rule p-4 sm:p-6">
       {groups.map((group) => (
         <section key={group.key} className="grid min-w-0 gap-4">
-          <header className="flex flex-wrap items-center gap-5 rounded-panel border border-rule bg-raised p-5 sm:p-6">
+          <header className="flex flex-wrap items-center gap-5 border-t border-rule py-4">
             <img
               src="/design/crop-13-book-series.webp"
               alt=""
@@ -134,7 +134,7 @@ export function BookSeriesPage() {
               height={91}
               className="h-auto w-20 shrink-0 rounded-control"
             />
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 basis-40 break-words">
               <h2 className="break-words text-stat font-semibold">{group.name}</h2>
               <p className="mt-2 text-ui text-ink-3">
                 {group.authorName} · {group.works.length} {t("bookSeries.recordedWorks")} ·{" "}
@@ -150,7 +150,7 @@ export function BookSeriesPage() {
               <li
                 data-library-id={work.identityId}
                 key={work.identityId}
-                className="grid min-w-0 gap-6 rounded-panel border border-rule bg-raised p-5 sm:p-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1.1fr)]"
+                className="grid min-w-0 gap-6 border-t border-rule py-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1.1fr)]"
               >
                 <div className="flex min-w-0 items-start gap-4">
                   <span

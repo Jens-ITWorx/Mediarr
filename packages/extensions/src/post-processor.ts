@@ -10,10 +10,15 @@ export interface PostImportContext {
   importedFiles: readonly string[];
   /** paths still current for a handoff, split by consumer (see postImportHandoffPaths) */
   handoff: { tdarr: readonly string[]; mediaServer: readonly string[] };
-  /** enabled integrations */
-  integrations: readonly { id: string; kind: string }[];
+  /** enabled integrations; `libraryRefresh` marks a reader server that wants a rescan (or, for Calibre, the book) after import */
+  integrations: readonly { id: string; kind: string; libraryRefresh?: boolean }[];
   /** a partial migration cutover is active (donor tooling still owns analysis) */
   partialMigration: boolean;
+  /**
+   * The completed torrent behind this import, when Mediarr grabbed it through a torrent client.
+   * Built-in processors only: the runtime never hands it to external plugins.
+   */
+  torrent?: { infoHash: string } | null;
 }
 
 export type PostProcessorStep =
@@ -51,6 +56,12 @@ export function planPostImport(
 }
 
 const MEDIA_SERVER_KINDS = new Set(["plex", "jellyfin", "emby"]);
+const READER_REFRESH_KINDS = new Set(["kavita", "komga", "booklore", "calibre"]);
+/** Book, comic and manga files a reader server indexes. */
+const READER_FILE = /\.(epub|kepub|pdf|mobi|azw|azw3|kfx|fb2|djvu|cbz|cbr|cb7|cbt)$/i;
+/** Formats Calibre imports as books (kept in step with CALIBRE_BOOK_FORMATS in @mediarr/integrations). */
+const CALIBRE_FILE =
+  /\.(epub|kepub|azw|azw3|azw4|mobi|prc|pdb|pdf|fb2|fbz|djvu|djv|docx|odt|rtf|txt|txtz|htmlz|lit|lrf|chm|snb|tcr|pml|rb|cbz|cbr|cb7|cbc)$/i;
 
 /** The built-in post-processors, in execution order. */
 export const BUILT_IN_POST_PROCESSORS: readonly PostProcessor[] = [
@@ -97,5 +108,42 @@ export const BUILT_IN_POST_PROCESSORS: readonly PostProcessor[] = [
               topic: "mediaserver.refresh",
               payload: { integrationId: target.id, paths: [...context.handoff.mediaServer] },
             })),
+  },
+  {
+    key: "cross-seed",
+    displayName: "cross-seed search",
+    // Optional: only when a cross-seed daemon is configured and the import came from a torrent
+    // Mediarr grabbed itself. cross-seed gets the infohash, never a library path.
+    plan: (context) =>
+      !context.torrent || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(context.torrent.infoHash)
+        ? []
+        : context.integrations
+            .filter((target) => target.kind === "cross-seed")
+            .map((target) => ({
+              kind: "outbox" as const,
+              topic: "crossseed.notify",
+              payload: { integrationId: target.id, infoHash: context.torrent!.infoHash.toLowerCase() },
+            })),
+  },
+  {
+    key: "reader-library-refresh",
+    displayName: "Reader library refresh",
+    plan: (context) => {
+      // a partial cutover only admits Tdarr/media-server handoffs; the donor owns the rest
+      if (context.partialMigration) return [];
+      // Calibre receives the ebook itself (it has no rescan), so it gets its own format list
+      return context.integrations
+        .filter((target) => READER_REFRESH_KINDS.has(target.kind) && target.libraryRefresh === true)
+        .map((target) => ({
+          target,
+          paths: context.importedFiles.filter((file) => (target.kind === "calibre" ? CALIBRE_FILE : READER_FILE).test(file)),
+        }))
+        .filter(({ paths }) => paths.length > 0)
+        .map(({ target, paths }) => ({
+          kind: "outbox" as const,
+          topic: "reader.library.refresh",
+          payload: { integrationId: target.id, paths },
+        }));
+    },
   },
 ];

@@ -16,3 +16,4 @@ export * from "./delay-scope.js";
 export * from "./family-audio.js";
 export * from "./quality-relaxation.js";
 export * from "./comic-archive-policy.js";
+export * from "./music-release.js";

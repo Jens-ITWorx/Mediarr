@@ -67,6 +67,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { authorizeAction, requireAdmin } from "../plugins/auth.js";
 import { addProviderBook, resolveProviderBook } from "../services/bookAdd.js";
+import { createBookCatalogueSearch } from "../services/bookCatalogueSearch.js";
 import { bookAuthorMonitoring, setBookAuthorMonitoring } from "../services/bookAuthorMonitoring.js";
 import {
   setBookEditionMonitoring,
@@ -683,6 +684,7 @@ export function registerBookRoutes(app: FastifyInstance, db: Db, runtime: Runtim
     formats: SUPPORTED_FORMATS,
   }));
 
+  const searchCatalogue = createBookCatalogueSearch();
   /** Catalogue discovery is a governed provider read and never mutates the library. */
   app.get(
     "/books/search",
@@ -692,12 +694,14 @@ export function registerBookRoutes(app: FastifyInstance, db: Db, runtime: Runtim
         tags: ["books"],
       },
     },
-    async (req) => {
+    async (req, reply) => {
       const { q, limit } = req.query as { q: string; limit: number };
+      reply.header("cache-control", "private, no-store");
       if (!runtime.openLibrary) return { configured: false, provider: "openlibrary", results: [] };
-      const hits = await runtime.metadataGovernor.schedule("openlibrary", "foreground", () =>
-        runtime.openLibrary!.searchWorks(q, limit)
+      const { hits, cached } = await searchCatalogue(
+        runtime.openLibrary, runtime.metadataGovernor, req.sessionUser?.id, q, limit
       );
+      if (cached) reply.header("x-mediarr-book-catalogue", "cached");
       const results = [];
       for (const hit of hits) {
         const identity = await resolveProviderBook(db, hit.olid);

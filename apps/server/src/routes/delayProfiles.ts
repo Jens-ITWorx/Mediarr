@@ -277,6 +277,15 @@ export function registerDelayProfileRoutes(app: FastifyInstance, db: Db, runtime
               404
             );
         }
+        // Editing the implicit default makes it Mediarr's own: pin it as the active profile, so the
+        // scheduled donor source sync (which never overwrites an explicit active profile) cannot
+        // put the donor's values back over this edit.
+        if (current.activeProfileId === id)
+          await trx
+            .insertInto("app_settings")
+            .values({ key: ACTIVE, value: id, updated_at: nowIso() })
+            .onConflict((oc) => oc.column("key").doNothing())
+            .execute();
         await trx
           .updateTable("delay_profiles")
           .set({

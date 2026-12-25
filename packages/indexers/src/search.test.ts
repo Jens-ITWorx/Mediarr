@@ -91,6 +91,48 @@ describe("torznab client", () => {
     });
   }
 
+  it.each([
+    ["music", "music-search", "music"],
+    ["book", "book-search", "book"],
+    ["audiobook", "book-search", "book"],
+  ] as const)("uses a dedicated text-only %s source for titles and aliases", async (domain, tag, mode) => {
+    const sent: URL[] = [];
+    behavior = (url, res) => {
+      if (url.searchParams.get("t") === "caps") {
+        res.end(`<caps><searching><${tag} available="yes" supportedParams="q"/></searching></caps>`);
+      } else {
+        sent.push(url);
+        res.end("<rss><channel/></rss>");
+      }
+    };
+    const source = client();
+    const caps = await source.fetchCapabilities();
+    const planner = new SearchPlanner({} as never, () => source);
+    const plan = planner.buildQueries({
+      domain, granularity: "item", title: "Test", aliases: ["Alias"], categories: [123],
+    }, caps);
+    for (const step of plan) await source.search(step.query);
+    expect(sent.map(({ searchParams: p }) => [p.get("t"), p.get("q"), p.get("cat")])).toEqual([
+      [mode, "Test", "123"], [mode, "Alias", "123"],
+    ]);
+  });
+
+  it("only sends text to a compatible mode and preserves ID-only lookups", async () => {
+    behavior = (_url, res) => res.end(`<caps><searching>
+      <movie-search available="yes" supportedParams="imdbid"/>
+      <book-search available="yes" supportedParams="author"/>
+    </searching></caps>`);
+    const caps = await client().fetchCapabilities();
+    const planner = new SearchPlanner({} as never, client);
+    const intent = { granularity: "item", title: "Test" } as const;
+    expect(planner.buildQueries({ ...intent, domain: "book" }, caps)).toEqual([]);
+    expect(planner.buildQueries({ ...intent, domain: "movie", ids: { imdb: "tt0123456" } }, caps))
+      .toEqual([{ strategy: "id", query: { mode: "movie", imdbid: "tt0123456" } }]);
+    caps.search = { available: true, params: ["q"] };
+    expect(planner.buildQueries({ ...intent, domain: "book" }, caps))
+      .toEqual([{ strategy: "title", query: { mode: "search", q: "Test" } }]);
+  });
+
   it("parses capabilities with supported params and nested categories", async () => {
     behavior = (url, res) => {
       expect(url.searchParams.get("apikey")).toBe("test-key");
@@ -283,6 +325,47 @@ describe("torznab client", () => {
     ]);
   });
 
+  it("preserves numeric Torznab identities and never ranks impossible sizes or peer counts", async () => {
+    behavior = (_url, res) => res.writeHead(200).end(`<rss><channel>
+      <item><title>007</title><guid>000123</guid><size>-5</size>
+        <torznab:attr name="seeders" value="-1"/><torznab:attr name="peers" value="4"/>
+      </item>
+      <item><title>Episode 2</title><size>9007199254740993</size>
+        <torznab:attr name="seeders" value="1.5"/>
+      </item>
+    </channel></rss>`);
+    const rows = await client().search({ mode: "search", q: "007" });
+    expect(rows[0]).toMatchObject({ title: "007", guid: "000123", sizeBytes: null, seeders: null, leechers: null });
+    expect(rows[1]).toMatchObject({ sizeBytes: null, seeders: null });
+  });
+
+  it("finds dotted and underscored RSS releases with a normal title query", async () => {
+    behavior = (_url, res) => res.writeHead(200).end(`<rss><channel>
+      <item><title>Café.Noir.S01E02.1080p</title><guid>00123</guid></item>
+      <item><title>Cafe\u0301_Noir_S01E02_720p</title><guid>00124</guid></item>
+      <item><title>Café.Noir.S01E03.1080p</title></item>
+      <item><title>Other.Series.S01E02</title></item>
+    </channel></rss>`);
+    const feed = new RssClient(httpClient, { indexerId: "rss", indexerName: "Local", url: baseUrl });
+    const found = await feed.search({ mode: "search", q: "Café Noir S01E02" });
+    expect(found.map(row => row.guid)).toEqual(["00123", "00124"]);
+    expect(found[0]?.title).toBe("Café.Noir.S01E02.1080p");
+    expect(await feed.search({ mode: "search", q: "..." })).toHaveLength(0);
+    expect(await feed.search({ mode: "search" })).toHaveLength(4);
+  });
+
+  it("retains numeric titles, falls back from an empty enclosure and rejects invalid RSS sizes", async () => {
+    behavior = (_url, res) => res.writeHead(200).end(`<rss><channel>
+      <item><title>007</title><link>https://example.invalid/a</link><enclosure url="" length="unknown"/></item>
+      <item><title>Second</title><enclosure url="https://example.invalid/b" length="-2"/></item>
+      <item><title>Third</title><enclosure url="https://example.invalid/c" length="1024"/></item>
+    </channel></rss>`);
+    const feed = new RssClient(httpClient, { indexerId: "rss", indexerName: "Local", url: baseUrl });
+    const rows = await feed.search({ mode: "search" });
+    expect(rows[0]).toMatchObject({ title: "007", downloadUrl: "https://example.invalid/a" });
+    expect(rows.map(row => row.sizeBytes)).toEqual([null, null, 1024]);
+  });
+
   it("keeps malformed, impossible, and missing RSS dates as null without losing results", async () => {
     behavior = (_url, res) =>
       res.writeHead(200).end(`<?xml version="1.0"?>
@@ -359,19 +442,43 @@ describe("torznab client", () => {
       });
   });
 
+  it.each([
+    "<html><body>Sign in</body></html>",
+    "<rss/>",
+    "<rss><channel>maintenance</channel></rss>",
+    "<rss><channel/><channel/></rss>",
+    "<rss><channel><item><title>Incomplete</title></item>",
+  ])("rejects a broken feed instead of reporting a successful empty search: %s", async (body) => {
+    behavior = (_url, res) => res.writeHead(200).end(body);
+    const rss = new RssClient(httpClient, { indexerId: "rss", indexerName: "Local", url: baseUrl });
+    for (const source of [client(), rss]) {
+      await expect(source.search({ mode: "search" })).rejects.toMatchObject({
+        detail: { kind: "malformed" },
+      });
+    }
+  });
+
+  it("accepts a genuinely empty channel", async () => {
+    behavior = (_url, res) => res.writeHead(200).end("<rss><channel/></rss>");
+    const rss = new RssClient(httpClient, { indexerId: "rss", indexerName: "Local", url: baseUrl });
+    for (const source of [client(), rss]) {
+      await expect(source.search({ mode: "search" })).resolves.toEqual([]);
+    }
+  });
+
   it("maps newznab error documents and malformed XML", async () => {
     behavior = (_url, res) =>
       res
         .writeHead(200)
         .end(`<?xml version="1.0"?><error code="100" description="Incorrect user credentials"/>`);
-    await client()
-      .search({ mode: "search", q: "x" })
-      .catch((err: IndexerRequestError) => expect(err.detail.kind).toBe("auth"));
+    await expect(client().search({ mode: "search", q: "x" })).rejects.toMatchObject({
+      detail: { kind: "auth" },
+    });
 
     behavior = (_url, res) => res.writeHead(200).end("<<<>not xml at all");
-    await client()
-      .search({ mode: "search", q: "x" })
-      .catch((err: IndexerRequestError) => expect(err.detail.kind).toBe("malformed"));
+    await expect(client().search({ mode: "search", q: "x" })).rejects.toMatchObject({
+      detail: { kind: "malformed" },
+    });
   });
 });
 
@@ -652,6 +759,18 @@ describe("federated search planner", () => {
     const textPlan = plan.find((p) => p.indexerId === textOnly.id)!;
     expect(textPlan.queries[0]!.strategy).toBe("title");
     expect(textPlan.queries[0]!.query.q).toBe("The Matrix 1999");
+  });
+
+  it.each(["season", "ep"])("retains both TV coordinates when only %s is structured", async (param) => {
+    const idx = await insertIndexer();
+    clients.set(idx.id, new ScriptedClient({
+      caps: { tvSearch: { available: true, params: ["q", param] } },
+      onSearch: async () => [],
+    }));
+    const plan = await makePlanner().plan(
+      { domain: "series", granularity: "episode", title: "Test", season: 0, episode: 4 }, [idx]
+    );
+    expect(plan[0]!.queries[0]!.query).toEqual({ mode: "tvsearch", q: "Test S00E04" });
   });
 
   it("encodes SxxExx into text for indexers without structured season support", async () => {

@@ -966,7 +966,7 @@ export function AddTitleFlow({
         aria-expanded={open}
         ref={triggerRef}
         // MA056: on a phone the main action floats bottom right, within reach of the thumb.
-        className="max-sm:fixed max-sm:bottom-[calc(1rem+env(safe-area-inset-bottom))] max-sm:right-4 max-sm:z-30 max-sm:rounded-full max-sm:px-5 max-sm:shadow-e3"
+        className="max-sm:fixed max-sm:bottom-[calc(var(--strip-height)+1rem)] max-sm:right-4 max-sm:z-30 max-sm:px-5 max-sm:shadow-e3"
         onClick={(event) => {
           focusReturnRef.current = event.currentTarget;
           setDone(null);

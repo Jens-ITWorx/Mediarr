@@ -344,6 +344,17 @@ describe("library listing — search, filter, sort (P0D)", () => {
     const secondPage = await get("/api/v1/series?filter=missing&limit=1&offset=1");
     expect(secondPage.filteredTotal).toBe(2);
     expect(secondPage.series!.map((s) => s.title)).toEqual(["Series 04"]);
+    // The reused missing set and first-page summary follow any write at once, API or not.
+    const db = dbCtx.handle.db;
+    await db.updateTable("series").set({ monitored: 0 }).where("title", "=", "Series 03").execute();
+    try {
+      const afterWrite = (await get("/api/v1/series?filter=missing")) as typeof seriesMissing & { filterCounts?: Record<string, number> };
+      expect(afterWrite.series!.map((s) => s.title)).toEqual(["Series 04"]);
+      expect(afterWrite.filterCounts).toMatchObject({ missing: 1 });
+    } finally {
+      await db.updateTable("series").set({ monitored: 1 }).where("title", "=", "Series 03").execute();
+    }
+    expect((await get("/api/v1/series?filter=missing")).filteredTotal).toBe(2);
     // VI118: the first page counts every state filter, so each option says what it would show
     const counts = (await get("/api/v1/movies?filter=all")) as { filterCounts?: Record<string, number> };
     expect(counts.filterCounts).toMatchObject({ available: 1, missing: 19, unmonitored: 5, monitored: 20 });

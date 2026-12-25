@@ -27,7 +27,7 @@ export function SecretAgesPanel() {
   });
   return (
     <details
-      className="rounded-panel border border-rule bg-raised p-3 text-ui"
+      className="border-t border-rule py-4 text-ui"
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary className="cursor-pointer font-semibold">{t("uxHealth.secrets.title")}</summary>

@@ -4,6 +4,7 @@ import { BlackholeAdapter } from "./blackhole.js";
 import { Aria2Adapter } from "./aria2.js";
 import { FloodAdapter } from "./flood.js";
 import { RealDebridAdapter } from "./realdebrid.js";
+import { GetComicsAdapter } from "./getcomics.js";
 import { DelugeAdapter } from "./deluge.js";
 import { NzbgetAdapter } from "./nzbget.js";
 import { QBittorrentAdapter } from "./qbittorrent.js";
@@ -43,6 +44,7 @@ const ADAPTERS: DownloadClientAdapter[] = [
   new Aria2Adapter(http),
   new FloodAdapter(http),
   new RealDebridAdapter(http),
+  new GetComicsAdapter(http),
 ];
 
 describe("download client adapter contract", () => {
@@ -61,6 +63,7 @@ describe("download client adapter contract", () => {
         "transmission",
         "aria2",
         "realdebrid",
+        "getcomics",
         "flood",
       ].sort()
     );

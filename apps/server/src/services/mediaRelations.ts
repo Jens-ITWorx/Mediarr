@@ -1,6 +1,7 @@
 import { applicationMessage } from "@mediarr/contracts/api-messages";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { parseGameName } from "@mediarr/domain";
 import { AppError, ErrorCode } from "@mediarr/contracts";
 import { nowIso, sql, type Db } from "@mediarr/database";
 
@@ -149,7 +150,7 @@ async function describe(db: Db, ref: string): Promise<RelatedItem | null> {
       const row = await one(
         db.selectFrom("games").select("title").where("identity_id", "=", id).executeTakeFirst()
       );
-      return row && { ref, domain: "Game", title: row.title, route: `/games/${id}` };
+      return row && { ref, domain: "Game", title: parseGameName(row.title).title, route: `/games/${id}` };
     }
     default:
       return null;

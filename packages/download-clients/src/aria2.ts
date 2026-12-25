@@ -130,6 +130,17 @@ export class Aria2Adapter implements DownloadClientAdapter {
       "follow-torrent": "false",
       "rpc-save-upload-metadata": "true",
     };
+    // aria2 only takes seed limits when a torrent is added, and stops at whichever is met first
+    // (its default seed-ratio is 1.0). A pure goal maps exactly; ratio AND time seeds without a
+    // ratio stop (0.0) and without a time stop, so Mediarr's cleanup gate decides.
+    const goal = input.seedGoal;
+    if (goal && (goal.minRatio != null || goal.minSeedTimeSeconds != null)) {
+      const both = goal.minRatio != null && goal.minSeedTimeSeconds != null;
+      if (!both && goal.minRatio != null && goal.minRatio > 0) options["seed-ratio"] = String(goal.minRatio);
+      else options["seed-ratio"] = "0.0";
+      if (!both && goal.minSeedTimeSeconds != null && goal.minSeedTimeSeconds > 0)
+        options["seed-time"] = String(Math.ceil(goal.minSeedTimeSeconds / 60));
+    }
     const dir = config.settings.downloadDir;
     if (typeof dir === "string" && dir.trim()) options.dir = dir.trim();
     // Do not send categories as arbitrary aria2 options: aria2 has no category or tag contract.

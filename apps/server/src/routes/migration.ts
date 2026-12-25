@@ -25,18 +25,12 @@ import {
   matchingProfile,
   planFromArr,
   planFromDonor,
-  planFromMylar,
   planHash,
-  readArrOwners,
   readArrHistory,
-  readArrSnapshot,
-  readMylarSnapshot,
   readProwlarrState,
-  reconcileWithProwlarr,
   planProwlarrTakeover,
   redactPlan,
   storeReport,
-  type ArrConnection,
   type MigrationPlan,
   type PlanItem,
 } from "@mediarr/migration";
@@ -71,12 +65,21 @@ import { currentAdminReadScope } from "../services/currentAdminReadScope.js";
 import { currentAdminArrPolicyRepair, currentAdminDatabaseWrite } from "../services/currentAdminDatabaseWrite.js";
 import { assignItemRepresentationProfile } from "../services/itemRepresentationProfile.js";
 import { beginMigrationConfigRestorePoint } from "../services/configRestorePoints.js";
+import {
+  applyArrPlan,
+  buildArrPlan as buildSourcePlan,
+  rememberSourcePathMappings,
+  storeProwlarrComparison,
+  type ArrApplyDeps,
+} from "../services/sourceLinks.js";
+import { donorKey } from "../services/preparedAccounts.js";
+import { registerSourceItemRoutes, registerSourceLinkRoutes } from "./sourceLinks.js";
 
 
 const arrBodySchema = z.object({
   app: z.enum(ARR_APPS),
   url: requestSchema_345f7a39ed,
-  apiKey: requestSchema_05cd5a9eb8,
+  apiKey: requestSchema_05cd5a9eb8.optional(),
   arrSizePolicy: requestSchema_3a09295b5a,
   arrProfileAssignments: requestSchema_de560187af,
   arrPolicyRepair: z.literal(true).optional(),
@@ -101,6 +104,8 @@ export function registerMigrationRoutes(
   registerRegistrationRoots(app, db, runtime, config);
   registerDailyServices(app, db, runtime, config);
   registerProwlarrCredentials(app, db, runtime, config);
+  registerSourceLinkRoutes(app, db, runtime);
+  registerSourceItemRoutes(app, db);
   const backupInput = z.object({
     app: z.enum(["sonarr", "radarr"]),
     zipBase64: z.string().min(4).max(Math.ceil(ARR_BACKUP_MAX_BYTES / 3) * 4)
@@ -167,58 +172,9 @@ export function registerMigrationRoutes(
     }
   }
 
-  async function buildArrPlan(body: z.infer<typeof arrBodySchema>): Promise<MigrationPlan> {
-    if (body.arrPolicyRepair && (body.arrSizePolicy !== "native-reviewed" ||
-        (body.app !== "radarr" && body.app !== "sonarr")))
-      throw new AppError(ErrorCode.VALIDATION_FAILED, "Scoped repair requires reviewed Radarr or Sonarr video policy.", 400);
-    if (body.arrProfileAssignments?.length && !["radarr", "sonarr"].includes(body.app))
-      throw new AppError(
-        ErrorCode.VALIDATION_FAILED,
-        applicationMessage("apiMessage.profile_assignments_require_radarr_or_5e630ef896"),
-        400
-      );
-    if (body.app === "mylar") {
-      // Mylar3 speaks its own API; identities + monitoring + donor status only (P1D slice 1)
-      return planFromMylar(
-        db,
-        await readMylarSnapshot(http, { url: body.url, apiKey: body.apiKey })
-      );
-    }
-    const conn: ArrConnection = { app: body.app, url: body.url, apiKey: body.apiKey };
-    const snapshot = await readArrSnapshot(http, conn, body.arrPolicyRepair ? {
-      existingSeriesTvdbIds: new Set(body.app === "sonarr"
-        ? (await readArrOwners(db, "series")).map((owner) => owner.value)
-        : []),
-    } : undefined);
-    let plan: MigrationPlan;
-    try {
-      plan = await planFromArr(
-        db,
-        snapshot,
-        body.arrSizePolicy || body.arrProfileAssignments || body.arrPolicyRepair
-          ? {
-              ...(body.arrSizePolicy ? { arrSizePolicy: body.arrSizePolicy } : {}),
-              ...(body.arrProfileAssignments
-                ? { arrProfileAssignments: body.arrProfileAssignments }
-                : {}),
-              ...(body.arrPolicyRepair ? { arrPolicyRepair: true as const } : {}),
-            }
-          : undefined
-      );
-    } catch (error) {
-      if (error instanceof ArrProfileAssignmentError)
-        throw new AppError(ErrorCode.CONFLICT, error.message, 409);
-      throw error;
-    }
-    // Prowlarr proxied indexers authenticate with the Prowlarr key itself
-    for (const item of plan.items) {
-      const payload = item.payload as { apiKey?: string };
-      if (item.kind === "indexer" && payload.apiKey === "PROWLARR_API_KEY") {
-        payload.apiKey = body.apiKey;
-      }
-    }
-    return plan;
-  }
+  /** The shared donor planning (also used by the scheduled source sync). */
+  const buildArrPlan = async (body: z.infer<typeof arrBodySchema>): Promise<MigrationPlan> =>
+    buildSourcePlan(db, http, { ...body, apiKey: await donorKey(db, cipher, body.app, body.url, body.apiKey) }, cipher);
 
   // Use the shared consistent online snapshot (including SQLite WAL) and manifest. A failed
   // backup must abort every apply path before configuration changes; rollback is not optional.
@@ -256,6 +212,19 @@ export function registerMigrationRoutes(
     const backup = await createBackup(db, config);
     return path.join(config.dataDir, "backups", backup.dbFile);
   }
+
+  /** What the shared apply needs around `applyPlan`; the scheduled source sync passes the same. */
+  const applyDeps = (correlationId: string): ArrApplyDeps => ({
+    db,
+    cipher,
+    authorizeEffect: requireMigrationEffect,
+    backupDatabase: () => backupDatabase("migration.arr.backup"),
+    applyOptions: arrApplyOptions,
+    reloadNaming: () => runtime.reloadNaming(),
+    appendApplied: async (payload) => {
+      await runtime.events.append("migration.applied", { correlationId, payload });
+    },
+  });
 
   app.post("/migration/arr/backup/preview", {
     bodyLimit: 45 * 1024 ** 2, schema: { body: backupInput, tags: ["migration"] },
@@ -321,7 +290,7 @@ export function registerMigrationRoutes(
     { schema: { body: postMigrationArrApplyBodySchema, tags: ["migration"] } },
     async (req) => {
       requireAdmin(req);
-      const { reportId, apiKey } = req.body as { reportId: string; apiKey: string };
+      const { reportId, apiKey: typedKey } = req.body as z.infer<typeof postMigrationArrApplyBodySchema>;
       const preview = await loadPreview(reportId);
       const app = preview.source_app;
       if (app !== "radarr" && app !== "sonarr")
@@ -340,6 +309,7 @@ export function registerMigrationRoutes(
           reason: "ARR_HISTORY_NOT_OPTED_IN",
         });
       await requireMigrationEffect("CONFIG_MUTATION", "migration.history-import");
+      const apiKey = await donorKey(db, cipher, app, preview.source_location, typedKey);
       const { records, complete } = await readArrHistory(http, { app, url: preview.source_location, apiKey });
       const importedAt = nowIso();
       let stored = 0;
@@ -446,7 +416,7 @@ export function registerMigrationRoutes(
     },
     async (req) => {
       requireAdmin(req);
-      const { reportId, apiKey } = req.body as { reportId: string; apiKey: string };
+      const { reportId, apiKey } = req.body as z.infer<typeof postMigrationArrApplyBodySchema>;
       // R7: apply references the immutable preview and re-supplies only the secret (never stored).
       const preview = await loadPreview(reportId);
       if (!ARR_APPS.includes(preview.source_app as (typeof ARR_APPS)[number])) {
@@ -464,7 +434,7 @@ export function registerMigrationRoutes(
         arrBodySchema.parse({
           app: preview.source_app as (typeof ARR_APPS)[number],
           url: preview.source_location,
-          apiKey,
+          ...(apiKey ? { apiKey } : {}),
           ...(storedPlan.options?.arrSizePolicy === "native-reviewed"
             ? { arrSizePolicy: "native-reviewed" as const }
             : {}),
@@ -478,13 +448,23 @@ export function registerMigrationRoutes(
       const repair = plan.options?.arrPolicyRepair;
       if (repair && plan.conflicts.some((note) => note.area === "arr-policy-repair"))
         throw new AppError(ErrorCode.CONFLICT, "Resolve the scored policy conflicts in the scoped preview first.", 409);
-      const authorizeRepair = repair ? currentAdminArrPolicyRepair(req, runtime) : undefined;
-      if (authorizeRepair) await db.transaction().execute(authorizeRepair);
+      if (!repair) {
+        const applied = await applyArrPlan(applyDeps(req.id), plan, { previewReportId: reportId, backup: true });
+        return {
+          reportId: applied.reportId,
+          previewReportId: reportId,
+          backupPath: applied.backupPath,
+          result: applied.result,
+          plan: redactPlan(plan),
+        };
+      }
+      const authorizeRepair = currentAdminArrPolicyRepair(req, runtime);
+      await db.transaction().execute(authorizeRepair);
       const backupPath = await backupDatabase("migration.arr.backup");
       await requireMigrationEffect("CONFIG_MUTATION", "migration.arr.apply");
-      const result = await applyPlan(db, plan, cipher, repair ? {
+      const result = await applyPlan(db, plan, cipher, {
         ...arrApplyOptions,
-        ...(authorizeRepair ? { authorizeMutation: authorizeRepair } : {}),
+        authorizeMutation: authorizeRepair,
         assignExistingArrProfile: async (trx, kind, id, profileId) => {
           const profile = await trx.selectFrom("representation_profiles").select("updated_at")
             .where("id", "=", profileId).executeTakeFirstOrThrow();
@@ -494,8 +474,7 @@ export function registerMigrationRoutes(
             expectedCurrentRepresentationProfileId: null,
           }, true);
         },
-      } : arrApplyOptions);
-      if (!repair) await runtime.reloadNaming();
+      });
       const applyReportId = await storeReport(db, plan, "apply", result);
       await runtime.events.append("migration.applied", {
         correlationId: req.id,
@@ -532,13 +511,7 @@ export function registerMigrationRoutes(
     },
     async (req) => {
       requireAdmin(req);
-      const body = req.body as {
-        app: "radarr" | "sonarr" | "lidarr";
-        url: string;
-        apiKey: string;
-        mode: "preview" | "apply";
-        pathMappings: { from: string; to: string }[];
-      };
+      const body = req.body as z.infer<typeof postMigrationArrFilesReconcileBodySchema>;
       if (!cipher) {
         throw new AppError(
           ErrorCode.CONFLICT,
@@ -551,12 +524,14 @@ export function registerMigrationRoutes(
         {
           app: body.app,
           url: body.url.replace(/\/+$/, ""),
-          apiKeySealed: cipher.encrypt(body.apiKey),
+          apiKeySealed: cipher.encrypt(await donorKey(db, cipher, body.app, body.url, body.apiKey)),
           mode: body.mode,
           pathMappings: body.pathMappings,
         },
         { idempotencyKey: `${body.app}:${body.url}:${body.mode}`, correlationId: req.id }
       );
+      // A kept link repeats the file check with the mappings the operator last used.
+      if (body.mode === "apply") await rememberSourcePathMappings(db, body.app, body.url, body.pathMappings);
       return { jobId, mode: body.mode };
     }
   );
@@ -576,49 +551,13 @@ export function registerMigrationRoutes(
     },
     async (req) => {
       requireAdmin(req);
-      const body = req.body as { url: string; apiKey: string };
-      const state = await readProwlarrState(http, { url: body.url, apiKey: body.apiKey });
-      const rows = await db
-        .selectFrom("indexers")
-        .select(["id", "name", "protocol", "url", "enabled", "priority"])
-        .execute();
-      // evidence-based state per indexer (bounded by the indexer count; observatory ledger only)
-      const views = [];
-      for (const r of rows) {
-        const health =
-          r.enabled === 1 ? await runtime.indexerServices.planner.observatory.health(r.id) : null;
-        views.push({
-          id: r.id,
-          name: r.name,
-          protocol: r.protocol,
-          url: r.url,
-          enabled: r.enabled === 1,
-          priority: r.priority,
-          state:
-            r.enabled !== 1
-              ? "disabled"
-              : health && health.lastSuccessAt
-                ? health.state
-                : "untested",
-        });
-      }
-      const report = reconcileWithProwlarr(views, state);
-      const reportId = randomUUID();
-      await db
-        .insertInto("migration_reports")
-        .values({
-          id: reportId,
-          source_app: "prowlarr",
-          source_version: state.source.version,
-          source_location: state.source.location,
-          mode: "indexers-preview",
-          plan: JSON.stringify(report),
-          result: null,
-          created_at: nowIso(),
-          plan_hash: null,
-        })
-        .execute();
-      return { reportId, report };
+      const body = req.body as z.infer<typeof postMigrationProwlarrReconcileBodySchema>;
+      return storeProwlarrComparison(
+        db,
+        http,
+        (id) => runtime.indexerServices.planner.observatory.health(id),
+        { url: body.url, apiKey: await donorKey(db, cipher, "prowlarr", body.url, body.apiKey) }
+      );
     }
   );
 
@@ -627,8 +566,8 @@ export function registerMigrationRoutes(
    * them from a stored comparison report (the reviewed preview), re-enters the Prowlarr API key, and
    * this guarded apply re-reads Prowlarr live, re-plans against Mediarr's current indexers and
    * creates only indexers that are still missing, searchable and of a known protocol. Each becomes
-   * Prowlarr's per-indexer Torznab/Newznab endpoint. Nothing is changed in Prowlarr; refused under
-   * Observe/deny-all; the outcome is stored as a secret-free `indexers-apply` report.
+   * Prowlarr's per-indexer Torznab/Newznab endpoint. Nothing is changed in Prowlarr; allowed under
+   * Observe as a reviewed configuration import (migration.prowlarr.takeover); the outcome is stored as a secret-free `indexers-apply` report.
    */
   app.post(
     "/migration/prowlarr/takeover",
@@ -638,7 +577,7 @@ export function registerMigrationRoutes(
           .object({
             reportId: z.string().uuid(),
             url: z.string().url(),
-            apiKey: z.string().min(1).max(512),
+            apiKey: z.string().min(1).max(512).optional(),
             prowlarrIds: z.array(z.number().int().positive()).min(1).max(200),
           })
           .strict(),
@@ -647,7 +586,7 @@ export function registerMigrationRoutes(
     },
     async (req) => {
       requireAdmin(req);
-      const body = req.body as { reportId: string; url: string; apiKey: string; prowlarrIds: number[] };
+      const body = req.body as { reportId: string; url: string; apiKey?: string; prowlarrIds: number[] };
       const grant = await runtime.mutationGuard.authorize("migration.prowlarr.takeover", "mutate");
       if (!grant.allowed) throw new AppError(ErrorCode.EFFECT_DENIED, grant.reason, 403);
       const reviewed = await db
@@ -678,7 +617,15 @@ export function registerMigrationRoutes(
           `Indexer(s) ${unreviewed.join(", ")} were not in the reviewed comparison; compare again`,
           409
         );
-      const state = await readProwlarrState(http, { url: base, apiKey: body.apiKey });
+      // Without a typed key, use the sealed key of this Prowlarr's kept source link.
+      const kept = body.apiKey === undefined && cipher
+        ? await db.selectFrom("source_links").select("api_key")
+          .where("app", "=", "prowlarr").where("location", "=", base).executeTakeFirst()
+        : undefined;
+      const apiKey = body.apiKey ?? (kept && cipher ? cipher.decrypt(kept.api_key) : undefined);
+      if (!apiKey)
+        throw new AppError(ErrorCode.CONFLICT, "Enter the Prowlarr API key, or keep this Prowlarr as a source first", 409);
+      const state = await readProwlarrState(http, { url: base, apiKey });
       const result = await db.transaction().execute(async (trx) => {
         const rows = await trx
           .selectFrom("indexers")
@@ -709,7 +656,7 @@ export function registerMigrationRoutes(
               enabled: item.enabled ? 1 : 0,
               priority: item.priority,
               url: item.url,
-              api_key: sealColumn(body.apiKey, cipher),
+              api_key: sealColumn(apiKey, cipher),
               categories: "[]",
               disabled_domains: "[]",
               definition_id: null,

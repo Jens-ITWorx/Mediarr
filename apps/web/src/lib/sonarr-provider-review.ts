@@ -1,7 +1,8 @@
 /** Files one Sonarr provider review may cover; the server enforces the same bound. */
 export const SONARR_PROVIDER_REVIEW_LIMIT = 500;
 
-export type SonarrProviderDisposition = "link" | "retain" | "rebind";
+/** `accept` and `detach` are the administrator's own decision, for files no provider can prove. */
+export type SonarrProviderDisposition = "link" | "retain" | "rebind" | "release" | "accept" | "detach";
 
 export interface SonarrProviderReview {
   path: string;
@@ -11,6 +12,7 @@ export interface SonarrProviderReview {
 export interface SonarrProviderReviewed extends SonarrProviderReview {
   episodeIds: string[];
   previousEpisodeId?: string;
+  previousEpisodeIds?: string[];
 }
 
 export function parseSonarrProviderReview(

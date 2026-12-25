@@ -5,15 +5,16 @@ import net, { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { loadConfig } from "@mediarr/config";
 import { nowIso } from "@mediarr/database";
 import { createSqliteTestDb, type TestDbContext } from "@mediarr/database/testing";
 import { SafeHttpClient } from "@mediarr/networking";
-import { ProviderHealthRegistry } from "@mediarr/subtitles";
+import { openSubtitlesSessions, ProviderHealthRegistry } from "@mediarr/subtitles";
 import { buildApp } from "./app.js";
 import { createRuntime, type Runtime } from "./services/runtime.js";
 import {
+  buildSubtitleProvider,
   cookieExpiryState,
   cookieTokenExpiry,
   SubtitleProviderHttp,
@@ -254,6 +255,69 @@ describe("provider access settings", () => {
         })
       ).statusCode
     ).toBe(400);
+  });
+
+  it("stores an OpenSubtitles account sealed, never returns it and hands it to the adapter's login", async () => {
+    // audit 2026-12-24, finding 2
+    const ACCOUNT_PASSWORD = "OS-ACCOUNT-PASSWORD-55";
+    const ACCOUNT_USER = "os-account-holder";
+    // later tests expect OpenSubtitles unconfigured: the row this test creates goes again
+    onTestFinished(async () => {
+      await dbCtx.handle.db.deleteFrom("subtitle_providers").where("kind", "=", "opensubtitles").execute();
+    });
+    const saved = await put("opensubtitles", {
+      enabled: false, priority: 0, apiKey: "os-api-key",
+      account: { username: ACCOUNT_USER, password: ACCOUNT_PASSWORD },
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    const list = await getProviders();
+    expect(list.body).not.toContain(ACCOUNT_PASSWORD);
+    expect(list.body).not.toContain(ACCOUNT_USER);
+    const listed = (list.json() as { providers: (ProviderView & { optionalAccount?: boolean; access: { account?: unknown } })[] })
+      .providers.find((provider) => provider.key === "opensubtitles")!;
+    expect(listed.optionalAccount).toBe(true);
+    expect(listed.access.account).toEqual({ configured: true });
+    expect(((await view("opensubtitles", viewer)).access as { account?: unknown }).account).toBeUndefined();
+    const stored = async () => (await dbCtx.handle.db.selectFrom("subtitle_providers").select(["kind", "settings"])
+      .where("kind", "=", "opensubtitles").executeTakeFirstOrThrow());
+    expect((await stored()).settings).not.toContain(ACCOUNT_PASSWORD);
+    expect((await stored()).settings).not.toContain(ACCOUNT_USER);
+
+    // the same username without a password keeps the stored password; a new one needs it
+    expect((await put("opensubtitles", { enabled: false, priority: 0, account: { username: ACCOUNT_USER } })).statusCode).toBe(200);
+    const missing = await put("opensubtitles", { enabled: false, priority: 0, account: { username: "someone-else" } });
+    expect(missing.statusCode).toBe(400);
+    expect(missing.json().message).toMatch(/password/);
+    // a provider without accounts refuses one
+    const unsupported = await put("gestdown", { enabled: false, priority: 1, account: { username: "x", password: "y" } });
+    expect(unsupported.statusCode).toBe(400);
+    expect(unsupported.json().message).toMatch(/does not take an account/);
+
+    // the built adapter logs in with exactly the stored account
+    const requests: { url: string; body: string | null }[] = [];
+    const fake = {
+      request: async (rawUrl: string | URL, options: { body?: string | Buffer } = {}) => {
+        requests.push({ url: String(rawUrl), body: typeof options.body === "string" ? options.body : null });
+        const body = Buffer.from(String(rawUrl).endsWith("/login")
+          ? JSON.stringify({ token: "account-token", base_url: "api.opensubtitles.com" })
+          : JSON.stringify({ data: [] }));
+        return { statusCode: 200, headers: { "content-type": "application/json" }, body, url: String(rawUrl),
+          text: () => body.toString(), json: () => JSON.parse(body.toString()) as unknown };
+      },
+    };
+    const built = await buildSubtitleProvider(await stored(), runtime.secretBox,
+      new SubtitleProviderHttp(fake, { allowPrivateHosts: [] } as never));
+    try {
+      await built!.adapter.search({ mediaTitle: "Show", languages: ["en"] });
+    } finally {
+      openSubtitlesSessions.clear();
+    }
+    expect(requests[0]!.url).toBe("https://api.opensubtitles.com/api/v1/login");
+    expect(JSON.parse(requests[0]!.body!)).toEqual({ username: ACCOUNT_USER, password: ACCOUNT_PASSWORD });
+
+    // null removes it
+    expect((await put("opensubtitles", { enabled: false, priority: 0, account: null })).statusCode).toBe(200);
+    expect(((await view("opensubtitles")).access as { account?: unknown }).account).toEqual({ configured: false });
   });
 
   it("is admin-only and closed while observe mode is on", async () => {

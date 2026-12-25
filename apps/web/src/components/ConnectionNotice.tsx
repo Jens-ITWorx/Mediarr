@@ -11,6 +11,7 @@ import { liveConnection } from "../lib/live-updates.js";
 import { shownSnapshotAt } from "../lib/query-persist.js";
 import { formatClockTime } from "../lib/format.js";
 import { Button } from "./ui/index.js";
+import { Tooltip } from "./ui/Tooltip.js";
 import { UiIcon } from "./UiIcon.js";
 
 const RECONNECTED_NOTICE_MS = 4_000;
@@ -38,9 +39,20 @@ function useShownSnapshotAt(): number | null {
   const client = useQueryClient();
   const [at, setAt] = useState<number | null>(() => shownSnapshotAt(client));
   useEffect(() => {
-    const update = () => setAt(shownSnapshotAt(client));
+    // the cache also reports while another component renders, so the answer waits for the next tick
+    let pending: number | null = null;
+    const update = () => {
+      pending ??= window.setTimeout(() => {
+        pending = null;
+        setAt(shownSnapshotAt(client));
+      }, 0);
+    };
     update();
-    return client.getQueryCache().subscribe(update);
+    const unsubscribe = client.getQueryCache().subscribe(update);
+    return () => {
+      unsubscribe();
+      if (pending !== null) window.clearTimeout(pending);
+    };
   }, [client]);
   return at;
 }
@@ -75,7 +87,7 @@ function useOldestWait(): WaitStage {
 }
 
 /**
- * One quiet strip under the top bar for what the page cannot say itself (MA013–MA017, VI088):
+ * The connection slot of the status strip: what the page cannot say itself (MA013–MA017, VI088):
  * an offline device, a dropped live-update stream, the moment the connection returns, and a server
  * that answers slowly. After a reconnect TanStack Query rereads the active queries once by itself
  * (`refetchOnReconnect`), so this only reports it.
@@ -126,25 +138,25 @@ export function ConnectionNotice() {
     content = { icon: "history", text: t("mav.connection.snapshot", { time: formatClockTime(snapshotAt) }), tone: "text-ink-3" };
 
   return (
-    <div aria-live="polite" className="empty:hidden">
+    <div aria-live="polite" className="min-w-0 empty:hidden">
       {content && (
-        <div className={`flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-rule bg-raised/80 px-4 py-1.5 text-meta ${content.tone}`}>
-          <span className="inline-flex items-center gap-1.5">
-            <UiIcon name={content.icon} className="text-ui" />
-            {content.text}
-          </span>
+        <div className={`flex min-w-0 items-center gap-x-2 ${content.tone}`}>
+          <UiIcon name={content.icon} className="text-ui" />
+          <Tooltip content={content.text}>
+            <span className="truncate">{content.text}</span>
+          </Tooltip>
           {content.actions && (
-            <span className="inline-flex gap-1.5">
+            <span className="inline-flex shrink-0">
               <Button
                 variant="ghost"
-                className="md:min-h-6 md:py-0.5"
+                className="shrink-0 px-2 md:min-h-7 md:py-0.5"
                 onClick={() => void client.cancelQueries({ fetchStatus: "fetching" })}
               >
                 {t("mav.connection.stop")}
               </Button>
               <Button
                 variant="ghost"
-                className="md:min-h-6 md:py-0.5"
+                className="shrink-0 px-2 md:min-h-7 md:py-0.5"
                 onClick={() => void client.refetchQueries({ type: "active" }, { cancelRefetch: true })}
               >
                 {t("mav.connection.again")}
@@ -153,7 +165,7 @@ export function ConnectionNotice() {
           )}
           {content.reconnect && (
             // SN001: skip the remaining backoff instead of waiting up to 30 s.
-            <Button variant="ghost" className="md:min-h-6 md:py-0.5" onClick={() => liveConnection.reconnect()}>
+            <Button variant="ghost" className="shrink-0 px-2 md:min-h-7 md:py-0.5" onClick={() => liveConnection.reconnect()}>
               {t("mav.connection.reconnect")}
             </Button>
           )}

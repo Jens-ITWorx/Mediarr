@@ -20,6 +20,15 @@ describe("column sets", () => {
     expect([...readColumnSet("k", columns)].sort()).toEqual(["size", "title"]);
   });
 
+  it("keeps an off-by-default column hidden until this browser made a choice", () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (key: string) => store.get(key) ?? null });
+    const extra = [...columns, { id: "client", label: "Client", offByDefault: true }];
+    expect(readColumnSet("k", extra).has("client")).toBe(false);
+    store.set("k", JSON.stringify({ hidden: ["year"] }));
+    expect([...readColumnSet("k", extra)].sort()).toEqual(["client", "size", "title"]);
+  });
+
   it("falls back to every column when storage is blocked or malformed", () => {
     vi.stubGlobal("localStorage", { getItem: () => "{not json" });
     expect(readColumnSet("k", columns).size).toBe(3);

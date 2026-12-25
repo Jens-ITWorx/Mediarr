@@ -1,7 +1,8 @@
 import type { Db, GrabsTable } from "@mediarr/database";
 import { isPostgresDb, nowIso, sql } from "@mediarr/database";
 import type { ClientRouter } from "./router.js";
-import type { ClientJob } from "./types.js";
+import { grabSeedObligations, SeedContractStore } from "./seedContracts.js";
+import { configuredClientCapabilities, type ClientJob, type ClientProtocol } from "./types.js";
 import { isDelugeUrlRateLimit } from "./deluge-url-rejection.js";
 
 const LEGACY_UNKNOWN_ABSENCE = "dispatch_unknown_unprovable_absence";
@@ -41,6 +42,8 @@ export interface PollerOptions {
   stallWindowMinutes?: number;
   /** R4: how long a `pending` intent may stay unconfirmed before it is failed (retryable) */
   intentGraceMs?: number;
+  /** User seeding policy merged into the contract of an adopted torrent (as at dispatch). */
+  userSeedPolicy?: { minRatio?: number | null; minSeedTimeSeconds?: number | null };
 }
 
 /**
@@ -111,6 +114,7 @@ export class DownloadPoller {
       // Blackhole-class clients cannot enumerate in-flight jobs, so for them a job's ABSENCE is
       // never evidence of anything: completion detection is positive-only.
       const reportsInFlight = client.adapter.capabilities.reportsInFlightJobs !== false;
+      const protocol = configuredClientCapabilities(client.adapter, client.config).protocol;
       for (const grab of grabs) {
         if (this.options.authorizeGrab && !await this.options.authorizeGrab(grab.id)) continue;
         const job = grab.external_client_job_id ? jobsById.get(grab.external_client_job_id.toLowerCase()) ?? jobsById.get(grab.external_client_job_id) : undefined;
@@ -120,7 +124,7 @@ export class DownloadPoller {
         } else await this.#clearHold(grab.id);
         outcomes.push(
           intentStates.has(grab.status)
-            ? await this.#reconcileIntent(grab, jobsById, jobs, reportsInFlight)
+            ? await this.#reconcileIntent(grab, jobsById, jobs, reportsInFlight, protocol)
             : await this.#reconcile(grab, jobsById, reportsInFlight)
         );
       }
@@ -181,7 +185,8 @@ export class DownloadPoller {
     grab: GrabsTable,
     jobsById: Map<string, ClientJob>,
     jobs: ClientJob[],
-    reportsInFlight: boolean
+    reportsInFlight: boolean,
+    protocol: ClientProtocol
   ): Promise<PollOutcome> {
     // V3-H9 — CORRELATION-FIRST adoption. Adopt ONLY by the stable external job identity (infohash /
     // NZO id) or the Mediarr correlation id carried in the client job's category/tag. NEVER by
@@ -213,10 +218,11 @@ export class DownloadPoller {
         .where("status", "in", ["pending", "dispatching", "dispatch_unknown"])
         .executeTakeFirst()
         .catch(() => ({ numUpdatedRows: 0n })); // unique-index conflict: another intent already owns it
-      return {
-        grabId: grab.id,
-        transition: Number(adopted.numUpdatedRows ?? 0n) > 0 ? "adopted" : "none",
-      };
+      const adoptedNow = Number(adopted.numUpdatedRows ?? 0n) > 0;
+      // The dispatch that would have recorded the seeding obligation never confirmed; an adopted
+      // torrent gets the same contract so import keeps its source and cleanup waits for seeding.
+      if (adoptedNow && protocol === "torrent") await this.#ensureSeedContract(grab);
+      return { grabId: grab.id, transition: adoptedNow ? "adopted" : "none" };
     }
 
     const ageMs = Date.now() - new Date(grab.grabbed_at).getTime();
@@ -267,6 +273,21 @@ export class DownloadPoller {
       .execute();
     await this.#clearAbsence(grab.id);
     return { grabId: grab.id, transition: "failed", reason };
+  }
+
+  async #ensureSeedContract(grab: GrabsTable): Promise<void> {
+    const indexer = grab.indexer_id
+      ? await this.db
+          .selectFrom("indexers")
+          .select(["seed_ratio", "seed_time_minutes", "pack_seed_time_minutes"])
+          .where("id", "=", grab.indexer_id)
+          .executeTakeFirst()
+      : undefined;
+    await new SeedContractStore(this.db).ensure(
+      grab.id,
+      grabSeedObligations(indexer, this.options.userSeedPolicy),
+      "merged"
+    );
   }
 
   async #reconcile(

@@ -69,6 +69,7 @@ import type { Runtime } from "../services/runtime.js";
 import { clientDependencies } from "../services/sourceDependencies.js";
 import {
   mergeSettings,
+  withoutClearedSettings,
   openSettings,
   redactSettings,
   sealColumn,
@@ -121,7 +122,7 @@ function validateEffectiveConfig(input: {
       throw validationError((error as Error).message);
     }
   }
-  if (input.kind === "realdebrid") {
+  if (input.kind === "realdebrid" || input.kind === "getcomics") {
     // a hosted service: no host/port, and the files land in Mediarr's own download directory
     const dir = input.settings.downloadDir;
     if (typeof dir !== "string" || !/^(\/|[A-Za-z]:[\\/])/.test(dir.trim()))
@@ -889,7 +890,7 @@ export function registerDownloadClientRoutes(
       const settings =
         body.settings === undefined
           ? storedSettings
-          : { ...storedSettings, ...mergeSettings(storedSettings, body.settings) };
+          : withoutClearedSettings({ ...storedSettings, ...mergeSettings(storedSettings, body.settings) }, body.settings);
       validateEffectiveConfig({ kind, enabled, host, port, settings });
 
       const authorize = currentAdminDatabaseWrite(req, runtime, "download-client.configure");

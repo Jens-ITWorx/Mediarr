@@ -42,23 +42,39 @@ export interface DuplicateCandidate {
  * renditions) and must never be consolidated, whatever their audio or byte evidence says.
  */
 export function isDistinctDeclaredVariant(a: DuplicateCandidate, b: DuplicateCandidate): boolean {
-  const byEntity = (candidate: DuplicateCandidate) => {
-    const map = new Map<string, Set<string>>();
-    for (const declaration of candidate.variants ?? []) {
-      const separator = declaration.indexOf("|");
-      if (separator <= 0) continue;
-      const entity = declaration.slice(0, separator);
-      const keys = map.get(entity) ?? new Set<string>();
-      keys.add(declaration.slice(separator + 1));
-      map.set(entity, keys);
-    }
-    return map;
-  };
-  const left = byEntity(a),
-    right = byEntity(b);
+  return disjointVariants(byEntity(a), byEntity(b));
+}
+
+function byEntity(candidate: DuplicateCandidate) {
+  const map = new Map<string, Set<string>>();
+  for (const declaration of candidate.variants ?? []) {
+    const separator = declaration.indexOf("|");
+    if (separator <= 0) continue;
+    const entity = declaration.slice(0, separator);
+    const keys = map.get(entity) ?? new Set<string>();
+    keys.add(declaration.slice(separator + 1));
+    map.set(entity, keys);
+  }
+  return map;
+}
+
+function disjointVariants(left: Map<string, Set<string>>, right: Map<string, Set<string>>) {
   for (const [entity, keys] of left) {
     const other = right.get(entity);
     if (other && ![...keys].some((key) => other.has(key))) return true;
+  }
+  return false;
+}
+
+function containsVariantPair(members: DuplicateCandidate[]) {
+  // Parse each declaration once. Candidates without declarations cannot form a pair.
+  const seen: Map<string, Set<string>>[] = [];
+  for (const member of members) {
+    if (!member.variants?.length) continue;
+    const current = byEntity(member);
+    if (!current.size) continue;
+    for (const prior of seen) if (disjointVariants(prior, current)) return true;
+    seen.push(current);
   }
   return false;
 }
@@ -181,7 +197,7 @@ export function buildDuplicateClusters(
 
   const clusters: DuplicateCluster[] = [];
   for (const [key, candidates] of [...groups.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    const byDuration = [...candidates].sort(
+    const byDuration = candidates.sort(
       (a, b) => a.durationSeconds! - b.durationSeconds! || a.assetId.localeCompare(b.assetId)
     );
     let cursor = 0;
@@ -194,26 +210,22 @@ export function buildDuplicateClusters(
       ) {
         end += 1;
       }
-      const window = byDuration.slice(cursor, end);
+      const start = cursor;
       cursor = end;
-      if (window.length < 2) {
-        excluded.push({ assetId: window[0]!.assetId, reason: "no_corroborating_peer" });
+      if (end === start + 1) {
+        excluded.push({ assetId: byDuration[start]!.assetId, reason: "no_corroborating_peer" });
+        continue;
+      }
+      const physical = byDuration[start]!.physicalFileId;
+      let other = start + 1;
+      while (other < end && byDuration[other]!.physicalFileId === physical) other++;
+      if (other === end) {
+        for (let i = start; i < end; i++)
+          excluded.push({ assetId: byDuration[i]!.assetId, reason: "same_physical_file" });
         continue;
       }
 
-      const physicalIds = new Set(window.map((candidate) => candidate.physicalFileId));
-      if (physicalIds.size < 2) {
-        excluded.push(
-          ...window.map((candidate) => ({
-            assetId: candidate.assetId,
-            reason: "same_physical_file" as const,
-          }))
-        );
-        continue;
-      }
-
-      const members = window.slice(0, maxClusterSize);
-      const durations = members.map((candidate) => candidate.durationSeconds!);
+      const members = byDuration.slice(start, Math.min(end, start + Math.trunc(maxClusterSize)));
       const fingerprint = members[0]!.fingerprint.value!.toLowerCase();
       const audioCodec = members[0]!.audioCodec!.trim().toLowerCase();
       const ownerKinds = [
@@ -221,8 +233,8 @@ export function buildDuplicateClusters(
           members.flatMap((candidate) => candidate.owners.map((owner) => owner.ownerKind))
         ),
       ].sort();
-      const minDurationSeconds = Math.min(...durations);
-      const maxDurationSeconds = Math.max(...durations);
+      const minDurationSeconds = members[0]!.durationSeconds!;
+      const maxDurationSeconds = members[members.length - 1]!.durationSeconds!;
       const clusterKey = key + ":" + Math.round(minDurationSeconds * 1000);
       clusters.push({
         id: "exact-audio:" + stableToken(clusterKey),
@@ -242,15 +254,13 @@ export function buildDuplicateClusters(
           "Audio codec matches and duration spread is within " + durationTolerance + " second(s).",
           "Ownership and physical file identity remain visible; hardlinks are never counted as removable duplicate bytes.",
           "Fingerprint evidence is corroborative only: every repair remains dry-run, reviewed and revalidated.",
-          ...(members.some((member, index) =>
-            members.slice(index + 1).some((other) => isDistinctDeclaredVariant(member, other))
-          )
+          ...(containsVariantPair(members)
             ? [
                 "Some members are declared as different variants of the same title (for example HD and UHD); those are kept as intentional variants.",
               ]
             : []),
         ],
-        truncated: window.length > maxClusterSize,
+        truncated: end - start > maxClusterSize,
       });
     }
   }

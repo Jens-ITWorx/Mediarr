@@ -13,3 +13,4 @@ export * from "./translation.js";
 export * from "./pgs.js";
 export * from "./coverage.js";
 export * from "./foreign-audio.js";
+export { TAG_PROFILE_SETTING, parseTagProfileSetting, type TagProfileSetting } from "./tag-profile.js";

@@ -284,3 +284,69 @@ it("rejects oversized CUE descriptors without registering a game", async () => {
   expect(result.examples[0]?.reason).toContain("1 MiB");
   expect(await ctx.handle.db.selectFrom("games").selectAll().execute()).toEqual([]);
 });
+it("registers regions, revisions and discs of one ROM as editions of one game", async () => {
+  file("roms/gba/Advance Wars (USA).gba");
+  file("roms/gba/Advance Wars (Europe) (Rev 1).gba");
+  file("roms/gba/Advance Wars (USA) (Beta).gba");
+  file("roms/psp/Star Ocean (USA) (Disc 1).iso", "disc one");
+  file("roms/psp/Star Ocean (USA) (Disc 2).iso", "disc two");
+  for (let n = 0; n < 2; n++)
+    expect(await scanExistingGames(ctx.handle.db, root, { mode: "apply" })).toMatchObject({ review: 0, registered: 5 });
+  const games = await ctx.handle.db.selectFrom("games").select(["identity_id", "title"]).orderBy("title").execute();
+  expect(games.map((game) => game.title)).toEqual(["Advance Wars (Europe)", "Advance Wars (USA) (Beta)", "Star Ocean (USA)"]);
+  const editions = await ctx.handle.db
+    .selectFrom("game_editions as e")
+    .innerJoin("file_assets as f", "f.id", "e.file_asset_id")
+    .select(["e.game_identity_id", "e.region", "e.revision", "e.disc_number", "f.path"])
+    .execute();
+  const of = (name: string) => editions.find((edition) => edition.path.endsWith(name))!;
+  expect(of("Advance Wars (Europe) (Rev 1).gba")).toMatchObject({ region: "Europe", revision: "Rev 1", disc_number: null });
+  expect(of("Advance Wars (Europe) (Rev 1).gba").game_identity_id).toBe(of("Advance Wars (USA).gba").game_identity_id);
+  expect(of("Star Ocean (USA) (Disc 2).iso")).toMatchObject({ region: "USA", disc_number: 2 });
+  expect(of("Star Ocean (USA) (Disc 2).iso").game_identity_id).toBe(of("Star Ocean (USA) (Disc 1).iso").game_identity_id);
+});
+it("fills region, revision and disc on editions registered before names were read", async () => {
+  file("roms/gba/Golden Sun (Europe) (Rev 1).gba");
+  await scanExistingGames(ctx.handle.db, root, { mode: "apply" });
+  await ctx.handle.db.updateTable("game_editions").set({ region: null, revision: "hand-set" }).execute();
+  await scanExistingGames(ctx.handle.db, root, { mode: "apply" });
+  expect(await ctx.handle.db.selectFrom("game_editions").select(["region", "revision"]).executeTakeFirstOrThrow()).toEqual({
+    region: "Europe",
+    revision: "hand-set",
+  });
+});
+it("registers several PS1 CUE sheets in one folder as the discs of one game", async () => {
+  file("roms/PS1/Final Fantasy VII (Europe)/Final Fantasy VII (Europe) (Disc 1).cue", 'FILE "FF7 (Disc 1).bin" BINARY');
+  file("roms/PS1/Final Fantasy VII (Europe)/FF7 (Disc 1).bin", "one");
+  file("roms/PS1/Final Fantasy VII (Europe)/Final Fantasy VII (Europe) (Disc 2).cue", 'FILE "FF7 (Disc 2).bin" BINARY');
+  file("roms/PS1/Final Fantasy VII (Europe)/FF7 (Disc 2).bin", "two");
+  for (let n = 0; n < 2; n++)
+    expect(await scanExistingGames(ctx.handle.db, root, { mode: "apply" })).toMatchObject({ review: 0, registered: 2 });
+  expect(await ctx.handle.db.selectFrom("games").select("title").execute()).toEqual([{ title: "Final Fantasy VII (Europe)" }]);
+  const editions = await ctx.handle.db.selectFrom("game_editions").select(["directory_path", "disc_number", "region"]).orderBy("disc_number").execute();
+  expect(editions.map((edition) => [path.basename(edition.directory_path!), edition.disc_number, edition.region])).toEqual([
+    ["Final Fantasy VII (Europe) (Disc 1).cue", 1, "Europe"],
+    ["Final Fantasy VII (Europe) (Disc 2).cue", 2, "Europe"],
+  ]);
+  expect(await ctx.handle.db.selectFrom("file_assets").selectAll().execute()).toHaveLength(0);
+});
+it("reads an .m3u playlist as the disc order of the game it names", async () => {
+  file("roms/PS1/Metal Gear Solid (USA).m3u", "#EXTM3U\nmgs-a.chd\nmgs-b.chd\n");
+  file("roms/PS1/mgs-a.chd", "a");
+  file("roms/PS1/mgs-b.chd", "b");
+  file("roms/PS1/Broken.m3u", "../escape.chd\n");
+  const report = await scanExistingGames(ctx.handle.db, root, { mode: "apply" });
+  expect(report).toMatchObject({ registered: 2, review: 1 });
+  expect(report.examples[0]).toMatchObject({ path: path.join("roms", "PS1", "Broken.m3u") });
+  expect(await ctx.handle.db.selectFrom("games").select("title").execute()).toEqual([{ title: "Metal Gear Solid (USA)" }]);
+  const editions = await ctx.handle.db
+    .selectFrom("game_editions as e")
+    .innerJoin("file_assets as f", "f.id", "e.file_asset_id")
+    .select(["e.disc_number", "e.region", "f.path"])
+    .orderBy("e.disc_number")
+    .execute();
+  expect(editions.map((edition) => [path.basename(edition.path), edition.disc_number, edition.region])).toEqual([
+    ["mgs-a.chd", 1, "USA"],
+    ["mgs-b.chd", 2, "USA"],
+  ]);
+});

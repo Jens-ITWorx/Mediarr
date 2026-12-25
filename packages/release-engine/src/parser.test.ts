@@ -85,6 +85,25 @@ describe("movies", () => {
     expect(parseRelease("Real.Steel.2011.1080p.BluRay-GRP").real).toBe(false); // lowercase word ≠ REAL
   });
 
+  it("reads the source only after the title/year boundary", () => {
+    const charlotte = parseRelease("Charlotte's Web 2006 720p HDTV");
+    expect(charlotte.title).toBe("Charlotte's Web");
+    expect(charlotte.quality.source).toBe("hdtv");
+    expect(classifyQuality(charlotte.quality)).toBe("HDTV-720p");
+    expect(classifyQuality(parseRelease("Charlottes.Web.2006.1080p.BluRay.x264-GRP").quality)).toBe("Bluray-1080p");
+    expect(classifyQuality(parseRelease("Web.Therapy.S01E01.720p.HDTV.x264-GRP").quality)).toBe("HDTV-720p");
+    // the same word after the boundary is still a source tag
+    expect(classifyQuality(parseRelease("Web.Therapy.S01E01.720p.WEB.h264-GRP").quality)).toBe("WEBDL-720p");
+    expect(parseRelease("Charlottes.Web.2006.720p").quality.source).toBe("unknown");
+  });
+
+  it("tells WEBRip from WEB-DL, however the WEB-Rip tag is separated", () => {
+    for (const tag of ["WEB-Rip", "WEB.Rip", "WEBRip", "WEB Rip", "web-rip"])
+      expect(classifyQuality(parseRelease(`Movie.2023.1080p.${tag}.x264-GRP`).quality), tag).toBe("WEBRip-1080p");
+    for (const tag of ["WEB-DL", "WEB.DL", "WEBDL", "WEB"])
+      expect(classifyQuality(parseRelease(`Movie.2023.1080p.${tag}.x264-GRP`).quality), tag).toBe("WEBDL-1080p");
+  });
+
   it("detects early-reject sources (CAM/TS)", () => {
     expect(classifyQuality(parseRelease("New.Movie.2026.HDCAM.x264-SCUM").quality)).toBe("CAM");
     expect(classifyQuality(parseRelease("New.Movie.2026.HD-TS.x264-SCUM").quality)).toBe("TELESYNC");

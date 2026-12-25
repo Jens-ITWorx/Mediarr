@@ -9,7 +9,6 @@ import { XMLParser, XMLValidator } from "fast-xml-parser";
 import type { Db } from "@mediarr/database";
 import {
   ImportExecutor,
-  SystemSevenZipTool,
   planArchiveExtraction,
   planZipArchive,
   planImport,
@@ -73,13 +72,6 @@ export function detectArchiveFormat(filePath: string): ArchiveFormat {
 
 /** External RAR extractor abstraction (so CBR support needs no bundled RAR code). */
 export type RarExtractor = ExternalArchiveTool;
-
-/** Default extractor: uses the guarded 7z listing/extraction adapter. Absent tool => unavailable. */
-export class SystemRarExtractor extends SystemSevenZipTool {
-  constructor(command = process.env.MEDIARR_7Z_PATH ?? "7z", timeoutMs = 30 * 60 * 1_000) {
-    super(command, timeoutMs);
-  }
-}
 
 export interface ArchiveIntegrity {
   ok: boolean;
@@ -146,7 +138,7 @@ export async function validateArchive(
         format,
         imageCount: 0,
         hasComicInfo: false,
-        issues: ["cbr requires an external unrar/7z tool (not configured)"],
+        issues: ["cbr requires an external unrar/7z/bsdtar tool (not available)"],
       };
     }
     const dir = await mkdtemp(path.join(tmpdir(), "mediarr-cbr-"));
@@ -447,7 +439,17 @@ export async function stageComicInfoUpdate(
     const src = new AdmZip(sourceSnapshot);
     const entries = src.getEntries();
     const reopened = assertArchivePlan(describeZipEntries(entries), COMIC_REWRITE_BUDGET);
-    if (JSON.stringify(reopened.entries) !== JSON.stringify(approved.entries))
+    // Compare the validated plans directly, without two full archive serializations.
+    if (
+      reopened.entries.length !== approved.entries.length ||
+      reopened.entries.some((entry, i) => {
+        const expected = approved.entries[i]!;
+        return entry.index !== expected.index || entry.path !== expected.path ||
+          entry.kind !== expected.kind || entry.uncompressedBytes !== expected.uncompressedBytes ||
+          entry.segments.length !== expected.segments.length ||
+          entry.segments.some((part, j) => part !== expected.segments[j]);
+      })
+    )
       throw new Error("comic archive changed after inspection");
     const existing = entries.find(
       (e) => path.basename(e.entryName).toLowerCase() === COMICINFO.toLowerCase()

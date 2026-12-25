@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSession } from "../auth.js";
+import { mixedReadScope, useSession } from "../auth.js";
+import { requireLibraryBatchAuthority } from "../lib/library-batch-authority.js";
 import { api } from "../lib/api.js";
 import { useObserveMode } from "../lib/observe-mode.js";
 import {
@@ -21,6 +22,7 @@ import { Button, FormField, QueryErrorState, SelectInput, TextInput, Toggle } fr
 
 type Update =
   | { key: "holdGrabs"; enabled: boolean }
+  | { key: "tagSubtitleProfile"; rule: { tagId: number; profileId: string } | null }
   | { key: "foreignAudioSubtitleProfile"; profileId: string | null }
   | { key: "familyDutchAudioScore"; score: number | null }
   | { key: "importMinFreeSpace"; bytes: number | null }
@@ -34,29 +36,33 @@ type Update =
 export function AcquisitionOptInsPanel() {
   const session = useSession();
   const [open, setOpen] = useState(false);
-  if (session.data?.user.role !== "admin") return null;
+  const scope = mixedReadScope(session.isSuccess ? session.data : null);
+  if (!scope || session.data?.user.role !== "admin") return null;
   // Read only when opened, like the add-defaults panel above it.
   return (
-    <details className="mt-8 rounded-panel border border-rule bg-raised p-4" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details className="mt-8 border-t border-rule py-4" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary className="cursor-pointer text-ui font-semibold">{t("acquisitionOptIns.title")}</summary>
       <p className="mt-1 text-meta text-ink-3">{t("acquisitionOptIns.description")}</p>
-      {open ? <AdminAcquisitionOptIns /> : null}
+      {open ? <AdminAcquisitionOptIns key={JSON.stringify(scope)} scope={scope} /> : null}
     </details>
   );
 }
 
-function AdminAcquisitionOptIns() {
+function AdminAcquisitionOptIns({ scope }: { scope: readonly [string, boolean] }) {
   const qc = useQueryClient();
   const observe = useObserveMode();
   const blocked = !observe.mutationsAllowed;
+  const queryKey = ["acquisition-opt-ins", ...scope];
   const optIns = useQuery({
-    queryKey: ["acquisition-opt-ins"],
+    queryKey,
     queryFn: async ({ signal }) => readAcquisitionOptIns(await api<unknown>("/acquisition/opt-ins", { signal })),
   });
   const save = useMutation({
-    mutationFn: async (update: Update) =>
-      readAcquisitionOptIns(await api<unknown>("/acquisition/opt-ins", { method: "PUT", body: JSON.stringify(update) })),
-    onSuccess: (data) => qc.setQueryData(["acquisition-opt-ins"], data),
+    mutationFn: async (update: Update) => {
+      requireLibraryBatchAuthority(qc, scope, true);
+      return readAcquisitionOptIns(await api<unknown>("/acquisition/opt-ins", { method: "PUT", body: JSON.stringify(update) }));
+    },
+    onSuccess: (data) => qc.setQueryData(queryKey, data),
   });
   return (
     <div id="acquisition-opt-ins" className="mt-4">
@@ -70,6 +76,8 @@ function AdminAcquisitionOptIns() {
             <ImportFloorRule data={optIns.data} disabled={blocked || save.isPending} onSave={(update) => save.mutate(update)} />
             <RevisionPreferenceRule data={optIns.data} disabled={blocked || save.isPending} onSave={(update) => save.mutate(update)} />
             <HoldGrabsRule data={optIns.data} disabled={blocked || save.isPending} onSave={(update) => save.mutate(update)} />
+            <TagSubtitleRule key={JSON.stringify([optIns.data.tagSubtitleProfile, optIns.data.tagSubtitleProfileInvalid])}
+              data={optIns.data} disabled={blocked || save.isPending} onSave={(update) => save.mutate(update)} />
             <ForeignAudioRule data={optIns.data} disabled={blocked || save.isPending} onSave={(update) => save.mutate(update)} />
             <FamilyAudioRule data={optIns.data} disabled={blocked || save.isPending} onSave={(update) => save.mutate(update)} />
             <UpgradeStopRules data={optIns.data} disabled={blocked || save.isPending} onSave={(update) => save.mutate(update)} />
@@ -173,6 +181,47 @@ function HoldGrabsRule({ data, disabled, onSave }: RuleProps) {
       <p className="mb-2 text-ink-2">{t("acquisitionOptIns.hold.explain")}</p>
       <Toggle id="opt-in-hold" label={t("acquisitionOptIns.hold.toggle")} checked={data.holdGrabs} disabled={disabled}
         onChange={(enabled) => onSave({ key: "holdGrabs", enabled })} />
+    </section>
+  );
+}
+
+export function TagSubtitleRule({ data, disabled, onSave }: RuleProps) {
+  const saved = data.tagSubtitleProfile;
+  const invalid = data.tagSubtitleProfileInvalid;
+  const [tag, setTag] = useState(String(saved?.tagId ?? ""));
+  const [profile, setProfile] = useState(saved?.profileId ?? "");
+  const tagId = data.subtitleTags.find((row) => String(row.id) === tag)?.id;
+  const profileId = data.languageProfiles.find((row) => row.id === profile)?.id;
+  const changed = invalid || tagId !== saved?.tagId || profileId !== saved?.profileId;
+  return (
+    <section aria-labelledby="opt-in-tag-heading">
+      <h3 id="opt-in-tag-heading" className="text-ui font-semibold">{t("acquisitionOptIns.tag.title")}</h3>
+      <p className="mb-2 text-ink-2">{t("acquisitionOptIns.tag.explain")}</p>
+      {invalid && <p role="alert" className="mb-2 text-warning">{t("acquisitionOptIns.tag.invalid")}</p>}
+      {(!data.subtitleTags.length || !data.languageProfiles.length) &&
+        <p className="mb-2 text-ink-2">{t("acquisitionOptIns.tag.empty")}</p>}
+      <div className="flex flex-wrap items-end gap-2">
+        <FormField label={t("acquisitionOptIns.tag.label")} htmlFor="opt-in-tag">
+          <SelectInput id="opt-in-tag" value={tagId ?? ""} disabled={disabled || !data.subtitleTags.length}
+            onChange={(event) => setTag(event.target.value)}>
+            <option value="">{t("acquisitionOptIns.tag.chooseTag")}</option>
+            {data.subtitleTags.map((row) => <option key={row.id} value={row.id}>{row.label}</option>)}
+          </SelectInput>
+        </FormField>
+        <FormField label={t("acquisitionOptIns.tag.profile")} htmlFor="opt-in-tag-profile">
+          <SelectInput id="opt-in-tag-profile" value={profileId ?? ""} disabled={disabled || !data.languageProfiles.length}
+            onChange={(event) => setProfile(event.target.value)}>
+            <option value="">{t("acquisitionOptIns.tag.chooseProfile")}</option>
+            {data.languageProfiles.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
+          </SelectInput>
+        </FormField>
+        <Button variant="secondary" disabled={disabled || !tagId || !profileId || !changed}
+          onClick={() => tagId && profileId && onSave({ key: "tagSubtitleProfile", rule: { tagId, profileId } })}>
+          {t("acquisitionOptIns.save")}
+        </Button>
+        {(saved || invalid) && <Button variant="secondary" disabled={disabled}
+          onClick={() => onSave({ key: "tagSubtitleProfile", rule: null })}>{t("acquisitionOptIns.tag.disable")}</Button>}
+      </div>
     </section>
   );
 }

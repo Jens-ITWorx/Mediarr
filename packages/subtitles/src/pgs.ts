@@ -6,6 +6,8 @@
  * engines expect) with a start and end time. Nothing here touches the filesystem.
  */
 
+import { nativePaint } from "@mediarr/storage/native-media";
+
 const SEGMENT_PDS = 0x14;
 const SEGMENT_ODS = 0x15;
 const SEGMENT_PCS = 0x16;
@@ -54,11 +56,27 @@ export class PgsParseError extends Error {
 /** Decode the PGS run-length encoding into palette indexes. */
 export function decodePgsRle(data: Buffer, width: number, height: number): Uint8Array {
   const pixels = new Uint8Array(width * height);
+  visitRuns(data, width, height, (x, y, length, color) => {
+    const start = y * width + x;
+    pixels.fill(color, start, start + length);
+  });
+  return pixels;
+}
+
+// Emit implicit zeroes too: palette index zero can be opaque, even on a short row.
+function visitRuns(
+  data: Buffer,
+  width: number,
+  height: number,
+  paint: (x: number, y: number, length: number, color: number) => void
+) {
   let x = 0;
   let y = 0;
   let i = 0;
   const put = (count: number, color: number) => {
-    for (let n = 0; n < count && x < width; n++) pixels[y * width + x++] = color;
+    const length = Math.min(count, width - x);
+    if (length > 0) paint(x, y, length, color);
+    x += length;
   };
   while (i < data.length && y < height) {
     const b = data[i++]!;
@@ -69,7 +87,7 @@ export function decodePgsRle(data: Buffer, width: number, height: number): Uint8
     if (i >= data.length) break;
     const flag = data[i++]!;
     if (flag === 0) {
-      // end of line
+      put(width - x, 0);
       x = 0;
       y++;
       continue;
@@ -88,7 +106,11 @@ export function decodePgsRle(data: Buffer, width: number, height: number): Uint8
     }
     put(count, color);
   }
-  return pixels;
+  while (y < height && width > 0) {
+    put(width - x, 0);
+    x = 0;
+    y++;
+  }
 }
 
 /** Parse a complete `.sup` buffer into timed caption images (small streams and tests). */
@@ -101,15 +123,8 @@ export function parsePgs(buf: Buffer): PgsCaption[] {
  * before the next is drawn: memory stays one caption deep however long the stream is.
  */
 export function* iteratePgs(buf: Buffer): Generator<PgsCaption> {
-  // Palettes are keyed by id: a composition names the palette its objects are drawn with.
-  const palettes = new Map<number, Map<number, PaletteEntry>>();
-  const objects = new Map<number, PgsObject>();
-  type Display = { startMs: number; placements: Placement[]; paletteId: number };
-  let pending: Display | null = null;
-  let current: Display | null = null;
+  const decoder = pgsDecoder(false);
   let offset = 0;
-  let count = 0;
-
   while (offset + 13 <= buf.length) {
     if (buf[offset] !== 0x50 || buf[offset + 1] !== 0x47)
       throw new PgsParseError(`missing PG segment marker at byte ${offset}`);
@@ -120,6 +135,69 @@ export function* iteratePgs(buf: Buffer): Generator<PgsCaption> {
     const end = start + size;
     if (end > buf.length) throw new PgsParseError("truncated PGS segment");
     const seg = buf.subarray(start, end);
+    const caption = decoder.accept(type, pts, seg);
+    if (caption) yield caption;
+    offset = end;
+  }
+  const last = decoder.finish();
+  if (last) yield last;
+}
+
+// A segment length is uint16. Read at most one segment ahead of recognition.
+// Only retained object fragments are copied so a tiny slice cannot pin a whole input chunk.
+export async function* streamPgs(
+  source: AsyncIterable<Buffer>,
+  maxBytes: number,
+  signal?: AbortSignal
+): AsyncGenerator<PgsCaption> {
+  const decoder = pgsDecoder(true);
+  const frame = Buffer.allocUnsafe(13 + 65535);
+  let used = 0,
+    need = 13,
+    offset = 0,
+    total = 0;
+  for await (const chunk of source) {
+    signal?.throwIfAborted();
+    total += chunk.length;
+    if (total > maxBytes) throw new PgsParseError("the subtitle stream exceeds the OCR byte limit");
+    let pos = 0;
+    while (pos < chunk.length) {
+      const n = Math.min(need - used, chunk.length - pos);
+      chunk.copy(frame, used, pos, pos + n);
+      pos += n;
+      used += n;
+      if (used < need) continue;
+      if (need === 13) {
+        if (frame[0] !== 0x50 || frame[1] !== 0x47)
+          throw new PgsParseError(`missing PG segment marker at byte ${offset}`);
+        need += frame.readUInt16BE(11);
+        if (used < need) continue;
+      }
+      const caption = decoder.accept(frame[10]!, frame.readUInt32BE(2), frame.subarray(13, need));
+      if (caption) yield caption;
+      offset += need;
+      need = 13;
+      used = 0;
+    }
+  }
+  signal?.throwIfAborted();
+  if (used >= 13) throw new PgsParseError("truncated PGS segment");
+  const last = decoder.finish();
+  if (last) yield last;
+}
+
+function pgsDecoder(reusable: boolean) {
+  const retain = (bytes: Buffer) => (reusable ? Buffer.from(bytes) : bytes);
+  // Palettes are keyed by id: a composition names the palette its objects are drawn with.
+  const palettes = new Map<number, Map<number, PaletteEntry>>();
+  const objects = new Map<number, PgsObject>();
+  type Display = { startMs: number; placements: Placement[]; paletteId: number };
+  let pending: Display | null = null;
+  let current: Display | null = null;
+  let count = 0;
+
+  function accept(type: number, pts: number, seg: Buffer): PgsCaption | null {
+    let output: PgsCaption | null = null;
     const ms = Math.round(pts / TICKS_PER_MS);
 
     if (type === SEGMENT_PCS && seg.length >= 11) {
@@ -146,7 +224,7 @@ export function* iteratePgs(buf: Buffer): Generator<PgsCaption> {
         );
         if (caption) {
           if (++count > MAX_CAPTIONS) throw new PgsParseError("too many subtitle captions");
-          yield caption;
+          output = caption;
         }
       }
       pending = placements.length ? { startMs: ms, placements, paletteId } : null;
@@ -165,25 +243,29 @@ export function* iteratePgs(buf: Buffer): Generator<PgsCaption> {
         const height = seg.readUInt16BE(9);
         if (width === 0 || height === 0 || width > MAX_DIMENSION || height > MAX_DIMENSION)
           throw new PgsParseError("PGS object has invalid dimensions");
-        objects.set(objectId, { width, height, data: [seg.subarray(11)] });
-      } else objects.get(objectId)?.data.push(seg.subarray(4));
+        objects.set(objectId, { width, height, data: [retain(seg.subarray(11))] });
+      } else objects.get(objectId)?.data.push(retain(seg.subarray(4)));
     } else if (type === SEGMENT_END && pending) {
       current = pending;
       pending = null;
     }
-    offset = end;
+    return output;
   }
-  if (current) {
-    const display: Display = current;
-    const caption = compose(
-      display.startMs,
-      null,
-      display.placements,
-      objects,
-      palettes.get(display.paletteId) ?? new Map()
-    );
-    if (caption) yield caption;
+  function finish(): PgsCaption | null {
+    if (current) {
+      const display: Display = current;
+      const caption = compose(
+        display.startMs,
+        null,
+        display.placements,
+        objects,
+        palettes.get(display.paletteId) ?? new Map()
+      );
+      if (caption) return caption;
+    }
+    return null;
   }
+  return { accept, finish };
 }
 
 function compose(
@@ -206,20 +288,29 @@ function compose(
   const height = bottom - top + PADDING * 2;
   if (width > MAX_DIMENSION + PADDING * 2 || height > MAX_DIMENSION + PADDING * 2) return null;
   const gray = new Uint8Array(width * height).fill(255);
+  const shades = new Uint8Array(256).fill(255);
+  for (const [index, entry] of palette) {
+    const luma = Math.min(1, Math.max(0, (entry.y - 16) / 219));
+    shades[index] = Math.round(255 - luma * (entry.alpha / 255) * 255);
+  }
   let ink = false;
   for (const { placement, object } of placed) {
-    const indexes = decodePgsRle(Buffer.concat(object.data), object.width, object.height);
-    for (let y = 0; y < object.height; y++)
-      for (let x = 0; x < object.width; x++) {
-        const entry = palette.get(indexes[y * object.width + x]!);
-        if (!entry || entry.alpha === 0) continue;
-        // Bright, opaque pixels are the glyphs; dark outlines and transparency stay background.
-        const luma = Math.min(1, Math.max(0, (entry.y - 16) / 219));
-        const value = Math.round(255 - luma * (entry.alpha / 255) * 255);
-        const at = (placement.y - top + PADDING + y) * width + (placement.x - left + PADDING + x);
-        if (value < gray[at]!) gray[at] = value;
-        if (value < 128) ink = true;
-      }
+    const data = object.data.length === 1 ? object.data[0]! : Buffer.concat(object.data);
+    const origin = (placement.y - top + PADDING) * width + placement.x - left + PADDING;
+    const painted = nativePaint(data, shades, gray, origin, width, object.width, object.height);
+    if (painted !== undefined) {
+      ink ||= painted;
+      continue;
+    }
+    visitRuns(data, object.width, object.height, (x, y, length, color) => {
+      const value = shades[color]!;
+      if (value === 255) return;
+      if (value < 128) ink = true;
+      const start = origin + y * width + x;
+      // Preserve the darkest pixel when objects overlap.
+      if (value === 0) gray.fill(0, start, start + length);
+      else for (let i = start; i < start + length; i++) if (value < gray[i]!) gray[i] = value;
+    });
   }
   return ink ? { startMs, endMs, width, height, gray } : null;
 }
@@ -228,7 +319,7 @@ function compose(
 export function captionToPgm(caption: Pick<PgsCaption, "width" | "height" | "gray">): Buffer {
   return Buffer.concat([
     Buffer.from(`P5\n${caption.width} ${caption.height}\n255\n`, "ascii"),
-    Buffer.from(caption.gray),
+    caption.gray,
   ]);
 }
 
@@ -237,7 +328,9 @@ const srtTime = (ms: number) =>
   `${pad(Math.floor(ms / 3_600_000))}:${pad(Math.floor(ms / 60_000) % 60)}:${pad(Math.floor(ms / 1000) % 60)},${pad(ms % 1000, 3)}`;
 
 /** Assemble recognised captions into SRT; empty recognitions are dropped. */
-export function captionsToSrt(items: { startMs: number; endMs: number | null; text: string }[]): string {
+export function captionsToSrt(
+  items: { startMs: number; endMs: number | null; text: string }[]
+): string {
   const cues: { start: number; end: number; text: string }[] = [];
   for (const [index, item] of items.entries()) {
     const text = item.text
@@ -247,7 +340,10 @@ export function captionsToSrt(items: { startMs: number; endMs: number | null; te
       .join("\n");
     if (!text) continue;
     const next = items[index + 1]?.startMs;
-    const end = Math.max(item.endMs ?? (next !== undefined ? next : item.startMs + 4000), item.startMs + 1);
+    const end = Math.max(
+      item.endMs ?? (next !== undefined ? next : item.startMs + 4000),
+      item.startMs + 1
+    );
     const previous = cues.at(-1);
     // Palette-only updates (fades) repeat the same caption back to back: one cue covers them.
     if (previous && previous.text === text && item.startMs - previous.end <= 100) {
@@ -257,7 +353,9 @@ export function captionsToSrt(items: { startMs: number; endMs: number | null; te
     cues.push({ start: item.startMs, end, text });
   }
   return cues
-    .map((cue, index) => `${index + 1}\n${srtTime(cue.start)} --> ${srtTime(cue.end)}\n${cue.text}\n`)
+    .map(
+      (cue, index) => `${index + 1}\n${srtTime(cue.start)} --> ${srtTime(cue.end)}\n${cue.text}\n`
+    )
     .join("\n");
 }
 

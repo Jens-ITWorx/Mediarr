@@ -2,11 +2,15 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { AppConfig } from "@mediarr/config";
-import type { DbHandle } from "@mediarr/database";
-import { migrations, migrateToLatest, sql } from "@mediarr/database";
-import { createBackup, pruneBackups } from "./backup.js";
+import type { Db, DbHandle } from "@mediarr/database";
+import { createPostgresDb, migrations, migrateToLatest, sql } from "@mediarr/database";
+import { backupsDir, createBackup, pruneBackups } from "./backup.js";
 import { readBackupPolicy } from "./backupPolicy.js";
-import { writeRollbackPoint } from "./rollbackPoint.js";
+import {
+  ROLLBACK_POINT_MAX_AGE_MS,
+  readRollbackPoint,
+  writeRollbackPoint,
+} from "./rollbackPoint.js";
 
 /**
  * Migration-safe startup (UNRAID_DEPLOYMENT "Upgrade safety"): Docker/Unraid is the updater,
@@ -43,12 +47,60 @@ async function withMigrationLockGuard<T>(handle: DbHandle, action: () => T): Pro
   });
 }
 
+function sameNames(a: readonly string[], b: readonly string[]): boolean {
+  const left = [...a].sort();
+  const right = [...b].sort();
+  return left.length === right.length && left.every((name, i) => name === right[i]);
+}
+
+/**
+ * The snapshot recorded for exactly this schema and pending set, when it is recent and its file
+ * still exists. Recent means within the rollback window: a crash loop retries within minutes,
+ * while an attempt days later (after running the old image meanwhile) needs a fresh snapshot.
+ */
+function reusablePreMigrationBackup(
+  config: Pick<AppConfig, "dataDir">,
+  applied: readonly string[],
+  pending: readonly string[],
+  now: number = Date.now()
+): string | null {
+  const point = readRollbackPoint(config);
+  if (!point || !sameNames(point.appliedBefore, applied) || !sameNames(point.pending, pending))
+    return null;
+  const age = now - Date.parse(point.createdAt);
+  if (age < 0 || age > ROLLBACK_POINT_MAX_AGE_MS) return null;
+  return existsSync(path.join(backupsDir(config), `${point.backupName}.db`))
+    ? point.backupName
+    : null;
+}
+
 function ownsLock(lockPath: string, token: string): boolean {
   try {
     return readFileSync(lockPath, "utf8") === token;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
+  }
+}
+
+/**
+ * Run schema work on a connection without the normal pool's statement timeout. On PostgreSQL the
+ * request pool bounds every statement at 30 s, which a migration that rewrites or indexes a large
+ * table can exceed; it then rolled back and every restart hit the same timeout. A dedicated
+ * single-connection pool without that bound is opened for the work and closed after it. SQLite
+ * has no statement timeout, so the normal handle is used.
+ */
+export async function withMigrationConnection<T>(
+  handle: DbHandle,
+  config: Pick<AppConfig, "database">,
+  work: (db: Db) => Promise<T>
+): Promise<T> {
+  if (handle.driver !== "postgres" || config.database.driver !== "postgres") return work(handle.db);
+  const migration = createPostgresDb(config.database.url.reveal(), { max: 1, unboundedStatements: true });
+  try {
+    return await work(migration.db);
+  } finally {
+    await migration.destroy();
   }
 }
 
@@ -109,22 +161,30 @@ export async function prepareDatabase(
       }
       // existing install about to change schema irreversibly → automatic pre-backup (SQLite)
       if (config.database.driver === "sqlite") {
-        const backup = await createBackup(handle.db, config);
-        backupName = backup.name;
-        if (!ownsLock(lockPath, token)) {
-          throw new Error("Migration lock ownership changed before recording its rollback point");
+        // A failed migration rolls back as a whole, so a restart retries the same pending set on the
+        // same schema. Reuse the snapshot taken for that attempt instead of adding a full backup on
+        // every restart of a crash loop until the disk is full.
+        const previous = reusablePreMigrationBackup(config, applied, pending);
+        if (previous) {
+          backupName = previous;
+        } else {
+          const backup = await createBackup(handle.db, config);
+          backupName = backup.name;
+          if (!ownsLock(lockPath, token)) {
+            throw new Error("Migration lock ownership changed before recording its rollback point");
+          }
+          // The way back for the previous image if this deploy is rolled back after migrating.
+          writeRollbackPoint(config, {
+            backupName,
+            appliedBefore: applied,
+            pending,
+            recordedBy: options.revision ?? null,
+          });
         }
-        // The way back for the previous image if this deploy is rolled back after migrating.
-        writeRollbackPoint(config, {
-          backupName,
-          appliedBefore: applied,
-          pending,
-          recordedBy: options.revision ?? null,
-        });
       }
       if (!ownsLock(lockPath, token))
         throw new Error("Migration lock ownership changed before migration");
-      await migrateToLatest(handle.db);
+      await withMigrationConnection(handle, config, migrateToLatest);
     } finally {
       await withMigrationLockGuard(handle, () => {
         if (ownsLock(lockPath, token)) rmSync(lockPath);
@@ -141,7 +201,7 @@ export async function prepareDatabase(
       }
     }
   } else {
-    await migrateToLatest(handle.db); // fresh install or no-op
+    await withMigrationConnection(handle, config, migrateToLatest); // fresh install or no-op
   }
 
   return { appliedBefore: applied.length, pending, backupName, refused: null };

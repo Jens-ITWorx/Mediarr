@@ -74,7 +74,8 @@ export function ShellIntro({ revision }: { revision: string | null | undefined }
     return (
       <section
         aria-label={t("tour.region")}
-        className="fixed bottom-4 right-4 z-[65] grid w-[min(22rem,calc(100vw-2rem))] gap-2 rounded-panel border border-rule bg-overlay p-4 text-ui shadow-e3"
+        data-shell-intro=""
+        className="fixed inset-x-0 bottom-(--strip-height) z-[65] grid gap-x-8 gap-y-1 border-t border-rule bg-overlay px-4 py-3 text-ui md:px-6"
       >
         <p className="text-meta text-ink-3">{t("tour.step", { step: step + 1, total: TOUR_STEPS.length })}</p>
         <h2 className="font-semibold text-ink">{t(current.titleKey)}</h2>
@@ -101,7 +102,8 @@ export function ShellIntro({ revision }: { revision: string | null | undefined }
   return (
     <section
       aria-label={t("whatsNew.region")}
-      className="fixed bottom-4 right-4 z-[65] grid w-[min(22rem,calc(100vw-2rem))] gap-2 rounded-panel border border-rule bg-overlay p-4 text-ui shadow-e3"
+      data-shell-intro=""
+        className="fixed inset-x-0 bottom-(--strip-height) z-[65] grid gap-x-8 gap-y-1 border-t border-rule bg-overlay px-4 py-3 text-ui md:px-6"
     >
       <h2 className="font-semibold text-ink">{t("whatsNew.title")}</h2>
       <ul className="grid list-disc gap-1 pl-5 text-ink-2">

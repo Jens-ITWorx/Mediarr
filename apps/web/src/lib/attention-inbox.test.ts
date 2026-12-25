@@ -2,6 +2,20 @@ import { describe, expect, it } from "vitest";
 import type { AttentionIncident, AttentionPage } from "@mediarr/contracts";
 import { attentionInternalHref, compareAttentionRows, parseAttentionSearch, readAttentionPage, readAttentionReceipt, sameAttentionReview, settleAttentionFlow } from "./attention-inbox.js";
 import { failingNotificationChannels } from "./home-signals.js";
+import { canReviewDelugeRejection } from "./attention-inbox.js";
+
+it("offers the Deluge review only on a current, resolvable unknown dispatch", () => {
+  const held: AttentionIncident = {
+    ...incident(), kind: "download-reconciliation", source: "download-recovery",
+    detail: "dispatch_unknown_unprovable_absence", actions: ["resolve"],
+    nextSteps: [{ kind: "action", action: "resolve", label: "resolve" }],
+  };
+  expect(canReviewDelugeRejection(held)).toBe(true);
+  expect(canReviewDelugeRejection({ ...held, state: "resolved" })).toBe(false);
+  expect(canReviewDelugeRejection({ ...held, detail: "stalled" })).toBe(false);
+  expect(canReviewDelugeRejection({ ...held, severity: "warning" })).toBe(false);
+  expect(canReviewDelugeRejection({ ...held, nextSteps: [] })).toBe(false);
+});
 const id = "11111111-1111-4111-8111-111111111111", second = "22222222-2222-4222-8222-222222222222", operationId = "33333333-3333-4333-8333-333333333333";
 const incident = (): AttentionIncident => ({ id, revision: "a".repeat(64), kind: "integration-unhealthy", severity: "critical", title: "Current incident", detail: null, source: "operations", occurrences: 1,
   first_seen_at: "2026-11-07T00:00:00.000Z", last_seen_at: "2026-11-07T00:00:00.000Z", state: "open", snoozed_until: null, resolved_at: null, actions: ["retest", "open:/operations"],

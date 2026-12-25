@@ -24,6 +24,7 @@ import { registerErrorHandling } from "./plugins/errors.js";
 import { registerActorContext, registerAuth, requireAdmin } from "./plugins/auth.js";
 import { registerBrowserMutationReceipts } from "./plugins/browserMutationReceipts.js";
 import { registerEffectGuard } from "./plugins/effectGuard.js";
+import { originFormTarget } from "./plugins/requestTarget.js";
 import { registerSettingsChangeLog } from "./services/settingsChangeLog.js";
 import { registerSettingsHistoryRoutes } from "./routes/settingsHistory.js";
 import { registerHealthUxRoutes } from "./routes/healthUx.js";
@@ -50,6 +51,9 @@ import { isAdultRootId, privacyScope } from "./services/adultScope.js";
 import { registerIndexerRoutes } from "./routes/indexers.js";
 import { registerDownloadClientRoutes } from "./routes/downloadClients.js";
 import { registerCalendarFeed, registerLibraryRoutes } from "./routes/library.js";
+import { registerTitleRefreshRoutes } from "./routes/titleRefresh.js";
+import { registerSystemLogRoutes } from "./routes/systemLogs.js";
+import { LogRing } from "./services/logRing.js";
 import { registerVideoLanguageEvidenceRoutes } from "./routes/videoLanguageEvidence.js";
 import { registerVideoTitleAliasesRoutes } from "./routes/videoTitleAliases.js";
 import { registerArtworkRoutes } from "./routes/artwork.js";
@@ -99,6 +103,7 @@ import { registerGamesRoutes } from "./routes/games.js";
 import { registerGameDumpRoutes } from "./routes/gameDumps.js";
 import { registerPodcastRoutes } from "./routes/podcasts.js";
 import { registerPeriodicalRoutes } from "./routes/periodicals.js";
+import { registerCourseRoutes } from "./routes/courses.js";
 import { registerNewsletterReaderRoutes } from "./routes/newsletterReader.js";
 import { registerReadingProgressRoutes } from "./routes/readingProgress.js";
 import { registerDigitalReleaseReminderRoutes } from "./routes/digitalReleaseReminders.js";
@@ -227,7 +232,11 @@ export async function buildApp({
   onRoute,
   sseKeepaliveMs,
 }: BuildAppOptions): Promise<FastifyInstance> {
+  // The log viewer's recent lines: fed after pino's redaction (see LogRing).
+  const logRing = new LogRing();
   const app = Fastify({
+    // Hooks and router must agree on the path: see originFormTarget.
+    rewriteUrl: (req) => originFormTarget(req.url),
     // A browser tab holds the live event stream open for ever; without this close() waits on it and
     // a stop only ends when Docker kills the container.
     forceCloseConnections: true,
@@ -248,6 +257,7 @@ export async function buildApp({
         ],
         censor: "[REDACTED]",
       },
+      hooks: { streamWrite: logRing.tee },
       serializers: {
         // Calendar feeds / webhook ingestion / compat accept a bearer secret as a query param
         // (external callers that cannot set headers). Never let that secret reach the logs.
@@ -404,6 +414,7 @@ export async function buildApp({
       registerDownloadClientRoutes(v1, dbHandle.db, runtime, new SafeHttpClient({ allowPrivateHosts: config.allowPrivateHosts, retries: 0, maxRedirects: 0 }), config.downloadRoots, config.allowPrivateHosts);
       registerDownloadAdoptionRoutes(v1, dbHandle.db);
       registerLibraryRoutes(v1, dbHandle.db, runtime);
+      registerTitleRefreshRoutes(v1, dbHandle.db, runtime);
       registerVideoUpgradeHistoryRoutes(v1, dbHandle.db, config);
       registerVideoUpgradeProtectionRoutes(v1, dbHandle.db, runtime);
       registerVideoComparisonRoutes(v1, dbHandle.db, runtime);
@@ -459,6 +470,7 @@ export async function buildApp({
       registerGameDumpRoutes(v1, dbHandle.db, runtime);
       registerPodcastRoutes(v1, dbHandle.db, runtime, config);
       registerPeriodicalRoutes(v1, dbHandle.db, runtime, config);
+      registerCourseRoutes(v1, dbHandle.db, runtime);
       registerNewsletterReaderRoutes(v1, dbHandle.db, runtime, config);
       registerReadingProgressRoutes(v1, dbHandle.db, runtime);
       registerDigitalReleaseReminderRoutes(v1, dbHandle.db, runtime);
@@ -532,6 +544,7 @@ export async function buildApp({
       registerConfigDraftRoutes(v1, dbHandle.db);
       registerActivityRoutes(v1, dbHandle.db, runtime);
       registerExtensionRoutes(v1, runtime, dbHandle.db);
+      registerSystemLogRoutes(v1, dbHandle.db, logRing, () => runtime.workbench.roots());
       v1.get("/openapi.json", { schema: { hide: true } }, async () => app.swagger());
       v1.get("/system/metrics", { schema: { hide: true } }, async (req, reply) => {
         // D5: process/route/job telemetry is operator configuration, not a user surface.

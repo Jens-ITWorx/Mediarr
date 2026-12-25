@@ -95,7 +95,7 @@ export function PeriodicalsPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="mx-auto max-w-[1600px] space-y-6 px-3 pb-12 md:px-4">
       <PageHeader
         title={t("nav.periodicals")}
         subtitle={t("periodicalsPage.magazinesAndNewslettersDeliveredAs")}

@@ -17,7 +17,7 @@ describe("dashboard active downloads", () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     qc.setQueryData(["session"], { user: { id: "home-actor", role: "admin" } });
     const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: qc }, createElement(HomePage)));
-    expect(html).toContain("Command Center");
+    expect(html).toContain("Home");
     qc.clear();
   });
   it("shows older active work independently of recent completed records and reports the total", () => {

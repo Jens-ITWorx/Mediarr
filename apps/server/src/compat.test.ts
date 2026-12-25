@@ -344,6 +344,45 @@ describe("radarr persona (Seerr contract)", () => {
     expect(put.json().monitored).toBe(false);
   });
 
+  it("an imported single-version movie reports its file with path, quality and probe", async () => {
+    const db = dbCtx.handle.db;
+    const list = await app.inject({ method: "GET", url: "/compat/radarr/api/v3/movie", headers: { "x-api-key": radarrKey } });
+    const movie = list.json().find((m: { tmdbId: number }) => m.tmdbId === 603);
+    const ref = await db.selectFrom("compat_numeric_ids").select("resource_ref").where("numeric_id", "=", movie.id).executeTakeFirstOrThrow();
+    const identityId = ref.resource_ref.slice("movie:".length);
+    const edition = await db.selectFrom("movie_editions").select("id").where("movie_identity_id", "=", identityId).executeTakeFirstOrThrow();
+    const original = await db.selectFrom("movies").select("representation_profile_id").where("identity_id", "=", identityId).executeTakeFirstOrThrow();
+    const single = await db.selectFrom("representation_profiles").select("id")
+      .where("domain", "=", "movie").where("name", "=", "Default (single)").executeTakeFirstOrThrow();
+    const now = new Date().toISOString();
+    await db.insertInto("file_assets").values({
+      id: "compat-movie-file", path: "/movies/The Matrix (1999)/The Matrix (1999).mkv", size_bytes: 4096, mtime: null,
+      media_info: JSON.stringify({ video: { codec: "x265", width: 3840, height: 2160 }, audio: [{ codec: "EAC3", channels: 5.1 }] }),
+      discovered_at: now, verified_at: now, missing_since: null, created_at: now, updated_at: now, device_id: null, inode: null,
+      link_count: null, quick_hash: null, import_quality: "Bluray-2160p", import_revision: null, post_processing_until: null,
+    }).execute();
+    await new MovieRepository(db).attachFile(edition.id, "compat-movie-file");
+    await db.updateTable("movies").set({ representation_profile_id: single.id }).where("identity_id", "=", identityId).execute();
+    try {
+      for (const url of ["/compat/radarr/api/v3/movie", `/compat/radarr/api/v3/movie/${movie.id}`]) {
+        const res = await app.inject({ method: "GET", url, headers: { "x-api-key": radarrKey } });
+        const body = res.json();
+        const found = Array.isArray(body) ? body.find((m: { id: number }) => m.id === movie.id) : body;
+        expect(found.hasFile).toBe(true);
+      }
+      const one = await app.inject({ method: "GET", url: `/compat/radarr/api/v3/movie/${movie.id}`, headers: { "x-api-key": radarrKey } });
+      expect(one.json().movieFile).toMatchObject({
+        path: "/movies/The Matrix (1999)/The Matrix (1999).mkv", size: 4096,
+        quality: { quality: { name: "Bluray-2160p", resolution: 2160 } },
+        mediaInfo: { videoCodec: "x265", audioCodec: "EAC3", audioChannels: 5.1 },
+      });
+    } finally {
+      await db.updateTable("movies").set({ representation_profile_id: original.representation_profile_id }).where("identity_id", "=", identityId).execute();
+      await db.deleteFrom("movie_edition_files").where("file_asset_id", "=", "compat-movie-file").execute();
+      await db.deleteFrom("file_assets").where("id", "=", "compat-movie-file").execute();
+    }
+  });
+
   it("MoviesSearch command enqueues acquire jobs", async () => {
     const list = await app.inject({
       method: "GET",
@@ -403,6 +442,33 @@ describe("radarr persona (Seerr contract)", () => {
       headers: { "x-api-key": radarrKey },
     });
     expect(lookup.json()[0].id).toBe(0);
+    // the provider id is free again, so a later add creates the film instead of a 409/500
+    expect(await new IdentityRepository(dbCtx.handle.db).findByExternalAlias("tmdb", "movie", "99999")).toEqual([]);
+  });
+});
+
+describe("deleted series can be added again", () => {
+  it("DELETE releases the series and episode provider ids", async () => {
+    const db = dbCtx.handle.db;
+    const repo = new SeriesRepository(db);
+    const identities = new IdentityRepository(db);
+    const seriesId = await repo.create({ title: "Removable", year: 2019 });
+    await identities.setExternalAlias(seriesId, { provider: "tvdb", namespace: "series", value: "777001" });
+    await identities.setExternalAlias(seriesId, { provider: "tmdb", namespace: "series", value: "777002" });
+    await repo.addSeason(seriesId, 1);
+    const episodeId = await repo.addEpisode(seriesId, { seasonNumber: 1, episodeNumber: 1, title: "Pilot" });
+    await identities.setExternalAlias(episodeId, { provider: "tmdb", namespace: "episode", value: "777003" });
+    const id = await numericIdFor(db, `series:${seriesId}`);
+    const del = await app.inject({
+      method: "DELETE",
+      url: `/compat/sonarr/api/v3/series/${id}?deleteFiles=false`,
+      headers: { "x-api-key": sonarrKey },
+    });
+    expect(del.statusCode).toBe(200);
+    expect(await db.selectFrom("series").select("identity_id").where("identity_id", "=", seriesId).execute()).toEqual([]);
+    expect(await identities.findByExternalAlias("tvdb", "series", "777001")).toEqual([]);
+    expect(await identities.findByExternalAlias("tmdb", "series", "777002")).toEqual([]);
+    expect(await identities.findByExternalAlias("tmdb", "episode", "777003")).toEqual([]);
   });
 });
 
@@ -509,6 +575,70 @@ describe("sonarr persona (Seerr contract)", () => {
     });
     expect(relisted.json()[0].monitored).toBe(false);
     expect(relisted.json()[0].id).toBe(episodes[0].id); // id stability
+  });
+
+  it("episode list carries the episode file and EpisodeSearch queues that episode", async () => {
+    const db = dbCtx.handle.db;
+    const ref = await db.selectFrom("compat_numeric_ids").select("resource_ref")
+      .where("numeric_id", "=", seriesCompatId).executeTakeFirstOrThrow();
+    const identityId = ref.resource_ref.slice("series:".length);
+    const episode = await db.selectFrom("episodes").select("identity_id")
+      .where("series_identity_id", "=", identityId).where("episode_number", "=", 1).executeTakeFirstOrThrow();
+    const now = new Date().toISOString();
+    await db.insertInto("file_assets").values({
+      id: "compat-episode-file", path: "/tv/Show/Season 01/Show - S01E01.mkv", size_bytes: 2048, mtime: null,
+      media_info: JSON.stringify({ video: { codec: "HEVC", width: 1920, height: 1080 } }), discovered_at: now,
+      verified_at: now, missing_since: null, created_at: now, updated_at: now, device_id: null, inode: null,
+      link_count: null, quick_hash: null, import_quality: "WEBDL-1080p", import_revision: null, post_processing_until: null,
+    }).execute();
+    await db.insertInto("episode_file_mappings").values({ episode_identity_id: episode.identity_id, file_asset_id: "compat-episode-file" }).execute();
+    // A series imported from Sonarr carries a single-slot representation profile: the HD persona
+    // must report its files and native monitoring, not an empty HD slot.
+    const original = await db.selectFrom("series").select("representation_profile_id")
+      .where("identity_id", "=", identityId).executeTakeFirstOrThrow();
+    const single = await db.selectFrom("representation_profiles").select("id")
+      .where("domain", "=", "series").where("name", "=", "Default (single)").executeTakeFirstOrThrow();
+    await db.updateTable("series").set({ representation_profile_id: single.id }).where("identity_id", "=", identityId).execute();
+    try {
+      const list = await app.inject({
+        method: "GET",
+        url: `/compat/sonarr/api/v3/episode?seriesId=${seriesCompatId}&includeEpisodeFile=true`,
+        headers: { "x-api-key": sonarrKey },
+      });
+      const [first, second] = list.json();
+      expect(first.hasFile).toBe(true);
+      expect(first.episodeFile).toMatchObject({
+        path: "/tv/Show/Season 01/Show - S01E01.mkv", size: 2048, seasonNumber: 1,
+        quality: { quality: { name: "WEBDL-1080p", resolution: 1080 } },
+        mediaInfo: { videoCodec: "HEVC", resolution: "1920x1080" },
+      });
+      expect(second.episodeFile).toBeUndefined();
+      const series = await app.inject({ method: "GET", url: `/compat/sonarr/api/v3/series/${seriesCompatId}`, headers: { "x-api-key": sonarrKey } });
+      expect(series.json().statistics.episodeFileCount).toBe(1);
+      const plain = await app.inject({
+        method: "GET",
+        url: `/compat/sonarr/api/v3/episode?seriesId=${seriesCompatId}`,
+        headers: { "x-api-key": sonarrKey },
+      });
+      expect(plain.json()[0].episodeFile).toBeUndefined();
+
+      const count = async () => Number((await db.selectFrom("jobs").select((eb) => eb.fn.countAll<number>().as("n"))
+        .where("type", "=", "acquire.search").executeTakeFirstOrThrow()).n);
+      const before = await count();
+      const search = await app.inject({
+        method: "POST",
+        url: "/compat/sonarr/api/v3/command",
+        headers: { "x-api-key": sonarrKey },
+        payload: { name: "EpisodeSearch", episodeIds: [first.id] },
+      });
+      expect(search.statusCode).toBe(201);
+      expect(await count()).toBe(before + 1);
+    } finally {
+      await db.updateTable("series").set({ representation_profile_id: original.representation_profile_id })
+        .where("identity_id", "=", identityId).execute();
+      await db.deleteFrom("episode_file_mappings").where("file_asset_id", "=", "compat-episode-file").execute();
+      await db.deleteFrom("file_assets").where("id", "=", "compat-episode-file").execute();
+    }
   });
 
   it("PUT /series toggles season monitoring", async () => {

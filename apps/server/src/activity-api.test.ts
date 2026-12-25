@@ -76,6 +76,20 @@ describe("Activity API", () => {
     expect(none.json().active).toEqual({ count: 0, more: false });
   });
 
+  it("serves the five stations to a signed-in reader only", async () => {
+    const url = "/api/v1/activity/stations";
+    expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
+    const stations = await app.inject({ method: "GET", url, headers: { cookie } });
+    expect(stations.statusCode, stations.body).toBe(200);
+    expect(stations.json().stations.map((entry: { id: string }) => entry.id)).toEqual([
+      "wanted",
+      "choice",
+      "download",
+      "import",
+      "subtitles",
+    ]);
+  });
+
   it("keeps the underlying command server-side EFFECT_DENIED in SHADOW_OBSERVE", async () => {
     await runtime.mode.setObserve(true);
     const list = await app.inject({

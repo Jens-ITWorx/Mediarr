@@ -33,6 +33,9 @@ interface GameRow {
   platformId: string;
   platform: string;
   editionCount: number;
+  /** Switch updates and DLC among the editions; absent on older servers */
+  updateCount?: number;
+  dlcCount?: number;
   fileCount: number;
   locationCount: number;
   totalBytes: number;
@@ -61,10 +64,15 @@ function gameCardSubtitle(game: GameRow): string {
       t(game.locationCount === 1 ? "games.card.locations.one" : "games.card.locations.other", { count: game.locationCount }),
       game.sizeBytes == null ? t("games.card.sizeUnknown") : formatBytes(game.sizeBytes),
     ].join(" · ");
+  // Updates and DLC belong to the game; only real copies count as editions
+  const extras = (game.updateCount ?? 0) + (game.dlcCount ?? 0);
+  const copies = game.editionCount - extras;
   return [
     game.platform,
     game.regions.length ? game.regions.join(", ") : null,
-    game.editionCount > 1 ? t("games.card.editions.other", { count: game.editionCount }) : null,
+    copies > 1 ? t("games.card.editions.other", { count: copies }) : null,
+    copies === 0 && extras > 0 ? t("games.card.baseMissing") : null,
+    game.dlcCount ? t("games.card.dlc", { count: game.dlcCount }) : null,
   ]
     .filter(Boolean)
     .join(" · ");

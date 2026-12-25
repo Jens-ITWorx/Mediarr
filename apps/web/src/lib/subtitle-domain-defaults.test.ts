@@ -56,6 +56,7 @@ describe("subtitle domain defaults (ST072)", () => {
   it("refuses an unknown response shape and labels the new plan item kind", () => {
     expect(subtitleDomainDefaultsSchema.safeParse({ fallback: null, domains: [{ domain: "movie" }] }).success).toBe(false);
     expect(migrationPlanKindLabel("subtitle-default")).toBe("Default subtitle profile");
+    expect(migrationPlanKindLabel("subtitle-assignment")).toBe("Subtitle profile per title");
     expect(migrationPlanKindLabel("movie")).toBe("movie");
   });
 });

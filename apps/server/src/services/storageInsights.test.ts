@@ -143,4 +143,22 @@ describe("storage insights from the database", () => {
     expect(result.growth.rows.find((row) => row.month === thisMonth && row.domain === "movie")?.bytes).toBe(1700);
     expect(result.quality[0]).toMatchObject({ domain: "movie", files: 3, analysed: 0 });
   });
+
+  it("attributes every file to each root it lies under in one pass, skipping files outside the roots", async () => {
+    const files = new FileAssetRepository(ctx.handle.db);
+    await files.upsertByPath({ path: "/media/Music/a.flac", sizeBytes: 40, mtime: MTIME });
+    await files.upsertByPath({ path: "/media/Music/Live/b.flac", sizeBytes: 60, mtime: MTIME });
+    await files.upsertByPath({ path: "/downloads/c.flac", sizeBytes: 999, mtime: MTIME });
+    const nested = [
+      ...roots,
+      { id: "library:live", kind: "library" as const, domain: "concerts", path: "/media/Music/Live/", writable: true },
+    ];
+    const result = await storageInsights({ db: ctx.handle.db, roots: nested, adult: false });
+    expect(result.yields.find((row) => row.domain === "music")).toMatchObject({ files: 2, bytes: 100, unknownBytes: 100 });
+    expect(result.yields.find((row) => row.domain === "concerts")).toMatchObject({ files: 1, bytes: 60 });
+    expect(result.yields.find((row) => row.domain === "movie")).toMatchObject({ files: 0, bytes: 0 });
+    const thisMonth = result.growth.months[11]!;
+    expect(result.growth.rows.find((row) => row.month === thisMonth && row.domain === "music")?.bytes).toBe(100);
+    expect(result.hardlinks.unmeasuredFiles).toBe(2);
+  });
 });

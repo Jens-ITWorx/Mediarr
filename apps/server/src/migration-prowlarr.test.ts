@@ -161,7 +161,7 @@ describe("Prowlarr comparison route", () => {
     expect(stored.plan).not.toContain("prowlarr-key");
   });
 
-  it("ST120: takes over a reviewed Prowlarr-only indexer, refused under DENY_ALL and never twice", async () => {
+  it("ST120: takes over a reviewed Prowlarr-only indexer, also under Observe, and never twice", async () => {
     const compared = await app.inject({
       method: "POST",
       url: "/api/v1/migration/prowlarr/reconcile",
@@ -176,27 +176,18 @@ describe("Prowlarr comparison route", () => {
         headers: { cookie },
         payload: { reportId: id, url: donorUrl, apiKey: "prowlarr-key", prowlarrIds },
       });
-    // the Observe profile (deny all side effects) refuses the apply centrally
+    // Observe (deny all side effects) allows this reviewed configuration import (owner 2026-12-23)
     await dbCtx.handle.db
       .insertInto("app_settings")
       .values({ key: "runtime.denyAllSideEffects", value: "1", updated_at: new Date().toISOString() })
       .onConflict((oc) => oc.column("key").doUpdateSet({ value: "1" }))
       .execute();
-    const denied = await takeover([2]);
-    expect([403, 503]).toContain(denied.statusCode);
-    expect(await dbCtx.handle.db.selectFrom("indexers").select("id").execute()).toHaveLength(1);
-    await dbCtx.handle.db
-      .updateTable("app_settings")
-      .set({ value: "0" })
-      .where("key", "=", "runtime.denyAllSideEffects")
-      .execute();
-
-    await app.inject({
-      method: "PUT",
-      url: "/api/v1/operations/mode",
-      headers: { cookie },
-      payload: { mode: "normal" },
+    // without a typed key and without a kept Prowlarr link there is no key to read Prowlarr with
+    const keyless = await app.inject({
+      method: "POST", url: "/api/v1/migration/prowlarr/takeover", headers: { cookie },
+      payload: { reportId, url: donorUrl, prowlarrIds: [2] },
     });
+    expect(keyless.statusCode, keyless.body).toBe(409);
     // an indexer that was not part of the reviewed comparison is refused
     expect((await takeover([1, 2])).statusCode).toBe(409);
     const applied = await takeover([2]);

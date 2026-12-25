@@ -85,6 +85,9 @@ export function parseDownloadPathMappings(value: unknown): PathMapping[] {
   return mappings;
 }
 
+/** Clients whose files Mediarr fetches itself, into a folder of its own. */
+const SELF_FETCHING_KINDS = new Set(["realdebrid", "getcomics"]);
+
 export function importPathMappings(kind: string, settings: Record<string, unknown>): PathMapping[] {
   const configured = parseDownloadPathMappings(settings.pathMappings);
   if (kind === "blackhole" && configured.length === 0) {
@@ -93,7 +96,7 @@ export function importPathMappings(kind: string, settings: Record<string, unknow
       configured.push({ remotePrefix: outputDir, localPrefix: outputDir });
   }
   // Real-Debrid files are fetched by Mediarr itself, so its download directory is already local
-  if (kind === "realdebrid" && configured.length === 0) {
+  if (SELF_FETCHING_KINDS.has(kind) && configured.length === 0) {
     const downloadDir = settings.downloadDir;
     if (typeof downloadDir === "string" && path.isAbsolute(downloadDir.trim()))
       configured.push({ remotePrefix: downloadDir.trim(), localPrefix: downloadDir.trim() });
@@ -168,14 +171,27 @@ export async function validateClientPaths(
   const badFolders = observed.filter((o) => o.check !== "ok").length;
   const incomplete = Boolean(snapshot && !validSnapshot) || (options.requireComplete &&
     (returned.length > jobs.length || jobs.some(job => !dirOf(job)) || sorted.length > observed.length));
+  // A client Mediarr runs itself (GetComics, Real-Debrid) writes into Mediarr's own folder, so
+  // with no extra mapping there is no remote path to prove: a writable folder is the whole proof.
+  const ownFolder =
+    SELF_FETCHING_KINDS.has(config.kind) && parseDownloadPathMappings(raw).length === 0 &&
+    !mappingListRejected && checkedMappings.length === 1 && checkedMappings[0]!.local === "ok" &&
+    (await withTimeout(
+      access(checkedMappings[0]!.localPrefix, constants.W_OK).then(() => true, () => false),
+      false
+    ))
+      ? checkedMappings[0]!.localPrefix
+      : null;
   const verdict =
     badMappings || badFolders || mappingListRejected || incomplete
       ? "problems"
-      : observed.length === 0
+      : observed.length === 0 && ownFolder === null
         ? "no_evidence"
         : "ok";
   const summary =
-    verdict === "ok"
+    verdict === "ok" && observed.length === 0 && ownFolder !== null
+      ? `Mediarr downloads into its own folder ${ownFolder}, which it can write to.`
+      : verdict === "ok"
       ? `All ${observed.length} folder(s) the client reported map to reachable local folders.`
       : verdict === "no_evidence"
         ? mappings.length === 0

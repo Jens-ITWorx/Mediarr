@@ -51,7 +51,7 @@ describe.each(await testDialects())("Series search upgrade [$name]", ({ create }
       const upgradedInventory = {
         ...before,
         albums: before.albums.map((row) => ({ ...row, first_release_date: null })),
-        editions: before.editions.map((row) => ({ ...row, artist_credits: null })),
+        editions: before.editions.map((row) => ({ ...row, artist_credits: null, media_formats: null })),
       };
       expect(await inventory()).toEqual(upgradedInventory);
       const upgraded = await db

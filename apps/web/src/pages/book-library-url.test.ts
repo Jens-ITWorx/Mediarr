@@ -37,6 +37,15 @@ function render(kind: "book" | "audio", search: Record<string, unknown>) {
       book("older", "Saga older", 1900, "nl"),
       book("newer", "Saga newer", 2000, "nl"),
       book("hidden", "Saga other language", 2024, "en"),
+      { ...book("unconfigured", "Unconfigured work", 2020, "en"), formats: [] },
+      { ...book("unmonitored", "Unmonitored work", 2020, "en"), monitored: false, formats: [] },
+      {
+        ...book("complete", "Completed work", 2020, "en"),
+        formats: [
+          { format: "epub", requirement: "required", state: "fulfilled", editionId: null },
+          { format: "pdf", requirement: "optional", state: "wanted", editionId: null },
+        ],
+      },
     ] }],
   });
   client.setQueryData(["books", "wanted"], { wanted: [] });
@@ -52,6 +61,18 @@ function render(kind: "book" | "audio", search: Record<string, unknown>) {
 }
 
 describe("book library URL state", () => {
+  it("only lists configured complete books under the Complete filter", () => {
+    const all = render("book", {});
+    expect(all).toContain("Unconfigured work");
+    expect(all).toContain("Unmonitored work");
+
+    const complete = render("book", { filter: "complete" });
+    expect(complete).toContain("Completed work");
+    expect(complete).not.toContain("Unconfigured work");
+    expect(complete).not.toContain("Unmonitored work");
+    expect(complete).not.toContain("Saga older");
+  });
+
   it("uses linked Books search, state, format, language and sort to show the intended works", () => {
     const html = render("book", { q: "Saga", filter: "monitored", format: "epub", language: "nl", sort: "year" });
     expect(html).toContain('value="Saga"');

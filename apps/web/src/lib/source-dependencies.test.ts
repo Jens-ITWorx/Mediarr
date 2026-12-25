@@ -9,6 +9,9 @@ describe("source dependencies (ST005)", () => {
     expect(lines[0]).toContain("2");
     expect(dependencyLines({ enabled: false, liveGrabs: 0, recentGrabs: 0, lastOfItsKind: true }, "indexer")).toHaveLength(1);
     expect(dependencyLines(null, "indexer")[0]).not.toBe(dependencyLines({ enabled: true, liveGrabs: 0, recentGrabs: 0, lastOfItsKind: false }, "indexer")[0]);
+    const uncertain = dependencyLines({ enabled: true, liveGrabs: 0, recentGrabs: 0, lastOfItsKind: null }, "indexer");
+    expect(uncertain).toHaveLength(1);
+    expect(uncertain[0]).toContain("could not verify");
     expect(() => parseSourceDependencies({ enabled: true, liveGrabs: -1, recentGrabs: 0, lastOfItsKind: null })).toThrow();
   });
 });

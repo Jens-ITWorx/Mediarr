@@ -3,6 +3,7 @@ import { createSqliteTestDb, type TestDbContext } from "@mediarr/database/testin
 import type { ArrSnapshot } from "./arr.js";
 import { indexerEndpointKey, isHiddenSecret, planFromArr } from "./plan.js";
 import { applyPlan } from "./apply.js";
+import { reconcileWithProwlarr } from "./prowlarr.js";
 
 const PROWLARR = "http://prowlarr.fixture.invalid:9696";
 
@@ -141,5 +142,41 @@ describe("imported indexer keys", () => {
     await ctx.handle.db.updateTable("indexers").set({ url: "http://elsewhere.fixture.invalid/api" }).execute();
     expect(await applyPlan(ctx.handle.db, plan)).toMatchObject({ merged: 0 });
     expect((await stored())[0]!.api_key).toBeNull();
+  });
+
+  it("does not bring a site back through Prowlarr once Mediarr searches it directly", async () => {
+    const db = ctx.handle.db;
+    const radarr = () => snapshot("radarr", "http://radarr.fixture.invalid", [syncedByProwlarr(3, "Alpha"), syncedByProwlarr(4, "Beta")]);
+    const prowlarr = () =>
+      snapshot("prowlarr", PROWLARR, [
+        { id: 3, name: "Alpha", protocol: "torrent", enable: true },
+        { id: 4, name: "Beta", protocol: "torrent", enable: true },
+      ]);
+    await applyPlan(db, await planFromArr(db, radarr()));
+    // Alpha now searches its own site and lost the suffix; Beta still runs through Prowlarr.
+    await db.updateTable("indexers").set({ name: "Alpha", protocol: "definition", url: "https://alpha.fixture.invalid/" })
+      .where("name", "=", "Alpha (Prowlarr)").execute();
+    for (const source of [radarr, prowlarr]) {
+      const plan = await planFromArr(db, source());
+      const actions = plan.items.filter((item) => item.kind === "indexer").map((item) => item.action);
+      expect(actions).toEqual(["skip-exists", source === prowlarr ? "merge" : "skip-exists"]);
+      await applyPlan(db, withKey(plan, "prowlarr-key"));
+    }
+    expect((await stored()).map((row) => [row.name, row.url])).toEqual([
+      ["Alpha", "https://alpha.fixture.invalid/"],
+      ["Beta (Prowlarr)", `${PROWLARR}/4/api`],
+    ]);
+    const report = reconcileWithProwlarr(
+      (await db.selectFrom("indexers").select(["id", "name", "protocol", "url", "priority"]).execute()).map((row) => ({ ...row, enabled: true })),
+      {
+        source: { app: "prowlarr", version: "1.0.0", location: PROWLARR },
+        indexers: ["Alpha", "Beta"].map((name, index) => ({
+          id: index + 3, name, protocol: "torrent", enable: true, privacy: "public", priority: 25, tags: [],
+          supportsSearch: true, appProfile: null, status: null, categories: [],
+        })),
+      } as never
+    );
+    expect(report.dependencies).toEqual({ enabledProxy: 1, disabledProxy: 0, enabledOther: 1, enabledMissing: 0 });
+    expect(report.matched.map((match) => match.diffs)).toEqual([[], []]);
   });
 });

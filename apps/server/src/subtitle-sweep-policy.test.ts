@@ -207,6 +207,12 @@ for (const dialect of await testDialects())
       expect(report.placed).toBe(0);
       expect(report.failureSample).toEqual(expect.arrayContaining([{ fileAssetId: expect.any(String), stage: "inventory", code: "EACCES" }]));
       expect(JSON.stringify(report)).not.toContain("Sensitive provider");
+      // an unreadable file still moves to the back of the sweep order, so it cannot starve the rest
+      expect(
+        (await ctx.handle.db.selectFrom("subtitle_search_state").select("file_asset_id").execute())
+          .map((row) => row.file_asset_id).sort()
+      ).toEqual([...files.values()].sort());
+      expect(await ctx.handle.db.selectFrom("subtitle_wanted").select("file_asset_id").execute()).toEqual([]);
       const first = await ctx.handle.db.selectFrom("attention_incidents").select("id")
         .where("fingerprint", "=", "subtitles:sweep-failures").execute();
       expect(first).toHaveLength(1);

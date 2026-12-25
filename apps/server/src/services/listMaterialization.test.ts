@@ -2,8 +2,15 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createSqliteTestDb, type TestDbContext } from "@mediarr/database/testing";
 import { nowIso } from "@mediarr/database";
-import { MovieRepository, BookRepository } from "@mediarr/domain";
-import { ListSyncEngine, TombstoneService } from "@mediarr/metadata";
+import {
+  BookRepository,
+  MovieRepository,
+  RepresentationProfileRepository,
+  resolveVideoSlot,
+  RootFolderRepository,
+  type RepresentationSlot,
+} from "@mediarr/domain";
+import { ListPreviewService, ListSyncEngine, TombstoneService } from "@mediarr/metadata";
 import { materializeListSource } from "./listMaterialization.js";
 
 let ctx: TestDbContext;
@@ -428,5 +435,287 @@ describe("ST062 per-run addition limit", () => {
     expect(nextRun.added).toBe(1);
     expect(nextRun.held).toBe(0);
     expect(await ctx.handle.db.selectFrom("movies").selectAll().execute()).toHaveLength(3);
+  });
+});
+
+describe("a list's own folder and quality profile", () => {
+  const slot = (overrides: Partial<RepresentationSlot> = {}): RepresentationSlot => ({
+    key: "default",
+    label: "Standard",
+    qualityProfileId: null,
+    rootFolderId: null,
+    clientTag: null,
+    required: true,
+    ...overrides,
+  });
+  async function quality(name: string) {
+    const id = randomUUID();
+    await ctx.handle.db
+      .insertInto("quality_profiles")
+      .values({
+        id,
+        name,
+        items: '["WEBDL-1080p"]',
+        cutoff: "WEBDL-1080p",
+        upgrades_allowed: 1,
+        min_format_score: 0,
+        cutoff_format_score: null,
+        format_scores: "{}",
+        size_limits: "{}",
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      })
+      .execute();
+    return id;
+  }
+  const folder = (domain: string, label: string) =>
+    new RootFolderRepository(ctx.handle.db).create({ domain, label, path: `/media/${domain}/${label}` });
+  const setups = () => new RepresentationProfileRepository(ctx.handle.db);
+  const route = (id: string, targetRoot: string | null, qualityProfileId: string | null = null) =>
+    ctx.handle.db
+      .updateTable("list_sources")
+      .set({ target_root: targetRoot, quality_profile_id: qualityProfileId })
+      .where("id", "=", id)
+      .execute();
+  /** What acquisition would use for this title, not merely what was stored on it. */
+  async function effective(domain: "movie" | "series", title: string) {
+    const row = await ctx.handle.db
+      .selectFrom(domain === "movie" ? "movies" : "series")
+      .select(["identity_id", "representation_profile_id"])
+      .where("title", "=", title)
+      .executeTakeFirstOrThrow();
+    const profile = (await setups().resolveForItem(domain, row.representation_profile_id))!;
+    const main = await resolveVideoSlot(
+      ctx.handle.db,
+      { domain, id: row.identity_id },
+      profile,
+      profile.slots[0]!.key
+    );
+    return {
+      setupId: row.representation_profile_id,
+      slots: profile.slots.length,
+      quality: main.slot.qualityProfileId,
+      folder: main.roots.placementRootFolderId,
+    };
+  }
+
+  it.each(["movie", "series"] as const)(
+    "gives an added %s both and leaves an existing title alone",
+    async (domain) => {
+      const main = await folder(domain, "Main");
+      const kids = await folder(domain, "Kids");
+      const hd = await quality("HD-1080p");
+      await setups().create({
+        name: "Default",
+        domain,
+        isDefault: true,
+        slots: [slot({ rootFolderId: main })],
+      });
+      const plain = await source(domain, "none");
+      await snapshot(plain, "Already here");
+      await materializeListSource(ctx.handle.db, plain);
+
+      const id = await source(domain);
+      await route(id, kids, hd);
+      await snapshot(id, "Already here");
+      await snapshot(id, "New title");
+      expect(await materializeListSource(ctx.handle.db, id)).toMatchObject({
+        added: 1,
+        monitored: 1,
+        errors: [],
+      });
+      expect(await effective(domain, "New title")).toMatchObject({ quality: hd, folder: kids });
+      expect(await effective(domain, "Already here")).toEqual({
+        setupId: null,
+        slots: 1,
+        quality: null,
+        folder: main,
+      });
+
+      await snapshot(id, "Next run");
+      expect((await materializeListSource(ctx.handle.db, id)).added).toBe(1);
+      expect((await effective(domain, "Next run")).setupId).toBe(
+        (await effective(domain, "New title")).setupId
+      );
+      expect((await setups().list(domain)).map((setup) => setup.name)).toEqual([
+        "Default",
+        "Import list · HD-1080p · Kids",
+      ]);
+    }
+  );
+
+  it("keeps the default for whatever the list leaves empty", async () => {
+    const main = await folder("movie", "Main");
+    const kids = await folder("movie", "Kids");
+    const standard = await quality("Standard");
+    const hd = await quality("HD-1080p");
+    await setups().create({
+      name: "Default",
+      domain: "movie",
+      isDefault: true,
+      slots: [slot({ rootFolderId: main, qualityProfileId: standard })],
+    });
+    const none = await source();
+    const onlyFolder = await source();
+    const onlyProfile = await source();
+    await route(onlyFolder, kids);
+    await route(onlyProfile, null, hd);
+    await snapshot(none, "Neither");
+    await snapshot(onlyFolder, "Folder only");
+    await snapshot(onlyProfile, "Profile only");
+    for (const id of [none, onlyFolder, onlyProfile])
+      expect((await materializeListSource(ctx.handle.db, id)).added).toBe(1);
+    expect(await effective("movie", "Neither")).toMatchObject({ setupId: null, folder: main });
+    expect(await effective("movie", "Folder only")).toMatchObject({ quality: standard, folder: kids });
+    expect(await effective("movie", "Profile only")).toMatchObject({ quality: hd, folder: main });
+  });
+
+  it("reuses a setup that already has this profile and folder", async () => {
+    const main = await folder("movie", "Main");
+    const hd = await quality("HD-1080p");
+    await setups().create({
+      name: "Default",
+      domain: "movie",
+      isDefault: true,
+      slots: [slot({ rootFolderId: main })],
+    });
+    const imported = await setups().create({
+      name: "Arr radarr 4 movie",
+      domain: "movie",
+      slots: [slot({ rootFolderId: main, qualityProfileId: hd, clientTag: "seedbox" })],
+    });
+    const id = await source();
+    await route(id, null, hd);
+    await snapshot(id, "New title");
+    await materializeListSource(ctx.handle.db, id);
+    expect((await effective("movie", "New title")).setupId).toBe(imported);
+    expect(await setups().list("movie")).toHaveLength(2);
+  });
+
+  it("never picks a setup whose retention rule the list did not ask for", async () => {
+    const main = await folder("movie", "Main");
+    const hd = await quality("HD-1080p");
+    const managed = await setups().create({
+      name: "Watch and clean up",
+      domain: "movie",
+      slots: [
+        slot({
+          rootFolderId: main,
+          qualityProfileId: hd,
+          lifecycle: {
+            subtitlesEnabled: true,
+            subtitleProfileId: null,
+            publishToMediaServer: true,
+            publishToTdarr: true,
+            retention: { mode: "managed", minimumAgeDays: 1 },
+          },
+        }),
+      ],
+    });
+    const id = await source();
+    await route(id, main, hd);
+    await snapshot(id, "New title");
+    await materializeListSource(ctx.handle.db, id);
+    const added = await effective("movie", "New title");
+    expect(added).toMatchObject({ quality: hd, folder: main });
+    expect(added.setupId).not.toBe(managed);
+  });
+
+  it("gives one version in the chosen profile when the default keeps several", async () => {
+    const hdRoot = await folder("movie", "HD");
+    const uhdRoot = await folder("movie", "UHD");
+    const kids = await folder("movie", "Kids");
+    const hd = await quality("HD-1080p");
+    await setups().create({
+      name: "HD and UHD",
+      domain: "movie",
+      isDefault: true,
+      slots: [
+        slot({ key: "1080p", rootFolderId: hdRoot }),
+        slot({ key: "2160p", rootFolderId: uhdRoot }),
+      ],
+    });
+    const withProfile = await source();
+    const folderOnly = await source();
+    await route(withProfile, null, hd);
+    await route(folderOnly, kids);
+    await snapshot(withProfile, "One version");
+    await snapshot(folderOnly, "Both versions");
+    await materializeListSource(ctx.handle.db, withProfile);
+    await materializeListSource(ctx.handle.db, folderOnly);
+    expect(await effective("movie", "One version")).toMatchObject({
+      slots: 1,
+      quality: hd,
+      folder: hdRoot,
+    });
+    const both = await effective("movie", "Both versions");
+    expect(both).toMatchObject({ slots: 2, folder: kids });
+    expect((await setups().get(both.setupId!))!.slots[1]!.rootFolderId).toBe(uhdRoot);
+  });
+
+  it.each(["folder", "profile"] as const)(
+    "keeps new titles out while its %s is gone, and adds them once it is fixed",
+    async (missing) => {
+      const kids = await folder("movie", "Kids");
+      const existing = await new MovieRepository(ctx.handle.db).create({
+        title: "Already here",
+        year: 2026,
+        monitored: false,
+      });
+      const id = await source();
+      if (missing === "folder") {
+        await route(id, kids);
+        await new RootFolderRepository(ctx.handle.db).remove(kids);
+      } else await route(id, null, randomUUID());
+      await snapshot(id, "Already here");
+      await snapshot(id, "New one");
+      await snapshot(id, "New two");
+      const reason =
+        missing === "folder"
+          ? "The folder chosen for this list is not a registered library folder for this media type."
+          : "The quality profile chosen for this list no longer exists.";
+
+      const list = await ctx.handle.db
+        .selectFrom("list_sources")
+        .selectAll()
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow();
+      const preview = await new ListPreviewService(ctx.handle.db).evaluate(list, [
+        { externalKey: "New one", title: "New one", year: 2026 },
+      ]);
+      expect(preview.items[0]).toMatchObject({ disposition: "POLICY_REJECTED", reason });
+
+      const held = await materializeListSource(ctx.handle.db, id);
+      expect(held).toMatchObject({ added: 0, monitored: 1, skipped: 2, held: 0, errors: [reason] });
+      expect(held.items.filter((item) => item.status === "skipped").map((item) => item.reason)).toEqual(
+        [`POLICY_REJECTED: ${reason}`, `POLICY_REJECTED: ${reason}`]
+      );
+      expect(
+        (await ctx.handle.db.selectFrom("movies").select("identity_id").execute()).map(
+          (row) => row.identity_id
+        )
+      ).toEqual([existing]);
+
+      await route(id, null);
+      expect(await materializeListSource(ctx.handle.db, id)).toMatchObject({ added: 2, errors: [] });
+    }
+  );
+
+  it("puts the profile of a book list on the wanted format", async () => {
+    const profile = await quality("Books");
+    const authorId = await new BookRepository(ctx.handle.db).createAuthor({ name: "An Author" });
+    const id = await source("book");
+    await route(id, null, profile);
+    await snapshot(id, "A book");
+    const result = await materializeListSource(ctx.handle.db, id, {
+      resolveBookAuthor: async () => authorId,
+    });
+    expect(result).toMatchObject({ added: 1, errors: [] });
+    expect(
+      await ctx.handle.db
+        .selectFrom("book_format_targets")
+        .select(["format", "quality_profile_id"])
+        .execute()
+    ).toEqual([{ format: "epub", quality_profile_id: profile }]);
   });
 });

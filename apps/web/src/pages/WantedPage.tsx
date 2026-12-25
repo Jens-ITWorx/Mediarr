@@ -6,7 +6,9 @@ import type { WantedSearch } from "../lib/wanted-search.js";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { canOperate, isCurrentMixedReadScope, mixedReadScope, useSession } from "../auth.js";
 import type { SessionResponse } from "@mediarr/contracts";
-import { MAX_BULK_SEARCH, runWantedBulkSearch, type WantedBulkResult } from "../lib/wanted-bulk-search.js";
+import { MAX_BULK_SEARCH, runWantedBulkSearch, type WantedBulkResult, type WantedSearchTarget } from "../lib/wanted-bulk-search.js";
+import { MAX_ALL_SEARCH, collectWantedTargets, runWantedSearchInBatches } from "../lib/wanted-all-search.js";
+import { confirmAction } from "../components/ConfirmHost.js";
 import { formatClockTime, formatDate, formatDateTime, formatRecent, formatRelative } from "../lib/format.js";
 import { nextSearchRound } from "../lib/home-signals.js";
 import { api } from "../lib/api.js";
@@ -18,6 +20,7 @@ import { WantedUnfollow } from "../components/WantedUnfollow.js";
 import { VideoSearchTitlesAction } from "../components/VideoSearchTitlesAction.js";
 import { Tooltip } from "../components/ui/Tooltip.js";
 import {
+  ActionMenu,
   Button,
   ExactTime,
   PageHeader,
@@ -303,30 +306,70 @@ function WantedContent({ scope }: { scope: readonly [string, boolean] }) {
     });
   }, [wanted.dataUpdatedAt]);
 
+  // One run at a time, for the visible view only; stopping leaves unsent titles unsent.
+  const startRun = () => {
+    const token = { stop: false, view, abandoned: false };
+    run.current = token; setStopping(false); setProgress(null); setBulkStatus(null);
+    const activeView = () => !token.abandoned && currentView.current === token.view && isCurrentMixedReadScope(queryClient, scope);
+    const canContinue = () => {
+      const currentSession = queryClient.getQueryData<SessionResponse | null>(["session"]);
+      return queryClient.isMutating({ mutationKey: ["automatic-acquisition"] }) === 0 && !token.stop && activeView() && canOperate(currentSession?.user.role) && permitted.current;
+    };
+    return { activeView, canContinue };
+  };
+  const sendSearch = async (target: WantedSearchTarget) => {
+    try {
+      return await api<unknown>("/search/acquire", { method: "POST", body: JSON.stringify({ resourceRef: target.resourceRef }) });
+    } finally {
+      void queryClient.invalidateQueries({ queryKey: ["attempts", target.resourceRef] });
+      void queryClient.invalidateQueries({ queryKey: ["decisions", target.resourceRef] });
+    }
+  };
+  const finishRun = (result: WantedBulkResult) => {
+    if (run.current?.abandoned || run.current?.view !== currentView.current || !isCurrentMixedReadScope(queryClient, scope)) return;
+    setBulkStatus(result); setProgress(null);
+    setSelected(new Set([...result.retryable, ...result.remaining].map(item => item.resourceRef).filter(ref => searchableItems.some(item => item.resourceRef === ref)).slice(0, MAX_BULK_SEARCH)));
+    void queryClient.invalidateQueries({ queryKey: ["wanted", state, domain, q, sort, cursor, ...scope], exact: true });
+  };
   const bulkSearch = useMutation({
     mutationFn: async (targets: (WantedItem & { resourceRef: string })[]) => {
-      const token = { stop: false, view, abandoned: false };
-      run.current = token; setStopping(false); setProgress(null); setBulkStatus(null);
-      const activeView = () => !token.abandoned && currentView.current === token.view && isCurrentMixedReadScope(queryClient, scope);
-      return runWantedBulkSearch(targets, async (target) => {
-        try {
-          return await api<unknown>("/search/acquire", { method: "POST", body: JSON.stringify({ resourceRef: target.resourceRef }) });
-        } finally {
-          void queryClient.invalidateQueries({ queryKey: ["attempts", target.resourceRef] });
-          void queryClient.invalidateQueries({ queryKey: ["decisions", target.resourceRef] });
-        }
-      }, () => {
-        const currentSession = queryClient.getQueryData<SessionResponse | null>(["session"]);
-        return queryClient.isMutating({ mutationKey: ["automatic-acquisition"] }) === 0 && !token.stop && activeView() && canOperate(currentSession?.user.role) && permitted.current;
-      }, (value) => { if (activeView()) setProgress(value); });
+      const { activeView, canContinue } = startRun();
+      return runWantedBulkSearch(targets, sendSearch, canContinue, (value) => { if (activeView()) setProgress(value); });
     },
-    onSuccess: (result) => {
-      if (run.current?.abandoned || run.current?.view !== currentView.current || !isCurrentMixedReadScope(queryClient, scope)) return;
-      setBulkStatus(result); setProgress(null);
-      setSelected(new Set([...result.retryable, ...result.remaining].map(item => item.resourceRef)));
-      void queryClient.invalidateQueries({ queryKey: ["wanted", state, domain, q, sort, cursor, ...scope], exact: true });
-    },
+    onSuccess: finishRun,
   });
+  // FS: past the 25 selectable rows, "Search all" walks every page of this list (up to MAX_ALL_SEARCH)
+  const allSearch = useMutation({
+    mutationFn: async () => {
+      const { activeView, canContinue } = startRun();
+      const { targets } = await collectWantedTargets(
+        (pageCursor) => {
+          const params = new URLSearchParams({
+            state,
+            limit: "50",
+            ...(domain ? { domain } : {}),
+            ...(q ? { q } : {}),
+            ...(sort ? { sort } : {}),
+            ...(pageCursor ? { cursor: pageCursor } : {}),
+          });
+          return api<WantedResult>(`/wanted?${params}`);
+        },
+        (item) => (item.resourceRef && !wantedRowTransfer(item, grabbedHere) ? { resourceRef: item.resourceRef, title: item.title } : null),
+        canContinue
+      );
+      return runWantedSearchInBatches(
+        targets,
+        (batch, report) => runWantedBulkSearch(batch, sendSearch, canContinue, (value) => { if (activeView()) setProgress(report(value)); }),
+        canContinue
+      );
+    },
+    onSuccess: finishRun,
+  });
+  const searchAll = async () => {
+    if (!(await confirmAction(t("wanted.all.question", { max: MAX_ALL_SEARCH }), { confirmLabel: t("wanted.all.run") }))) return;
+    allSearch.mutate();
+  };
+  const running = bulkSearch.isPending || allSearch.isPending;
 
   const toggleSelection = (resourceRef: string): void => {
     setBulkStatus(null);
@@ -491,10 +534,10 @@ function WantedContent({ scope }: { scope: readonly [string, boolean] }) {
       </div>
       {items.length > 0 && (
         <div className="mb-2 flex flex-wrap items-center gap-1.5 border-y border-rule bg-shell/40 py-1.5">
-          <Button variant="ghost" onClick={selectSearchable} disabled={searchableItems.length === 0 || bulkSearch.isPending}>
+          <Button variant="ghost" onClick={selectSearchable} disabled={searchableItems.length === 0 || running}>
             {t("wanted.selectSearchable")}
           </Button>
-          <Button variant="ghost" onClick={clearSelection} disabled={selected.size === 0 || bulkSearch.isPending}>
+          <Button variant="ghost" onClick={clearSelection} disabled={selected.size === 0 || running}>
             {t("wanted.clear")}
           </Button>
           <span className="text-meta text-ink-3" role="status">
@@ -505,7 +548,7 @@ function WantedContent({ scope }: { scope: readonly [string, boolean] }) {
           </span>
           <Tooltip content={bulkDisabledReason}><Button
             variant="primary"
-            disabled={!canMutate || selectedItems.length === 0 || bulkSearch.isPending || individualSearches > 0}
+            disabled={!canMutate || selectedItems.length === 0 || running || individualSearches > 0}
             onClick={() => bulkSearch.mutate(selectedItems)}
           >
             {bulkSearch.isPending
@@ -514,12 +557,21 @@ function WantedContent({ scope }: { scope: readonly [string, boolean] }) {
                 ? t("wanted.bulk.runCount", { count: selectedItems.length })
                 : t("wanted.bulk.run")}
           </Button></Tooltip>
+          {(hasNextPage || searchableItems.length > MAX_BULK_SEARCH) && (
+            <Tooltip content={bulkDisabledReason}><Button
+              variant="secondary"
+              disabled={!canMutate || running || individualSearches > 0}
+              onClick={() => void searchAll()}
+            >
+              {allSearch.isPending ? t("wanted.all.searching") : t("wanted.all.run")}
+            </Button></Tooltip>
+          )}
           <span className="text-meta text-ink-3">
             {t("wanted.bulk.hint")}
           </span>
         </div>
       )}
-      {bulkSearch.isPending && (
+      {running && (
         <div className="mb-3 flex flex-wrap items-center gap-2">
           {/* MA085: the count updates silently; only the start and the stop request are announced. */}
           <p role="status" className="sr-only">{stopping ? t("mav.bulk.stopRequested") : t("mav.bulk.started")}</p>
@@ -590,7 +642,7 @@ function WantedContent({ scope }: { scope: readonly [string, boolean] }) {
             </div>
           ) : (
             <>
-              <div className="hidden overflow-x-auto border-t border-rule md:block">
+              <div className="hidden overflow-x-auto border-t border-rule md:block xl:overflow-visible">
                 <table className="w-full min-w-[920px] border-collapse text-ui">
                   <thead>
                     <tr className="border-b border-rule text-left text-label uppercase tracking-label text-ink-3">
@@ -600,7 +652,7 @@ function WantedContent({ scope }: { scope: readonly [string, boolean] }) {
                       <th className="w-28 py-2 pr-3 font-medium">{t("wanted.col.media")}</th>
                       <th className="py-2 pr-3 font-medium">{t("wanted.col.title")}</th>
                       <th className="py-2 pr-3 font-medium">{t("wanted.col.reason")}</th>
-                      <th className="w-44 py-2 pr-3 font-medium">{t("wanted.col.search")}</th>
+                      <th className="w-72 py-2 text-right font-medium">{t("wanted.col.search")}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -608,7 +660,7 @@ function WantedContent({ scope }: { scope: readonly [string, boolean] }) {
                       const key = selectionKey(item);
                       const checked = key ? selected.has(key) : false;
                       const transfer = wantedRowTransfer(item, grabbedHere);
-                      const selectionDisabled = !key || Boolean(transfer) || (!checked && selected.size >= MAX_BULK_SEARCH) || bulkSearch.isPending;
+                      const selectionDisabled = !key || Boolean(transfer) || (!checked && selected.size >= MAX_BULK_SEARCH) || running;
                       return (
                         <tr
                           key={`${item.domain}:${item.id}`}
@@ -645,7 +697,7 @@ function WantedContent({ scope }: { scope: readonly [string, boolean] }) {
                           </td>
                           <td className="py-2 pr-3 text-meta text-ink-2">
                             {transfer ? (
-                              <StateChip tone="downloading">{transferLabel(transfer)}</StateChip>
+                              <span className="whitespace-nowrap"><StateChip tone="downloading">{transferLabel(transfer)}</StateChip></span>
                             ) : (
                               <WantedReasons item={item} />
                             )}
@@ -658,14 +710,16 @@ function WantedContent({ scope }: { scope: readonly [string, boolean] }) {
                             {["movie", "series"].includes(item.domain) && <VideoUpgradeBudgetHold value={item.upgradeBudgetHold} />}
                             <WantedAge item={item} />
                           </td>
-                          <td className="py-1.5 pr-3">
+                          <td className="py-1.5">
                             {item.resourceRef ? (
-                              <fieldset disabled={bulkSearch.isPending} className="flex min-w-0 flex-wrap items-center justify-end gap-1">
-                                {/* AU-F01: the row's actions sit side by side instead of four rows high */}
+                              <fieldset disabled={running} className="flex min-w-0 items-center justify-end gap-1">
+                                {/* AU-F01: two searches side by side; the rest waits behind one menu */}
                                 <legend className="sr-only">{t("wanted.col.search")}: {item.title}</legend>
                                 <MediaSearchActions compact resourceRef={item.resourceRef} label={item.title} onOutcome={rowOutcome(item)} />
-                                {item.searchTitlesTarget && <VideoSearchTitlesAction target={item.searchTitlesTarget} />}
-                                <WantedUnfollow item={item} />
+                                <ActionMenu accessibleLabel={t("wanted.moreFor", { title: item.title })}>
+                                  {item.searchTitlesTarget && <VideoSearchTitlesAction target={item.searchTitlesTarget} />}
+                                  <WantedUnfollow item={item} />
+                                </ActionMenu>
                               </fieldset>
                             ) : (
                               <span className="text-meta text-ink-3">{t("wanted.noTarget")}</span>
@@ -682,7 +736,7 @@ function WantedContent({ scope }: { scope: readonly [string, boolean] }) {
                   const key = selectionKey(item);
                   const checked = key ? selected.has(key) : false;
                   const transfer = wantedRowTransfer(item, grabbedHere);
-                      const selectionDisabled = !key || Boolean(transfer) || (!checked && selected.size >= MAX_BULK_SEARCH) || bulkSearch.isPending;
+                      const selectionDisabled = !key || Boolean(transfer) || (!checked && selected.size >= MAX_BULK_SEARCH) || running;
                   return (
                     <li key={`${item.domain}:${item.id}`} data-wanted-ref={item.resourceRef ?? undefined} className={`py-3 ${checked ? "bg-accent-muted/20" : ""}`}>
                       <div className="flex items-start gap-2">
@@ -729,7 +783,7 @@ function WantedContent({ scope }: { scope: readonly [string, boolean] }) {
                             </div>
                           </div>
                           {item.resourceRef && (
-                            <fieldset disabled={bulkSearch.isPending} className="mt-2 min-w-0">
+                            <fieldset disabled={running} className="mt-2 min-w-0">
                               <legend className="sr-only">{t("wanted.col.search")}: {item.title}</legend>
                               <MediaSearchActions compact resourceRef={item.resourceRef} label={item.title} onOutcome={rowOutcome(item)} />
                               {item.searchTitlesTarget && <VideoSearchTitlesAction target={item.searchTitlesTarget} />}

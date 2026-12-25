@@ -4,7 +4,7 @@ import { JobEngine } from "@mediarr/jobs";
 import { expect, it, vi } from "vitest";
 import { applySeriesTmdbAliasCorrection, previewSeriesTmdbAliasCorrection } from "./seriesTmdbAliasCorrection.js";
 
-it("holds linked episodes and corrects only an unlinked exact weak alias without changing episodes or jobs", async () => {
+it("holds linked episodes and corrects only an unlinked exact weak alias and stops searching episodes only the wrong entry had", async () => {
   const context = await createSqliteTestDb();
   try {
     const db = context.handle.db;
@@ -79,7 +79,10 @@ it("holds linked episodes and corrects only an unlinked exact weak alias without
     await expect(applySeriesTmdbAliasCorrection(db, seriesId, actor, unlinked.evidenceRevision, provider, authorize)).resolves.toEqual(unlinked);
     expect(await identities.findByExternalAlias("tmdb", "series", "303")).toEqual([seriesId]);
     expect(await identities.findByExternalAlias("tmdb", "series", "101")).toEqual([]);
-    expect(await db.selectFrom("episodes").selectAll().execute()).toEqual(episodes);
+    // Episode 2 has no file, no TheTVDB id and is not in the replacement entry.
+    expect(unlinked.strayEpisodeCount).toBe(1);
+    expect(await db.selectFrom("episodes").selectAll().execute()).toEqual(episodes.map((row) =>
+      row.identity_id === episodeId ? { ...row, monitored: 0, updated_at: expect.any(String) } : row));
     expect(await db.selectFrom("jobs").selectAll().execute()).toEqual(jobs);
     expect(await db.selectFrom("events").select("type").where("resource_ref", "=", `series:${seriesId}`).execute()).toEqual([{ type: "series.tmdb-alias.corrected" }]);
     await expect(applySeriesTmdbAliasCorrection(db, seriesId, actor, review.evidenceRevision, provider, authorize)).rejects.toThrow(/weak/);
@@ -96,8 +99,9 @@ it("corrects a weak alias when every file-linked episode is covered by the repla
     const seriesId = await repository.create({ title: "Covered series" });
     await repository.addSeason(seriesId, 1, true);
     const linked = await repository.addEpisode(seriesId, { seasonNumber: 1, episodeNumber: 1, title: "Linked", monitored: true });
-    await repository.addEpisode(seriesId, { seasonNumber: 1, episodeNumber: 2, title: "Unlinked beyond", monitored: true });
+    const beyond = await repository.addEpisode(seriesId, { seasonNumber: 1, episodeNumber: 2, title: "Unlinked beyond", monitored: true });
     const identities = new IdentityRepository(db);
+    await identities.setExternalAlias(beyond, { provider: "tvdb", namespace: "episode", value: "2020" });
     await identities.setExternalAlias(seriesId, { provider: "tmdb", namespace: "series", value: "101", confidence: 0.8 });
     await identities.setExternalAlias(seriesId, { provider: "tvdb", namespace: "series", value: "202" });
     const now = new Date().toISOString();
@@ -113,12 +117,16 @@ it("corrects a weak alias when every file-linked episode is covered by the repla
       seasons: [{ seasonNumber: 1, name: null, episodeCount: 1, airDate: null }],
     })) };
     const review = await previewSeriesTmdbAliasCorrection(db, seriesId, "admin", provider);
-    expect(review).toMatchObject({ fileLinkCount: 1, linkedOutsideProviderCount: 0, canApply: true, blockedReason: null });
+    // The source app knows episode 2 by its TheTVDB id, so it stays monitored.
+    expect(review).toMatchObject({
+      fileLinkCount: 1, linkedOutsideProviderCount: 0, strayEpisodeCount: 0, canApply: true, blockedReason: null,
+    });
     await expect(applySeriesTmdbAliasCorrection(db, seriesId, "admin", review.evidenceRevision, provider, async () => {}))
       .resolves.toEqual(review);
     expect(await identities.findByExternalAlias("tmdb", "series", "303")).toEqual([seriesId]);
     expect(await db.selectFrom("episode_file_mappings").selectAll().execute())
       .toEqual([{ episode_identity_id: linked, file_asset_id: "file" }]);
+    expect(await db.selectFrom("episodes").select("monitored").execute()).toEqual([{ monitored: 1 }, { monitored: 1 }]);
   } finally {
     await context.cleanup();
   }

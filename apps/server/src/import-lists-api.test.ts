@@ -171,6 +171,69 @@ it("rejects stale profile edits atomically and permits inherited policy", async 
   ).toMatchObject({ quality_profile_id: null, name: "Inherited", enabled: 0 });
 });
 
+it("only accepts a folder and quality profile that new titles can be given", async () => {
+  const request = (method: "POST" | "PUT", url: string, payload: Record<string, unknown>) =>
+    app.inject({ method, url: `/api/v1${url}`, headers: { cookie }, payload });
+  const rootFor = async (domain: string) => {
+    const response = await request("POST", "/root-folders", {
+      domain,
+      path: path.join(dir, `routing-${domain}`),
+      label: `Routing ${domain}`,
+    });
+    expect(response.statusCode, response.body).toBe(201);
+    return response.json().id as string;
+  };
+  const movieRoot = await rootFor("movie");
+  const seriesRoot = await rootFor("series");
+  const now = new Date().toISOString();
+  const profile = { id: "list-routing-profile" };
+  await dbCtx.handle.db
+    .insertInto("quality_profiles")
+    .values({
+      ...profile,
+      name: "List routing",
+      items: '["WEBDL-1080p"]',
+      cutoff: "WEBDL-1080p",
+      upgrades_allowed: 1,
+      min_format_score: 0,
+      cutoff_format_score: null,
+      format_scores: "{}",
+      size_limits: "{}",
+      created_at: now,
+      updated_at: now,
+    })
+    .execute();
+  const base = { name: "Routed", kind: "preview-fixture", domain: "movie", enabled: false };
+  for (const [payload, message] of [
+    [{ targetRoot: "missing-folder" }, "not a registered library folder"],
+    [{ targetRoot: seriesRoot }, "not a registered library folder"],
+    [{ qualityProfileId: "missing-profile" }, "no longer exists"],
+    [{ domain: "book", targetRoot: movieRoot }, "cannot have its own folder"],
+  ] as const) {
+    const refused = await request("POST", "/import-lists", { ...base, ...payload });
+    expect(refused.statusCode, refused.body).toBe(409);
+    expect(refused.json().message).toContain(message);
+    expect(refused.json().displayMessage?.key).toMatch(/^successMessage\.preview\./);
+  }
+  const stored = () =>
+    dbCtx.handle.db.selectFrom("list_sources").selectAll().where("name", "=", "Routed").execute();
+  expect(await stored()).toEqual([]);
+
+  const routing = { targetRoot: movieRoot, qualityProfileId: profile.id };
+  const created = await request("POST", "/import-lists", { ...base, ...routing });
+  expect(created.statusCode, created.body).toBe(201);
+  const url = `/import-lists/${created.json().id as string}`;
+  expect((await stored())[0]).toMatchObject({
+    target_root: movieRoot,
+    quality_profile_id: profile.id,
+  });
+  expect((await request("PUT", url, { targetRoot: seriesRoot, name: "Renamed" })).statusCode).toBe(409);
+  expect((await stored())[0]).toMatchObject({ target_root: movieRoot });
+  const cleared = await request("PUT", url, { targetRoot: null, qualityProfileId: null });
+  expect(cleared.statusCode, cleared.body).toBe(200);
+  expect((await stored())[0]).toMatchObject({ target_root: null, quality_profile_id: null });
+});
+
 it("validates year ranges and saves URL/filter edits without enabling a paused source", async () => {
   const created = await app.inject({
     method: "POST",

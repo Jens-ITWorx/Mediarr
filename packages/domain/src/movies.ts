@@ -106,10 +106,12 @@ export class MovieRepository {
     return id;
   }
 
+  /** An existing link stays (a same-path upgrade reuses the file's inventory row). */
   async attachFile(editionId: string, fileAssetId: string): Promise<void> {
     await this.db
       .insertInto("movie_edition_files")
       .values({ edition_id: editionId, file_asset_id: fileAssetId })
+      .onConflict((oc) => oc.columns(["edition_id", "file_asset_id"]).doNothing())
       .execute();
   }
 

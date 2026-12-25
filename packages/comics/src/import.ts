@@ -7,6 +7,7 @@ import { NamingEngine } from "@mediarr/naming";
 import { AcquisitionExclusionRepository } from "@mediarr/domain";
 import {
   containExistingPath,
+  GeneralUnpackError,
   ImportExecutor,
   planImport,
   prepareDomainImport, admitDomainImport, completeDomainImport, executeDomainImport,
@@ -154,6 +155,20 @@ async function importComicGrabFilesCore(
   for (const archive of archives) await current(db, archive);
   if (!archives.length) return recoveredFiles.length ? { status: "imported", importedFiles: recoveredFiles, linkedIssues: recoveredIssues, reason: null }
     : { status: "failed", importedFiles: [], linkedIssues: [], reason: "no comic archives (.cbz/.cbr) at output path" };
+
+  // A RAR comic the available tools cannot read says nothing about the download: it waits for review
+  // instead of being recorded as a broken release.
+  for (const archive of archives) {
+    if (detectArchiveFormat(archive) !== "cbr") continue;
+    const reason = !(await opts.rar?.available())
+      ? "no tool is available to open RAR comics (.cbr)"
+      : await opts.rar!.inspect(archive).then(
+          () => null,
+          (error: unknown) =>
+            error instanceof GeneralUnpackError && error.code === "EXTRACTOR_UNAVAILABLE" ? error.message : null
+        );
+    if (reason) return { status: "review", importedFiles: recoveredFiles, linkedIssues: recoveredIssues, reason };
+  }
 
   if (kind === "comic-issue") {
     const foundIssue = await repo.getIssue(id);

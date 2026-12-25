@@ -7,8 +7,8 @@
  * It also shows Web Push notifications: only the title/body/tag the server sent (the server already
  * withholds anything outside the recipient's privacy scope), and a click opens a same-origin URL.
  */
-const VERSION = "mediarr-shell-v2";
-const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icon.svg"];
+const VERSION = "mediarr-shell-v3";
+const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icon.svg", "/boot.css", "/boot.js"];
 
 const NOT_SHELL = ["/feeds/", "/metrics", "/docs", "/webhooks/", "/release-push"];
 
@@ -85,6 +85,16 @@ self.addEventListener("fetch", (event) => {
           return response;
         })
         .catch(() => caches.match("/index.html").then((cached) => cached || Response.error()))
+    );
+    return;
+  }
+
+  // the boot screen's own files: fresh when online, the installed copy when offline
+  if (url.pathname === "/boot.css" || url.pathname === "/boot.js") {
+    event.respondWith(
+      fetch(request).catch(() =>
+        caches.match(url.pathname).then((cached) => cached || Response.error())
+      )
     );
     return;
   }

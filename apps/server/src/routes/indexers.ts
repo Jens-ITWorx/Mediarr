@@ -8,6 +8,7 @@ import {
   indexerInputSchema,
   indexerUpdateSchema,
   deleteIndexersDefinitionsByIdParamsSchema,
+  getIndexersDefinitionsByIdSettingsQuerySchema,
   getIndexersQuerySchema,
   getSearchAttemptsQuerySchema,
   postIndexersTestAllBodySchema,
@@ -15,6 +16,7 @@ import {
   postIndexersByIdTestParamsSchema,
   putIndexersByIdParamsSchema,
   postIndexersDefinitionsImportBodySchema,
+  postIndexersDefinitionsByIdTestBodySchema,
 } from "@mediarr/contracts/requests/indexers";
 import type { Db, IndexersTable } from "@mediarr/database";
 import { nowIso } from "@mediarr/database";
@@ -22,6 +24,8 @@ import { parseRelease } from "@mediarr/release-engine";
 import {
   DefinitionClient,
   DefinitionStore,
+  definitionCompatibility,
+  IndexerAdmission,
   FLARESOLVERR_RISK_REQUIRED_MESSAGE,
   FlareSolverrHttp,
   isHttpSolverUrl,
@@ -30,6 +34,7 @@ import {
   RemoteDefinitionSource,
   serializeDisabledDomains,
   RssClient,
+  GetComicsClient,
   SearchPlanner,
   STATIC_INDEXER_CAPABILITIES,
   syncDefinitionSources,
@@ -38,16 +43,19 @@ import {
   INDEXER_REQUEST_TIMEOUT_SETTING,
   withIndexerRequestTimeout,
   type IndexerClient,
+  type IndexerDefinition,
 } from "@mediarr/indexers";
 import { SafeHttpClient, sanitizeForEgress, type HttpRequester } from "@mediarr/networking";
 import type { FastifyInstance } from "fastify";
 import { randomUUID } from "node:crypto";
+import { parse as parseYaml } from "yaml";
 import { readIndexerBudgetUsage } from "../services/indexerBudgetUsage.js";
 import { indexerProvenance } from "../services/indexerProvenance.js";
 import { isRoleAuthorized, requireAdmin } from "../plugins/auth.js";
 import { hideAdultRef, hidePrivateCorrelation, privacyScope } from "../services/adultScope.js";
 import { indexerDependencies } from "../services/sourceDependencies.js";
-import { openColumn, openSettings, sealColumn, sealSettings } from "../services/secret-fields.js";
+import { markPreparedAccountUsed, preparedAccount } from "../services/preparedAccounts.js";
+import { openColumn, openSettings, sealColumn, sealSettings, SECRET_KEY_RE } from "../services/secret-fields.js";
 
 const RSS_PROTOCOL_SETTING = "mediarrReleaseProtocol";
 const WEBSITE_SETTINGS = ["mediarrWebsiteUrl", "mediarrWebsiteRevision"] as const;
@@ -60,6 +68,34 @@ function preserveWebsiteSettings(settings: Record<string, unknown>, existing: st
   for (const key of WEBSITE_SETTINGS) {
     if (Object.hasOwn(stored, key)) result[key] = stored[key];
     else delete result[key];
+  }
+  return result;
+}
+
+/** Names of a definition's settings that must be stored encrypted and are never sent back. */
+function definitionSecrets(definition: IndexerDefinition | null | undefined): RegExp {
+  const named = (definition?.settings ?? [])
+    .filter((setting) => setting.type === "password")
+    .map((setting) => setting.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return named.length ? new RegExp(`${SECRET_KEY_RE.source}|^(?:${named.join("|")})$`, "i") : SECRET_KEY_RE;
+}
+
+/** The part of a prepared account a definition asks for; choices keep their own reviewed value. */
+function accountSettings(
+  definition: IndexerDefinition | null | undefined, settings: Record<string, string>
+): Record<string, string> {
+  const asked = new Set((definition?.settings ?? [])
+    .filter((setting) => ["text", "password", "checkbox"].includes(setting.type)).map((setting) => setting.name));
+  return Object.fromEntries(Object.entries(settings).filter(([name]) => asked.has(name)));
+}
+
+function withDefinitionSettings(
+  settings: Record<string, unknown>, changes: Record<string, string | null> | undefined
+): Record<string, unknown> {
+  const result = { ...settings };
+  for (const [name, value] of Object.entries(changes ?? {})) {
+    if (value === null) delete result[name];
+    else result[name] = value;
   }
   return result;
 }
@@ -207,6 +243,13 @@ export interface IndexerServices {
   /** fetches operator-chosen remote definition sources (ADR 0002) */
   definitionHttp?: HttpRequester;
   clientFor: (row: IndexersTable) => Promise<IndexerClient>;
+  /**
+   * The indexer request path of one configured indexer (proxy and request timeout applied), so a
+   * definition test goes out exactly like that indexer's searches do.
+   */
+  indexerHttpFor?: (row: IndexersTable) => HttpRequester;
+  /** The plain indexer transport for a definition test against a URL without an indexer row. */
+  indexerHttp?: HttpRequester;
   /** Invalidates a prepared client after its URL/auth/protocol/config changes. */
   invalidate?: (id?: string) => void;
   cipher?: SecretBox;
@@ -215,9 +258,10 @@ export interface IndexerServices {
 async function configuredReleaseProtocol(
   row: IndexersTable,
   services: IndexerServices
-): Promise<"torrent" | "usenet" | "unknown"> {
+): Promise<"torrent" | "usenet" | "direct" | "unknown"> {
   if (row.protocol === "torznab") return "torrent";
   if (row.protocol === "newznab") return "usenet";
+  if (row.protocol === "getcomics") return "direct";
   if (row.protocol === "rss")
     return configuredRssProtocol(row.settings, services.cipher) ?? "unknown";
   if (!row.definition_id) {
@@ -244,7 +288,7 @@ async function configuredReleaseProtocol(
       500
     );
   }
-  return stored.definition.protocol ?? "unknown";
+  return stored.definition.protocol;
 }
 
 export function createIndexerServices(
@@ -263,13 +307,18 @@ export function createIndexerServices(
     breakerNeutralStatuses: [429],
     retries: 0,
   });
+  // Every call to FlareSolverr starts a whole browser: two at a time is what a home server can
+  // spare. It answers 500 for a site it could not open, which says nothing about FlareSolverr.
+  const solverHttp = new SafeHttpClient({
+    allowPrivateHosts: config.allowPrivateHosts,
+    breakerNeutralStatuses: [500],
+    maxConcurrencyPerHost: 2,
+    retries: 0,
+  });
   const definitionStore = new DefinitionStore(db);
   const prepared = new Map<string, IndexerClient>();
 
-  const clientFor = async (row: IndexersTable): Promise<IndexerClient> => {
-    if (clientOverride) return clientOverride;
-    const cached = prepared.get(row.id);
-    if (cached) return cached;
+  const indexerHttpFor = (row: IndexersTable): HttpRequester => {
     const proxy = parseProxyConfig(row.proxy);
     const transport = row.protocol === "torznab" || row.protocol === "newznab" ? torznabHttp : http;
     // Delegation is bound to the indexer's own host; without acknowledgeRisk GETs stay fail-closed.
@@ -278,11 +327,20 @@ export function createIndexerServices(
         ? new FlareSolverrHttp(transport, proxy.url!, new URL(row.url).host, {
             acknowledgeRisk: proxy.acknowledgeRisk === true,
             targetPolicy: { allowPrivateHosts: config.allowPrivateHosts },
+            solver: solverHttp,
             ...(config.flareSolverrLookup ? { lookup: config.flareSolverrLookup } : {}),
           })
         : transport;
-    const indexerHttp = withIndexerRequestTimeout(proxyHttp, row.settings);
+    return withIndexerRequestTimeout(proxyHttp, row.settings);
+  };
+
+  const clientFor = async (row: IndexersTable): Promise<IndexerClient> => {
+    if (clientOverride) return clientOverride;
+    const cached = prepared.get(row.id);
+    if (cached) return cached;
+    const indexerHttp = indexerHttpFor(row);
     let client: IndexerClient;
+
     if (row.protocol === "definition") {
       if (!row.definition_id)
         throw new AppError(
@@ -304,6 +362,13 @@ export function createIndexerServices(
         indexerName: row.name,
         baseUrl: row.url,
         settings: openSettings(row.settings, cipher) as Record<string, string>,
+        downloadHttp: withIndexerRequestTimeout(http, row.settings),
+      });
+    } else if (row.protocol === "getcomics") {
+      client = new GetComicsClient(indexerHttp, {
+        indexerId: row.id,
+        indexerName: row.name,
+        url: row.url,
       });
     } else if (row.protocol === "rss") {
       const releaseProtocol = configuredRssProtocol(row.settings, cipher);
@@ -341,6 +406,8 @@ export function createIndexerServices(
     planner,
     definitionStore,
     definitionHttp: http,
+    indexerHttp: http,
+    indexerHttpFor,
     clientFor,
     invalidate,
     ...(cipher ? { cipher } : {}),
@@ -555,6 +622,11 @@ export function registerIndexerRoutes(
     }
   );
 
+  const secretsFor = async (definitionId: string | null): Promise<RegExp> =>
+    definitionId
+      ? definitionSecrets((await services.definitionStore.get(definitionId).catch(() => null))?.definition)
+      : SECRET_KEY_RE;
+
   app.post(
     "/indexers",
     { schema: { body: indexerInputSchema, tags: ["indexers"] } },
@@ -577,10 +649,13 @@ export function registerIndexerRoutes(
         definition_id: body.definitionId ?? null,
         settings: sealSettings(
           settingsWithRequestTimeout(
-            settingsWithRssProtocol(body.settings, body.protocol, body.releaseProtocol ?? null),
+            settingsWithRssProtocol(
+              withDefinitionSettings(body.settings, body.definitionSettings), body.protocol, body.releaseProtocol ?? null
+            ),
             body.requestTimeoutMs
           ),
-          services.cipher
+          services.cipher,
+          await secretsFor(body.definitionId ?? null)
         ),
         request_delay_ms: body.requestDelayMs ?? null,
         rate_limit_per_hour: body.rateLimitPerHour ?? null,
@@ -603,7 +678,7 @@ export function registerIndexerRoutes(
   app.get("/indexers/:id/dependencies", { schema: { params: putIndexersByIdParamsSchema, tags: ["indexers"] } }, async (req) => {
     requireAdmin(req);
     const { id } = req.params as { id: string };
-    const result = await indexerDependencies(db, id);
+    const result = await indexerDependencies(db, id, (row) => configuredReleaseProtocol(row, services));
     if (!result) throw new AppError(ErrorCode.NOT_FOUND, "Indexer not found", 404);
     return result;
   });
@@ -651,23 +726,40 @@ export function registerIndexerRoutes(
           : protocol === existing.protocol
             ? storedProtocol
             : null;
+      const account = body.preparedAccount ? await preparedAccount("indexer", existing.url) : null;
+      if (body.preparedAccount && !account)
+        throw new AppError(ErrorCode.CONFLICT, "No account is prepared on the server for this indexer, or it expired.", 409);
+      const definition = definitionId
+        ? (await services.definitionStore.get(definitionId).catch(() => null))?.definition
+        : null;
+      // Whatever key the old address used must not travel to the new one.
+      const apiKey = body.apiKey !== undefined ? body.apiKey
+        : account ? (protocol === "torznab" || protocol === "newznab" ? account.settings.apiKey ?? null : null)
+          : protocol === "definition" && protocol !== existing.protocol ? null
+            : undefined;
       const updateSettings =
+        account !== null ||
         body.requestTimeoutMs !== undefined ||
         body.settings !== undefined ||
+        body.definitionSettings !== undefined ||
         body.releaseProtocol !== undefined ||
         protocol !== existing.protocol;
       const settings = updateSettings
         ? sealSettings(
             settingsWithRequestTimeout(
               settingsWithRssProtocol(
-                preserveWebsiteSettings(body.settings ?? openSettings(existing.settings, services.cipher), existing.settings),
+                withDefinitionSettings(
+                  preserveWebsiteSettings(body.settings ?? openSettings(existing.settings, services.cipher), existing.settings),
+                  { ...accountSettings(definition, account?.settings ?? {}), ...body.definitionSettings }
+                ),
                 protocol,
                 releaseProtocol
               ),
               body.requestTimeoutMs,
               existing.settings
             ),
-            services.cipher
+            services.cipher,
+            definitionSecrets(definition)
           )
         : undefined;
       const updated = await db
@@ -676,8 +768,8 @@ export function registerIndexerRoutes(
           ...(body.name !== undefined ? { name: body.name } : {}),
           ...(body.protocol !== undefined ? { protocol: body.protocol } : {}),
           ...(body.url !== undefined ? { url: body.url } : {}),
-          ...(body.apiKey !== undefined
-            ? { api_key: body.apiKey === null ? null : sealColumn(body.apiKey, services.cipher) }
+          ...(apiKey !== undefined
+            ? { api_key: apiKey === null ? null : sealColumn(apiKey, services.cipher) }
             : {}),
           ...(body.enabled !== undefined ? { enabled: body.enabled ? 1 : 0 } : {}),
           // ST051: a hand switch clears any automatic return; "disable for N hours" sets one.
@@ -719,6 +811,7 @@ export function registerIndexerRoutes(
         .executeTakeFirst();
       if (updateSettings && updated.numUpdatedRows !== 1n)
         throw new AppError(ErrorCode.CONFLICT, "Indexer settings changed during the edit; reload and review again", 409);
+      if (account) await markPreparedAccountUsed(account);
       services.invalidate?.(id);
       return { ok: true as const };
     }
@@ -898,17 +991,190 @@ export function registerIndexerRoutes(
           .execute()
       ).map((row) => row.definition_id)
     );
-    return rows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      sourceUrl: row.source_url,
-      sha256: row.sha256,
-      importedAt: row.imported_at,
-      valid: row.schema_valid === 1,
-      errors: row.validation_errors ? (JSON.parse(row.validation_errors) as string[]) : [],
-      inUse: used.has(row.id),
-    }));
+    // the compatibility verdict is recomputed against the current runtime, not the stored one
+    return rows.map((row) => {
+      const compatibility = definitionCompatibility(row.yaml, (text) => parseYaml(text, { maxAliasCount: 20 }));
+      return {
+        id: row.id,
+        name: row.name,
+        sourceUrl: row.source_url,
+        sha256: row.sha256,
+        importedAt: row.imported_at,
+        valid: compatibility.status === "ready",
+        status: compatibility.status,
+        unsupported: compatibility.unsupported,
+        errors: compatibility.errors,
+        inUse: used.has(row.id),
+      };
+    });
   });
+
+  /**
+   * What a definition asks the operator for: its settings with labels, choices and defaults, and
+   * the site's known addresses. With `indexerId` also what that indexer has stored; a secret is
+   * only reported as stored.
+   */
+  app.get(
+    "/indexers/definitions/:id/settings",
+    {
+      schema: {
+        params: deleteIndexersDefinitionsByIdParamsSchema,
+        querystring: getIndexersDefinitionsByIdSettingsQuerySchema,
+        tags: ["indexers"],
+      },
+    },
+    async (req) => {
+      requireAdmin(req);
+      const { id } = req.params as { id: string };
+      const { indexerId } = req.query as z.infer<typeof getIndexersDefinitionsByIdSettingsQuerySchema>;
+      const loaded = await services.definitionStore.get(id);
+      if (!loaded) {
+        throw new AppError(
+          ErrorCode.NOT_FOUND,
+          applicationMessage("apiMessage.definition_missing_or_invalid_66d4da7ae1", { apiValue0: id }),
+          404
+        );
+      }
+      const indexer = indexerId ? await loadIndexer(indexerId) : null;
+      const stored = indexer ? openSettings(indexer.settings, services.cipher) : {};
+      const account = indexer ? await preparedAccount("indexer", indexer.url) : null;
+      const secret = definitionSecrets(loaded.definition);
+      return {
+        links: loaded.definition.links,
+        login: loaded.definition.login?.method ?? null,
+        // names only: which fields an account prepared on the server would fill in
+        prepared: Object.keys(accountSettings(loaded.definition, account?.settings ?? {})),
+        settings: loaded.definition.settings
+          .filter((setting) => setting.type !== "info")
+          .map((setting) => {
+            const hidden = secret.test(setting.name);
+            const value = stored[setting.name];
+            return {
+              name: setting.name,
+              type: hidden && setting.type === "text" ? ("password" as const) : setting.type,
+              label: setting.label ?? setting.name,
+              options: setting.options ?? null,
+              default: setting.default === undefined || hidden ? null : [setting.default].flat().join(","),
+              stored: value !== undefined && value !== "",
+              value: hidden || value === undefined ? null : String(value as string),
+            };
+          }),
+      };
+    }
+  );
+
+  /**
+   * "Test this definition" (Cardigann compatibility, ADR 0002): one real search through the
+   * definition against the operator's own site — an indexer that uses it (its proxy, request
+   * timeout and search budget apply) or a URL plus settings. Reports login, every request's HTTP
+   * status, rows parsed, the first titles and the selectors that matched nothing. A POST, so
+   * DENY_ALL (Observe) refuses it like every other outbound indexer test.
+   */
+  app.post(
+    "/indexers/definitions/:id/test",
+    {
+      schema: {
+        params: deleteIndexersDefinitionsByIdParamsSchema,
+        body: postIndexersDefinitionsByIdTestBodySchema,
+        tags: ["indexers"],
+      },
+    },
+    async (req) => {
+      requireAdmin(req);
+      const { id } = req.params as { id: string };
+      const body = req.body as { indexerId?: string; url?: string; settings?: Record<string, string>; q?: string };
+      const stored = await services.definitionStore.row(id);
+      if (!stored) {
+        throw new AppError(
+          ErrorCode.NOT_FOUND,
+          applicationMessage("apiMessage.definition_missing_or_invalid_66d4da7ae1", { apiValue0: id }),
+          404
+        );
+      }
+      const compatibility = definitionCompatibility(stored.yaml, (text) => parseYaml(text, { maxAliasCount: 20 }));
+      const verdict = {
+        definitionId: id,
+        status: compatibility.status,
+        unsupported: compatibility.unsupported,
+        errors: compatibility.errors,
+      };
+      const notRun = { ran: false as const, skipped: null, login: null, requests: [], rows: 0, releases: 0, titles: [], emptySelectors: [], error: null, durationMs: 0 };
+      if (!compatibility.definition) return sanitizeForEgress({ ...verdict, target: null, ...notRun }).value;
+
+      let http: HttpRequester;
+      let target: { kind: "indexer"; indexerId: string; name: string } | { kind: "url"; origin: string };
+      let config: { indexerId: string; indexerName: string; baseUrl: string; settings: Record<string, string> };
+      let row: IndexersTable | null = null;
+      if (body.indexerId) {
+        row = await loadIndexer(body.indexerId);
+        if (row.protocol !== "definition" || row.definition_id !== id) {
+          throw new AppError(ErrorCode.VALIDATION_FAILED, "That indexer does not use this definition", 400);
+        }
+        if (!services.indexerHttpFor) {
+          throw new AppError(ErrorCode.VALIDATION_FAILED, "Indexer requests are unavailable", 400);
+        }
+        http = services.indexerHttpFor(row);
+        target = { kind: "indexer", indexerId: row.id, name: row.name };
+        config = {
+          indexerId: row.id,
+          indexerName: row.name,
+          baseUrl: row.url,
+          settings: openSettings(row.settings, services.cipher) as Record<string, string>,
+        };
+      } else {
+        if (!services.indexerHttp) {
+          throw new AppError(ErrorCode.VALIDATION_FAILED, "Indexer requests are unavailable", 400);
+        }
+        const url = new URL(body.url!);
+        http = services.indexerHttp;
+        target = { kind: "url", origin: url.origin };
+        config = { indexerId: `definition-test:${id}`, indexerName: compatibility.definition.name, baseUrl: url.toString(), settings: body.settings ?? {} };
+      }
+
+      let reservationId: string | null = null;
+      if (row) {
+        const reservation = await new IndexerAdmission(db).reserve("search", row.id);
+        if (!reservation.admitted || !reservation.reservationId) {
+          return sanitizeForEgress({
+            ...verdict, target, ...notRun,
+            skipped: { reason: reservation.reason ?? "budget", retryAt: reservation.retryAt },
+          }).value;
+        }
+        reservationId = reservation.reservationId;
+      }
+
+      const client = new DefinitionClient(http, compatibility.definition, config);
+      const started = performance.now();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(new Error("definition test deadline exceeded")), 60_000);
+      let report: Awaited<ReturnType<DefinitionClient["diagnose"]>>;
+      try {
+        report = await client.diagnose({ mode: "search", q: body.q ?? "" }, controller.signal);
+      } catch (error) {
+        report = {
+          login: { required: Boolean(compatibility.definition.login), ok: null, message: null },
+          requests: [], rows: 0, releases: 0, titles: [], emptySelectors: [],
+          error: error instanceof Error ? error.message : String(error),
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+      const durationMs = Math.round(performance.now() - started);
+      if (row && reservationId) {
+        const failedRequest = report.requests.find((request) => !request.ok);
+        await services.planner.observatory
+          .completeReservation(row.id, reservationId, "search", {
+            ok: report.error === null,
+            durationMs,
+            resultCount: report.releases,
+            ...(failedRequest?.statusCode ? { statusCode: failedRequest.statusCode } : {}),
+            ...(report.error ? { error: report.error } : {}),
+          })
+          .catch(() => undefined);
+      }
+      return sanitizeForEgress({ ...verdict, target, ran: true as const, skipped: null, ...report, durationMs }).value;
+    }
+  );
 
   // ST044: the searchable add-indexer catalogue. Only the definitions already imported into this
   // instance (nothing is fetched here); invalid imports are left out because they cannot be used.
@@ -926,7 +1192,6 @@ export function registerIndexerRoutes(
     );
     const entries = [];
     for (const row of rows) {
-      if (row.schema_valid !== 1) continue;
       const loaded = await services.definitionStore.get(row.id).catch(() => null);
       if (!loaded) continue;
       const { definition } = loaded;
@@ -936,7 +1201,7 @@ export function registerIndexerRoutes(
         description: definition.description ?? null,
         language: definition.language,
         privacy: definition.type,
-        protocol: definition.protocol ?? null,
+        protocol: definition.protocol,
         url: definition.links[0] ?? null,
         needsLogin: (definition.settings ?? []).some((field) => field.type === "password"),
         inUse: used.has(definition.id),

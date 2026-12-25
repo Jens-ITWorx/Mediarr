@@ -238,3 +238,32 @@ it("permits scoped admin library observations in Observe, with no arbitrary root
     rmSync(dir, { recursive: true, force: true });
   }
 }, 30000);
+
+it("reads every folder with registered files again each week, and no other folder", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "mediarr-scan-sweep-"));
+  for (const name of ["music", "podcasts"]) mkdirSync(path.join(dir, "media", name), { recursive: true });
+  const ctx = await createSqliteTestDb();
+  const db = ctx.handle.db;
+  const runtime = createRuntime(db, { dataDir: dir, masterKey: "42".repeat(32) });
+  try {
+    const now = new Date().toISOString();
+    const music = runtime.workbench.roots().find((root) => root.id === "library:music")!;
+    await db.insertInto("file_assets").values({
+      id: randomUUID(), path: path.join(music.path, "ABBA", "01.flac"), size_bytes: 1, mtime: null, media_info: null,
+      discovered_at: now, verified_at: now, missing_since: null, created_at: now, updated_at: now,
+    } as never).execute();
+    const sweep = await runtime.engine.enqueue("library.scan-sweep", null);
+    await runtime.engine.start();
+    await vi.waitFor(async () => {
+      expect((await runtime.engine.get(sweep))?.status).toBe("succeeded");
+    }, { timeout: 15_000, interval: 50 });
+    const scans = await db.selectFrom("jobs").select(["resource_ref", "payload"]).where("type", "=", "library.scan-existing").execute();
+    expect(scans.map((scan) => [scan.resource_ref, JSON.parse(scan.payload)])).toEqual([
+      ["library:music", { rootId: "library:music", mode: "apply" }],
+    ]);
+  } finally {
+    await runtime.engine.stop();
+    await ctx.cleanup();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./native-media": "./src/nativeMedia.ts",
     "./testing": "./src/testing.ts"
   },
   "scripts": {

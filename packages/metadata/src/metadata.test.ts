@@ -8,6 +8,7 @@ import {
 } from "@mediarr/domain";
 import {
   MetadataOrchestrator,
+  type MetadataLookup,
   type MetadataProvider,
   type ProviderFieldValues,
 } from "./orchestrator.js";
@@ -30,6 +31,47 @@ function mockProvider(
 }
 
 describe("metadata orchestrator (field-level fallback — the anti-Readarr design)", () => {
+  it("looks a film up by its film id, never by the collection or IMDb number stored beside it", async () => {
+    const identities = new IdentityRepository(dbCtx.handle.db);
+    const orchestrator = new MetadataOrchestrator(dbCtx.handle.db);
+    const id = await identities.create("movie");
+    for (const [namespace, value] of [["movie", "584"], ["collection", "9485"], ["imdb", "tt0322259"]] as const)
+      await identities.setExternalAlias(id, { provider: "tmdb", namespace, value });
+    const lookups: MetadataLookup[] = [];
+    orchestrator.register({
+      key: "tmdb",
+      domains: ["movie"],
+      fetch: async (lookup) => (lookups.push(lookup), { fields: {} }),
+    });
+    await orchestrator.refresh(id, "movie", { title: "2 Fast 2 Furious", year: 2003 }, { providerPriority: ["tmdb"] });
+    expect(lookups[0]?.aliasValue).toBe("584");
+
+    // Only foreign numbers known: search by title instead of treating one of them as a film id.
+    const other = await identities.create("movie");
+    await identities.setExternalAlias(other, { provider: "tmdb", namespace: "collection", value: "9485" });
+    await orchestrator.refresh(other, "movie", { title: "Other" }, { providerPriority: ["tmdb"] });
+    expect(lookups[1]).toEqual({ domain: "movie", title: "Other" });
+  });
+
+  it("hands a series' verified TheTVDB id to TMDB when TMDB's own id is unknown", async () => {
+    const identities = new IdentityRepository(dbCtx.handle.db);
+    const orchestrator = new MetadataOrchestrator(dbCtx.handle.db);
+    const id = await identities.create("series");
+    await identities.setExternalAlias(id, { provider: "tvdb", namespace: "series", value: "83462", confidence: 1 });
+    const lookups: MetadataLookup[] = [];
+    orchestrator.register({
+      key: "tmdb",
+      domains: ["series"],
+      fetch: async (lookup) => (lookups.push(lookup), { fields: {}, aliases: [{ namespace: "series", value: "1419" }], confidence: 0.95 }),
+    });
+    const refresh = () => orchestrator.refresh(id, "series", { title: "Castle (2009)", year: 2009 }, { providerPriority: ["tmdb"] });
+    await refresh();
+    expect(lookups[0]).toEqual({ domain: "series", tvdbId: "83462", title: "Castle (2009)", year: 2009 });
+    // TMDB's own id wins as soon as it is known.
+    await refresh();
+    expect(lookups[1]).toEqual({ domain: "series", aliasValue: "1419", title: "Castle (2009)", year: 2009 });
+  });
+
   it("applies each field from the highest-priority provider that has it", async () => {
     const identities = new IdentityRepository(dbCtx.handle.db);
     const orchestrator = new MetadataOrchestrator(dbCtx.handle.db);

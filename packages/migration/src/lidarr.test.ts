@@ -130,6 +130,7 @@ beforeAll(async () => {
         return send(ALBUMS[artistId] ?? []);
       case "/api/v1/track":
         return send(TRACKS[artistId] ?? []);
+      case "/api/v1/trackfile":
       case "/api/v1/tag":
       case "/api/v1/rootfolder":
       case "/api/v1/indexer":
@@ -165,7 +166,8 @@ describe("Lidarr artists with albums and tracks", () => {
     expect(snap.albumsByArtistId.get(3)).toHaveLength(2);
     expect(snap.tracksByAlbumId.get(23)).toHaveLength(2);
     expect(calls.filter((c) => c.startsWith("/api/v1/album"))).toHaveLength(2);
-    expect(calls.filter((c) => c.startsWith("/api/v1/track"))).toHaveLength(2);
+    expect(calls.filter((c) => c.startsWith("/api/v1/track?"))).toHaveLength(2);
+    expect(calls.filter((c) => c.startsWith("/api/v1/trackfile?"))).toHaveLength(2);
 
     const plan = await planFromArr(dbCtx.handle.db, snap);
     const artists = plan.items.filter((i) => i.kind === "artist");
@@ -265,5 +267,28 @@ describe("Lidarr artists with albums and tracks", () => {
     expect(r3).toMatchObject({ created: 0, merged: 0 });
     expect(await db.selectFrom("album_groups").select("identity_id").execute()).toHaveLength(2);
     expect(await db.selectFrom("tracks").select("id").execute()).toHaveLength(4);
+  });
+
+  it("merges a release a kept Lidarr gained later, and never duplicates id-less albums", async () => {
+    const db = dbCtx.handle.db;
+    await applyPlan(db, await planFromArr(db, await readArrSnapshot(http, { app: "lidarr", url: baseUrl, apiKey: "k" })));
+    const added = {
+      id: 77, title: "Songs from the West Coast", foreignAlbumId: "swc-0000",
+      albumType: "Album", releaseDate: "2001-10-01T00:00:00Z", monitored: true, artistId: 3,
+    };
+    const idLess = { id: 78, title: "Bootleg", albumType: "Album", monitored: true, artistId: 3 };
+    ALBUMS[3]!.push(added, idLess);
+    try {
+      const plan = await planFromArr(db, await readArrSnapshot(http, { app: "lidarr", url: baseUrl, apiKey: "k" }));
+      expect(plan.items.find((i) => i.name === "Elton John")?.action).toBe("merge");
+      const result = await applyPlan(db, plan);
+      expect(result).toMatchObject({ merged: 1, failed: [] });
+      const titles = (await db.selectFrom("album_groups").select("title").execute()).map((a) => a.title).sort();
+      expect(titles).toEqual(["Goodbye Yellow Brick Road", "Songs from the West Coast", "The One"]);
+      const again = await planFromArr(db, await readArrSnapshot(http, { app: "lidarr", url: baseUrl, apiKey: "k" }));
+      expect(again.items.find((i) => i.name === "Elton John")?.action).toBe("skip-exists");
+    } finally {
+      ALBUMS[3]!.splice(2);
+    }
   });
 });

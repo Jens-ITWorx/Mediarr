@@ -30,6 +30,7 @@ import {
 } from "@mediarr/release-engine";
 import type { SearchIntent } from "@mediarr/indexers";
 import { loadDurationFacts, requiresDurationFacts } from "./duration-facts.js";
+import { resolveMusicAlbumTarget, type MusicAlbumAcquisitionPorts } from "./music-album.js";
 import {
   assertAudiobookIntentScope,
   AudiobookIntentAdmissionError,
@@ -378,51 +379,8 @@ class BuiltinTargetResolvers {
     domain: "movie" | "series",
     policy?: DecisionPolicy
   ): Promise<{ currentFormatScore?: number }> {
-    if (!fileAssetId || !policy) return {};
-    const row = await this.deps.db
-      .selectFrom("file_custom_format_overrides as o")
-      .innerJoin("file_assets as f", "f.id", "o.file_asset_id")
-      .select([
-        "o.format_ids",
-        "o.device_id",
-        "o.inode",
-        "o.size_bytes",
-        "o.quick_hash",
-        "f.device_id as fileDeviceId",
-        "f.inode as fileInode",
-        "f.size_bytes as fileSizeBytes",
-        "f.quick_hash as fileQuickHash",
-      ])
-      .where("o.file_asset_id", "=", fileAssetId)
-      .where("o.active", "=", 1)
-      .where("f.missing_since", "is", null)
-      .executeTakeFirst();
-    if (
-      !row ||
-      row.device_id !== row.fileDeviceId ||
-      row.inode !== row.fileInode ||
-      row.quick_hash !== row.fileQuickHash ||
-      Number(row.size_bytes) !== Number(row.fileSizeBytes)
-    )
-      return {};
-    let ids: unknown;
-    try {
-      ids = JSON.parse(row.format_ids);
-    } catch {
-      return {};
-    }
-    if (!Array.isArray(ids)) return {};
-    const applicable = new Set(
-      policy.formats
-        .filter((format) => format.mediaDomains == null || format.mediaDomains.includes(domain))
-        .map((format) => format.id)
-    );
-    let score = 0;
-    for (const id of ids) {
-      if (typeof id !== "string") return {};
-      if (applicable.has(id)) score += policy.formatScores[id] ?? 0;
-    }
-    return Number.isFinite(score) ? { currentFormatScore: score } : {};
+    const score = await currentFileFormatScore(this.deps.db, fileAssetId, domain, policy);
+    return score === null ? {} : { currentFormatScore: score };
   }
   async book(
     resourceRef: string,
@@ -485,6 +443,7 @@ class BuiltinTargetResolvers {
           title: series.title,
           ...(series.start_year != null ? { year: series.start_year } : {}),
           categories,
+          issue: issue.issueIdentifier,
         },
         target: {
           resourceRef,
@@ -702,7 +661,8 @@ function comicCategories(): number[] {
 
 export function createAcquisitionTargetRegistry(
   db: Db,
-  audioWitness: () => AudiobookIntentWitness | undefined
+  audioWitness: () => AudiobookIntentWitness | undefined,
+  musicAlbum?: MusicAlbumAcquisitionPorts
 ) {
   const handlers = new BuiltinTargetResolvers({ db }, audioWitness);
   const registry = new DomainBehaviorRegistry<AcquisitionTargetPorts>();
@@ -755,5 +715,68 @@ export function createAcquisitionTargetRegistry(
     resourceKinds: ["audiobook-edition"],
     ports: { resolve: (request) => handlers.audio(request) },
   });
+  registry.register({
+    declaration: getDomain("music"),
+    resourceKinds: ["album"],
+    // A not-wanted album resolves to nothing, so no path (search, delay resume, RSS) can grab it.
+    ports: { resolve: (request) => resolveMusicAlbumTarget(musicAlbum, request.resourceRef) },
+  });
   return registry;
+}
+
+/**
+ * The custom-format score of a library file, from its active operator format override, when that
+ * override still describes the same bytes; null when the score is not known.
+ */
+export async function currentFileFormatScore(
+  db: Db,
+  fileAssetId: string | undefined,
+  domain: "movie" | "series",
+  policy?: DecisionPolicy
+): Promise<number | null> {
+  if (!fileAssetId || !policy) return null;
+  const row = await db
+    .selectFrom("file_custom_format_overrides as o")
+    .innerJoin("file_assets as f", "f.id", "o.file_asset_id")
+    .select([
+      "o.format_ids",
+      "o.device_id",
+      "o.inode",
+      "o.size_bytes",
+      "o.quick_hash",
+      "f.device_id as fileDeviceId",
+      "f.inode as fileInode",
+      "f.size_bytes as fileSizeBytes",
+      "f.quick_hash as fileQuickHash",
+    ])
+    .where("o.file_asset_id", "=", fileAssetId)
+    .where("o.active", "=", 1)
+    .where("f.missing_since", "is", null)
+    .executeTakeFirst();
+  if (
+    !row ||
+    row.device_id !== row.fileDeviceId ||
+    row.inode !== row.fileInode ||
+    row.quick_hash !== row.fileQuickHash ||
+    Number(row.size_bytes) !== Number(row.fileSizeBytes)
+  )
+    return null;
+  let ids: unknown;
+  try {
+    ids = JSON.parse(row.format_ids);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(ids)) return null;
+  const applicable = new Set(
+    policy.formats
+      .filter((format) => format.mediaDomains == null || format.mediaDomains.includes(domain))
+      .map((format) => format.id)
+  );
+  let score = 0;
+  for (const id of ids) {
+    if (typeof id !== "string") return null;
+    if (applicable.has(id)) score += policy.formatScores[id] ?? 0;
+  }
+  return Number.isFinite(score) ? score : null;
 }

@@ -65,7 +65,7 @@ export function SelfTestReportPanel() {
     }
   };
   return (
-    <section aria-labelledby="self-test-heading" className="mt-4 rounded-panel border border-rule bg-raised p-3">
+    <section aria-labelledby="self-test-heading" className="mt-4 border-t border-rule py-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 id="self-test-heading" className="text-ui font-medium">
           {t("selfTest.title")}
@@ -141,7 +141,7 @@ export function HealthHistoryPanel() {
     retry: false,
   });
   return (
-    <section aria-labelledby="health-history-heading" className="mt-4 rounded-panel border border-rule bg-raised p-3">
+    <section aria-labelledby="health-history-heading" className="mt-4 border-t border-rule py-4">
       <h3 id="health-history-heading" className="text-ui font-medium">
         {t("healthHistory.title")}
       </h3>

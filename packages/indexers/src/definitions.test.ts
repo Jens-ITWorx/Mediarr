@@ -104,11 +104,13 @@ describe("definition schema validation", () => {
 
     const badTemplate = JSON_DEFINITION("https://example.com").replace(
       "{{ .Keywords }}",
-      "{{ if .Config.freeleech }}1{{ else }}0{{ end }}"
+      "{{ .Keywords | urlquery }}"
     );
     const bad = validateDefinition(parseYaml(badTemplate));
     expect(bad.valid).toBe(false);
+    expect(bad.status).toBe("unsupported");
     expect(bad.errors.join(" ")).toContain("unsupported template construct");
+    expect(bad.unsupported.join(" ")).toContain('pipeline "|"');
   });
 
   it("rejects unknown category names by name", () => {
@@ -127,16 +129,16 @@ describe("definition schema validation", () => {
     expect(result.errors.some((e) => e.startsWith("id"))).toBe(true);
   });
 
-  it("rejects a GET login or multiple search paths that the runtime cannot honor", () => {
+  it("rejects an unknown login method and accepts multiple search paths", () => {
     const definition = validateDefinition(parseYaml(JSON_DEFINITION("https://example.com"))).definition!;
-    const login = validateDefinition({ ...definition, login: { method: "get", path: "/login" } });
+    const login = validateDefinition({ ...definition, login: { method: "telepathy", path: "/login" } });
     const paths = validateDefinition({
       ...definition, search: { ...definition.search, paths: [...definition.search.paths, { path: "/alternate" }] },
     });
     expect(login.errors.join(" ")).toContain("login.method");
-    expect(paths.errors.join(" ")).toContain("search.paths");
     expect(login.valid).toBe(false);
-    expect(paths.valid).toBe(false);
+    expect(login.status).toBe("invalid");
+    expect(paths.valid).toBe(true);
   });
 });
 
@@ -152,7 +154,12 @@ describe("definition runtime", () => {
       req.on("end", () => {
         const url = new URL(req.url ?? "/", "http://x");
         lastRequest = { url, body };
-        if (url.pathname === "/api/dates") {
+        if (url.pathname === "/api/xml") {
+          res.writeHead(200, { "content-type": "application/xml" }).end(
+            "<data><results><name>007</name><size_human>1,5 GiB</size_human>" +
+            "<stats><seeders>1,200</seeders><leechers>-2</leechers></stats></results></data>"
+          );
+        } else if (url.pathname === "/api/dates") {
           res.writeHead(200, { "content-type": "application/json" }).end(
             JSON.stringify({
               data: {
@@ -247,6 +254,17 @@ describe("definition runtime", () => {
   });
   afterAll(() => new Promise<void>((r) => server.close(() => r())));
 
+  it("preserves numeric XML titles, localized sizes and only valid peer counts", async () => {
+    const yaml = JSON_DEFINITION(base).replace("/api/search", "/api/xml").replace("type: json", "type: xml");
+    const definition = validateDefinition(parseYaml(yaml)).definition!;
+    const client = new DefinitionClient(httpClient, definition, {
+      indexerId: "xml", indexerName: "Mock XML", baseUrl: base, settings: { apikey: "fixture" },
+    });
+    expect(await client.search({ mode: "search", q: "007" })).toMatchObject([
+      { title: "007", sizeBytes: 1.5 * 1024 ** 3, seeders: 1200, leechers: null },
+    ]);
+  });
+
   it("executes a JSON definition: templates, nested selectors, filters, size parsing", async () => {
     const validation = validateDefinition(parseYaml(JSON_DEFINITION(base)));
     const client = new DefinitionClient(httpClient, validation.definition!, {
@@ -272,14 +290,14 @@ describe("definition runtime", () => {
     expect(results).toHaveLength(1);
     const r = results[0]!;
     expect(r.title).toBe("Dune.Part.Two.2024.2160p.WEB-DL-FLUX");
-    expect(r.protocol).toBe("unknown");
+    expect(r.protocol).toBe("torrent");
     expect(r.downloadUrl).toBe(`${base}/dl/dune2.torrent`);
-    const declared = validateDefinition(parseYaml(JSON_DEFINITION(base).replace("type: private", "type: private\nprotocol: torrent")));
+    const declared = validateDefinition(parseYaml(JSON_DEFINITION(base).replace("type: private", "type: private\nprotocol: usenet")));
     expect(declared.valid).toBe(true);
     const declaredResults = await new DefinitionClient(httpClient, declared.definition!, {
       indexerId: "d2", indexerName: "Declared", baseUrl: base, settings: { apikey: "sekrit" },
     }).search({ mode: "movie", q: "dune part two" });
-    expect(declaredResults[0]?.protocol).toBe("torrent");
+    expect(declaredResults[0]?.protocol).toBe("usenet");
     expect(r.sizeBytes).toBe(Math.round(24.5 * 1024 ** 3));
     expect(r.seeders).toBe(120);
     expect(r.leechers).toBe(14);
@@ -458,7 +476,7 @@ describe("filter + size primitives", () => {
     );
     expect(applyFilters("Size: 4.7 GB", [{ name: "regexp", args: "([\\d.]+ GB)" }])).toBe("4.7 GB");
     expect(applyFilters(`${"a".repeat(200_000)}!`, [{ name: "regexp", args: "(a+)+$" }])).toBe("");
-    expect(applyFilters("abcdef", [{ name: "regexp", args: "abc(?=def)" }])).toBe("");
+    expect(applyFilters("abcdef", [{ name: "regexp", args: "abc(?=def)" }])).toBe("abc");
     expect(applyFilters("abc", [{ name: "regexp", args: "x".repeat(513) }])).toBe("");
     expect(
       applyFilters("x", [
@@ -474,5 +492,10 @@ describe("filter + size primitives", () => {
     expect(parseSize("24.5 GB")).toBe(Math.round(24.5 * 1024 ** 3));
     expect(parseSize("1.5 TiB")).toBe(Math.round(1.5 * 1024 ** 4));
     expect(parseSize("not a size")).toBeNull();
+    expect(parseSize("1,234.50 MiB")).toBe(1234.5 * 1024 ** 2);
+    expect(parseSize("1,024")).toBe(1024);
+    for (const invalid of ["", "-1", "1e9", "2,3,4 MB", "0x12", "9007199254740992", "999999999 TiB"]) {
+      expect(parseSize(invalid)).toBeNull();
+    }
   });
 });

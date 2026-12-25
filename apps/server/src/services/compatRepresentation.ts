@@ -31,6 +31,35 @@ export interface PersonaVariant {
   label: string; // "HD" | "UHD"
 }
 
+/**
+ * Profiles on which a persona's slot governs an item: the profile offers several slots and this
+ * one among them. A single-slot profile (a library imported from Radarr/Sonarr) has nothing to
+ * split, so every persona treats those items like unscoped items: any live file counts and
+ * monitoring is the item's own flag.
+ */
+export async function personaScopedProfileIds(db: Db, slotKey: string | null): Promise<Set<string>> {
+  if (!slotKey) return new Set();
+  const rows = await db.selectFrom("representation_profiles").select(["id", "slots"]).execute();
+  const scoped = new Set<string>();
+  for (const row of rows) {
+    try {
+      const slots: unknown = JSON.parse(row.slots);
+      if (Array.isArray(slots) && slots.length > 1 &&
+          slots.some((slot) => (slot as { key?: unknown } | null)?.key === slotKey))
+        scoped.add(row.id);
+    } catch {
+      // An unreadable profile scopes nothing.
+    }
+  }
+  return scoped;
+}
+
+/** The item's profile when the persona's slot governs it, else null (unscoped). */
+export async function personaProfileId(db: Db, profileId: string | null, slotKey: string | null): Promise<string | null> {
+  if (!profileId || !slotKey) return null;
+  return (await personaScopedProfileIds(db, slotKey)).has(profileId) ? profileId : null;
+}
+
 /** Called only under the shared configuration fence, then the item's row lock. */
 async function activateSetup(
   db: Db,

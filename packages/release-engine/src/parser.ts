@@ -54,8 +54,9 @@ const ABSOLUTE_RE = /(?:^|[\s.\-_])(\d{2,4})(?:\s?(?:END|FIN))?(?=[\s.\-_(\[]|$)
 const SOURCES: [ParsedQuality["source"], RegExp][] = [
   ["remux", /\bremux\b/i],
   ["bluray", /\b(blu-?ray|bd-?rip|br-?rip|bdmv)\b/i],
+  // WEB-Rip before the bare WEB tag: "WEB-Rip"/"WEB.Rip" is a WEBRip, not a WEB-DL
+  ["webrip", /\bweb[-.\s]?rip\b/i],
   ["webdl", /\bweb[-.\s]?dl\b|\bweb\b(?![a-z])/i],
-  ["webrip", /\bweb-?rip\b/i],
   ["hdtv", /\b(hdtv|pdtv)\b/i],
   ["dvd", /\b(dvd-?rip|dvd|ntsc|pal)\b/i],
   ["sdtv", /\bsdtv\b/i],
@@ -247,13 +248,6 @@ export function parseRelease(rawTitle: string): ParsedRelease {
   }
 
   // --- quality --------------------------------------------------------------
-  let source: ParsedQuality["source"] = "unknown";
-  for (const [name, re] of SOURCES) {
-    if (re.test(normalized)) {
-      source = name;
-      break;
-    }
-  }
   let resolution: ParsedQuality["resolution"] = null;
   if (/\b(2160p|4k|uhd)\b/i.test(normalized)) resolution = 2160;
   else if (/\b1080[pi]\b/i.test(normalized)) resolution = 1080;
@@ -300,6 +294,19 @@ export function parseRelease(rawTitle: string): ParsedRelease {
     .slice(0, titleEnd)
     .replace(/[-([{\s]+$/, "")
     .trim();
+
+  // The source is a release tag: with a year or episode marker to anchor the title, a source word
+  // inside the title ("Charlotte's Web 2006 720p HDTV") is not one. Unanchored names keep the
+  // whole-name reading, since their title boundary is itself a guess.
+  const sourceSpace =
+    structureMatch !== null || lastYear !== undefined ? normalized.slice(titleEnd) : normalized;
+  let source: ParsedQuality["source"] = "unknown";
+  for (const [name, re] of SOURCES) {
+    if (re.test(sourceSpace)) {
+      source = name;
+      break;
+    }
+  }
 
   // --- absolute numbering (anime): only without SxxExx/date structure -------
   let finalTitle = title;

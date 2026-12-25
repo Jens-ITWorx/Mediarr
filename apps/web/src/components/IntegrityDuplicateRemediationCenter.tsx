@@ -42,7 +42,7 @@ export function IntegrityDuplicateRemediationCenter() {
   return (
     <section
       id="duplicate-remediation"
-      className="mt-3 scroll-mt-6 rounded-panel border border-rule bg-raised p-3"
+      className="mt-3 scroll-mt-6 border-t border-rule py-4"
     >
       <SectionLabel>{t("integrityDuplicateRemediationCenter.duplicateRemediation")}</SectionLabel>
       <p className="mt-1 text-ui text-ink-3">{t("integrityDuplicateRemediationCenter.reviewedAudioMatchesCanBe")}</p>

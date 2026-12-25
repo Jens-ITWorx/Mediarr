@@ -370,18 +370,22 @@ function StackShell({
   const [phoneColumns, setPhoneColumns] = usePhoneColumns(storageKey);
   const pinch = usePinchColumns(phoneColumns, setPhoneColumns, view !== "table");
   return (
-    <div className="mx-auto max-w-[1600px] px-3 pb-12 md:px-4">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-rule py-4">
+    // on a phone the add button floats above the strip: the list ends clear of it
+    <div className="mx-auto max-w-[1600px] px-3 pb-12 max-sm:pb-32 md:px-4">
+      <header className="flex flex-wrap items-center justify-between gap-2 py-4">
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
-          <h1 className="text-heading font-medium leading-7 tracking-tight md:text-heading md:leading-8">
+          <h1 className="text-heading font-light leading-7 tracking-tight md:text-heading md:leading-8">
             {title}
           </h1>
           {countLabel !== undefined && <span className="text-xs text-ink-3">{countLabel}</span>}
           {subtitle && <span className="text-ui text-ink-3">{subtitle}</span>}
         </div>
-        <div className="flex max-w-full items-center gap-1.5 max-sm:w-full max-sm:overflow-x-auto max-sm:pb-1 sm:flex-wrap max-sm:[&>*]:shrink-0">
-          {view && onView ? <ViewToggle view={view} onChange={onView} /> : null}
-          {actions}
+        <div className="flex max-w-full items-center gap-1.5 max-sm:w-full max-sm:justify-between sm:flex-wrap">
+          {/* only the controls scroll on a phone; the menu stays in reach, also at 200% text */}
+          <div className="flex items-center gap-1.5 max-sm:relative max-sm:min-w-0 max-sm:overflow-x-auto max-sm:[&>*]:shrink-0 sm:contents">
+            {view && onView ? <ViewToggle view={view} onChange={onView} /> : null}
+            {actions}
+          </div>
           <ActionMenu label={t("library.display")} accessibleLabel={t("library.display.options")}>
             {view !== "table" && (
               <div className="grid gap-1 px-1 pb-1">
@@ -476,7 +480,7 @@ export function MediaLibraryStack<T>({
       ) : query.data === undefined ? (
         <QueryErrorState error={query.error} onRetry={() => void query.refetch()} />
       ) : isEmpty(query.data) ? (
-        (emptyState ?? <p className="py-8 text-center text-sm text-ink-3">{emptyText}</p>)
+        (emptyState ?? <p className="py-8 text-ui text-ink-3">{emptyText}</p>)
       ) : renderTable && view === "table" ? (
         renderTable(query.data)
       ) : (

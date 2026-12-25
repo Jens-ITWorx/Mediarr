@@ -11,14 +11,14 @@ export function DetailVersionSection({ summary, children }: { summary?: ReactNod
   const [open, setOpen] = useState(false);
   return (
     <details
-      className="mt-6 rounded-panel border border-rule bg-raised/40"
+      className="mt-6 border-t border-rule"
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
-      <summary className="flex min-h-11 cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 md:min-h-9">
-        <span className="font-semibold text-ink">{t("detailVersion.title")}</span>
+      <summary className="flex min-h-11 cursor-pointer flex-wrap items-baseline gap-x-3 gap-y-1 py-3">
+        <span className="text-ui text-ink">{t("detailVersion.title")}</span>
         <span className="text-meta text-ink-3">{summary ?? t("detailVersion.hint")}</span>
       </summary>
-      {open ? <div className="space-y-4 border-t border-rule px-4 py-4">{children}</div> : null}
+      {open ? <div className="space-y-5 pb-6 pt-2">{children}</div> : null}
     </details>
   );
 }

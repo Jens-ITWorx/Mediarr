@@ -40,7 +40,7 @@ export async function readArrGrabHistory(
   const app: ShadowDonorApp = conn.app;
   const base = conn.url.replace(/\/+$/, "");
   const prefix = "/api/v3";
-  const limit = Math.max(1, Math.min(50, Math.trunc(requestedLimit)));
+  const limit = Number.isFinite(requestedLimit) ? Math.max(1, Math.min(50, Math.trunc(requestedLimit))) : 20;
   const get = async <T>(route: string): Promise<T> => {
     const response = await http.request(`${base}${prefix}${route}`, {
       headers: { "x-api-key": conn.apiKey, accept: "application/json" },
@@ -50,8 +50,9 @@ export async function readArrGrabHistory(
 
   const [status, page] = await Promise.all([
     get<{ version?: unknown }>("/system/status"),
+    // Both v3 APIs take a numeric history filter, but serialize the response as "grabbed".
     get<HistoryPage>(
-      `/history?page=1&pageSize=${limit}&sortKey=date&sortDirection=descending&eventType=grabbed`
+      `/history?page=1&pageSize=${limit}&sortKey=date&sortDirection=descending&eventType=1`
     ),
   ]);
   const source: ShadowSourceInfo = {
@@ -59,7 +60,13 @@ export async function readArrGrabHistory(
     version: text(status.version),
     location: base,
   };
-  const records = Array.isArray(page.records) ? page.records.slice(0, limit) : [];
+  if (!Array.isArray(page?.records) || page.records.some((row) =>
+    !isRecord(row) || (row.eventType !== "grabbed" && row.eventType !== 1)
+  )) {
+    throw new Error("Invalid grab history response from " + app);
+  }
+  const records = page.records.slice(0, limit);
+  if (!records.length) return [];
 
   if (app === "radarr") {
     const movies = await get<Record<string, unknown>[]>("/movie");

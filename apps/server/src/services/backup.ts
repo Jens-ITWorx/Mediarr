@@ -92,7 +92,17 @@ export interface BackupManifest {
   /** H-secret: the encryption-key fingerprint this backup's secrets require (never the key itself).
    * A full restore needs the DB backup PLUS the matching key (backed up/escrowed separately). */
   keyFingerprint?: string | null;
+  /**
+   * Why the backup was taken when it is not part of the operator's retention: "source-sync" is the
+   * recovery snapshot a kept-source sync takes before it changes something. Those have their own
+   * small retention (`SOURCE_SYNC_BACKUPS_KEPT`) and never count against, or evict, the scheduled
+   * daily backups. Absent on every other backup.
+   */
+  purpose?: "source-sync";
 }
+
+/** Recovery snapshots of kept-source syncs that stay; older ones go, separately from the policy. */
+export const SOURCE_SYNC_BACKUPS_KEPT = 3;
 
 export interface BackupInfo extends BackupManifest {
   name: string;
@@ -167,23 +177,27 @@ export function backupsDir(config: Pick<AppConfig, "dataDir">): string {
 export async function createBackup(
   db: Db,
   config: Pick<AppConfig, "dataDir" | "database">,
-  /** Test seam: runs once the SQLite snapshot is written, before its metadata is read. */
-  hooks: { afterSnapshot?: () => Promise<void> } = {}
+  hooks: {
+    /** Test seam: runs once the SQLite snapshot is written, before its metadata is read. */
+    afterSnapshot?: () => Promise<void>;
+    /** Test seam: replaces the SQLite snapshot writer (e.g. one that fails halfway). */
+    snapshot?: (db: Db, target: string) => Promise<void>;
+    /** Marks a backup that has its own retention (see `BackupManifest.purpose`). */
+    purpose?: BackupManifest["purpose"];
+  } = {}
 ): Promise<BackupInfo> {
   // PostgreSQL DR (R19): a portable logical archive (proven by dr.test.ts round-trip on real PG 17),
   // so PG deployments get real, recoverable backups without depending on pg_dump in the container.
   if (config.database.driver === "postgres") {
-    return createLogicalBackup(db, config);
+    return createLogicalBackup(db, config, hooks.purpose);
   }
   const dir = backupsDir(config);
   mkdirSync(dir, { recursive: true });
   const name = `backup-${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID()}`;
   const dbFile = path.join(dir, `${name}.db`);
   // VACUUM INTO writes a consistent snapshot even while the database is in active use (WAL)
-  let snapshotCreated = false;
   try {
-    await sqliteSnapshot(db, dbFile);
-    snapshotCreated = true;
+    await (hooks.snapshot ?? sqliteSnapshot)(db, dbFile);
     await hooks.afterSnapshot?.();
     const archived = await sqliteSnapshotMetadata(dbFile);
     const manifest: BackupManifest = {
@@ -197,11 +211,15 @@ export async function createBackup(
       checksumSource: "file-bytes",
       keyFingerprint: archived.keyFingerprint,
       keyFingerprintSource: "sqlite-snapshot-settings",
+      ...(hooks.purpose ? { purpose: hooks.purpose } : {}),
     };
     writeManifest(dir, name, manifest);
     return { name, ...manifest };
   } catch (error) {
-    if (snapshotCreated) rmSync(dbFile, { force: true });
+    // The name is unique to this attempt, so whatever exists there is ours: a VACUUM INTO that
+    // failed halfway (a full disk) leaves a partial copy that would otherwise hold the space for a
+    // day, which is exactly what keeps the next attempt failing.
+    rmSync(dbFile, { force: true });
     throw error;
   }
 }
@@ -209,15 +227,17 @@ export async function createBackup(
 /** PostgreSQL logical backup (R19): export every table to a portable `.dr.json` archive + manifest. */
 async function createLogicalBackup(
   db: Db,
-  config: Pick<AppConfig, "dataDir" | "database">
+  config: Pick<AppConfig, "dataDir" | "database">,
+  purpose?: BackupManifest["purpose"]
 ): Promise<BackupInfo> {
-  return createLogicalArchiveBackup(config, await exportArchive(db, "postgres"));
+  return createLogicalArchiveBackup(config, await exportArchive(db, "postgres"), purpose);
 }
 
 /** Persist an already captured logical snapshot; does not open or restore a database. */
 export async function createLogicalArchiveBackup(
   config: Pick<AppConfig, "dataDir">,
-  archive: DrArchive
+  archive: DrArchive,
+  purpose?: BackupManifest["purpose"]
 ): Promise<BackupInfo> {
   if (archive.dialect !== "postgres" || archive.schemaVersion !== schemaVersion())
     throw new Error("Logical backup snapshot does not match the current PostgreSQL archive format");
@@ -256,6 +276,7 @@ export async function createLogicalArchiveBackup(
       checksumSource: "file-bytes",
       dialect: "postgres",
       keyFingerprint,
+      ...(purpose ? { purpose } : {}),
     };
     writeManifest(dir, name, manifest);
     return { name, ...manifest };
@@ -548,6 +569,38 @@ export interface RestoreDrillResult {
   counts: Record<string, number>;
 }
 
+/** A drill that stopped this long ago without cleaning up (a restart mid-drill) left its copy behind. */
+export const RESTORE_DRILL_SCRATCH_STALE_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Remove database-sized scratch copies a restore drill left in `<dataDir>/.restore-drills` when the
+ * process stopped mid-drill (the drill's own `finally` never ran). Only app-owned `restore-*`
+ * directories older than `olderThanMs` go; a symlink or a root outside the data directory is left
+ * alone. Run at startup (nothing drills yet) and when a drill starts (older than a running drill
+ * could be). Returns how many were removed.
+ */
+export async function cleanupRestoreDrillScratch(
+  config: Pick<AppConfig, "dataDir">,
+  olderThanMs = RESTORE_DRILL_SCRATCH_STALE_MS
+): Promise<number> {
+  const scratchRoot = path.join(config.dataDir, ".restore-drills");
+  const rootStat = await fsp.lstat(scratchRoot).catch(() => null);
+  if (!rootStat || !rootStat.isDirectory() || rootStat.isSymbolicLink()) return 0;
+  const dataReal = await fsp.realpath(config.dataDir);
+  if ((await fsp.realpath(scratchRoot)) !== path.join(dataReal, ".restore-drills")) return 0;
+  const cutoff = Date.now() - olderThanMs;
+  let removed = 0;
+  for (const entry of await fsp.readdir(scratchRoot)) {
+    if (!/^restore-[\w-]{1,64}$/.test(entry)) continue;
+    const scratch = path.join(scratchRoot, entry);
+    const stat = await fsp.lstat(scratch).catch(() => null);
+    if (!stat || !stat.isDirectory() || stat.isSymbolicLink() || stat.mtimeMs > cutoff) continue;
+    await fsp.rm(scratch, { recursive: true, force: true });
+    removed++;
+  }
+  return removed;
+}
+
 /** Opens the backup in a DISPOSABLE copy, runs migrations, counts key tables. Proves the
  * backup restores BEFORE a disaster requires it. Never touches the live database. */
 export async function restoreDrill(
@@ -590,6 +643,8 @@ export async function restoreDrill(
   )
     throw new Error("Restore scratch must be an app-owned data directory");
   await fsp.chmod(scratchRoot, 0o700);
+  // A drill interrupted by a restart never reached its cleanup; its copy goes before a new one.
+  await cleanupRestoreDrillScratch(config).catch(() => 0);
   const scratch = await fsp.mkdtemp(path.join(scratchRoot, "restore-"));
   const scratchStat = await fsp.lstat(scratch),
     scratchReal = await fsp.realpath(scratch);
@@ -674,7 +729,7 @@ async function restoreDrillPostgres(
 
   const u = new URL(url);
   u.pathname = `/${scratchName}`;
-  const handle = createPostgresDb(u.toString(), { max: 2 });
+  const handle = createPostgresDb(u.toString(), { max: 2, unboundedStatements: true });
   try {
     await migrateToLatest(handle.db);
     await importArchive(handle.db, "postgres", archive);
@@ -810,44 +865,171 @@ export function backupFreshness(
 }
 
 /**
- * Retention: without a policy keep the newest 14 backups; with one (ST104) keep the newest backup
- * per day for the last N days plus the newest per week for the last M weeks. Delete the rest.
+ * The snapshot a deploy recorded as its way back (`rollback-point.json`, see rollbackPoint.ts). It is
+ * read here directly, not through rollbackPoint.ts, which itself depends on this module.
  */
-export function pruneBackups(
+function rollbackPointBackup(config: Pick<AppConfig, "dataDir">): string | null {
+  try {
+    const value = JSON.parse(readFileSync(path.join(config.dataDir, "rollback-point.json"), "utf8")) as {
+      backupName?: unknown;
+    };
+    return typeof value.backupName === "string" && /^backup-[\w.-]{1,200}$/.test(value.backupName)
+      ? value.backupName
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The backups retention keeps: the policy over the scheduled and operator backups, the newest
+ * `SOURCE_SYNC_BACKUPS_KEPT` kept-source sync snapshots on their own, the newest proven backup and the
+ * rollback point's snapshot. `incoming` counts a backup about to be written as the newest one.
+ */
+function backupsToRetain(
   config: Pick<AppConfig, "dataDir">,
-  policy: BackupPolicy | null = null
-): number {
-  const backups = listBackups(config);
-  const dir = backupsDir(config);
-  const keep = backupsToKeep(backups, policy);
+  backups: BackupInfo[],
+  policy: BackupPolicy | null,
+  incoming = false
+): Set<string> {
+  const placeholder = { name: "\u0000incoming", createdAt: new Date().toISOString() };
+  const regular = backups.filter((backup) => backup.purpose !== "source-sync");
+  const keep = backupsToKeep(incoming ? [placeholder, ...regular] : regular, policy);
+  keep.delete(placeholder.name);
+  for (const backup of backups.filter((item) => item.purpose === "source-sync").slice(0, SOURCE_SYNC_BACKUPS_KEPT))
+    keep.add(backup.name);
   // The newest backup a restore drill proved stays until a newer one is proven. Without it a burst
   // of pre-change backups pushed the proof out of the window and the cutover checklist reported no
   // restorable backup until the next weekly drill.
   const { proofs } = readRecords(config);
   const proven = backups.find((backup) => proofs[backup.name]?.ok === true);
   if (proven) keep.add(proven.name);
-  let removed = 0;
-  for (const backup of backups.filter((item) => !keep.has(item.name))) {
+  // The snapshot a deploy would restore after a failed migration must exist when it is needed.
+  const rollback = rollbackPointBackup(config);
+  if (rollback) keep.add(rollback);
+  return keep;
+}
+
+function removeBackups(config: Pick<AppConfig, "dataDir">, backups: BackupInfo[]): number {
+  const dir = backupsDir(config);
+  for (const backup of backups) {
     // the data file is `${name}.db` (SQLite) or `${name}.dr.json` (PostgreSQL logical archive)
     rmSync(path.join(dir, backup.dbFile), { force: true });
     rmSync(path.join(dir, `${backup.name}.manifest.json`), { force: true });
-    removed++;
   }
-  if (existsSync(dir)) {
-    const known = new Set(backups.map((backup) => backup.dbFile));
-    const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
-    for (const entry of readdirSync(dir)) {
-      const orphan = path.join(dir, entry);
-      if (!/^backup-.*\.(db|dr\.json)$/.test(entry) || known.has(entry)) continue;
-      // Only a file whose own manifest is absent: an unreadable manifest is left for the operator.
-      const manifestName = entry.replace(/\.(db|dr\.json)$/, ".manifest.json");
-      if (existsSync(path.join(dir, manifestName))) continue;
-      try {
-        if (statSync(orphan).mtimeMs < dayAgo) rmSync(orphan, { force: true });
-      } catch {
-        // gone meanwhile
+  return backups.length;
+}
+
+/** Data files without a manifest (an interrupted backup) older than `olderThanMs`. */
+function removeOrphanBackupFiles(config: Pick<AppConfig, "dataDir">, known: Set<string>, olderThanMs: number): number {
+  const dir = backupsDir(config);
+  if (!existsSync(dir)) return 0;
+  const cutoff = Date.now() - olderThanMs;
+  let removed = 0;
+  for (const entry of readdirSync(dir)) {
+    const orphan = path.join(dir, entry);
+    if (!/^backup-.*\.(db|dr\.json)$/.test(entry) || known.has(entry)) continue;
+    // Only a file whose own manifest is absent: an unreadable manifest is left for the operator.
+    const manifestName = entry.replace(/\.(db|dr\.json)$/, ".manifest.json");
+    if (existsSync(path.join(dir, manifestName))) continue;
+    try {
+      if (statSync(orphan).mtimeMs < cutoff) {
+        rmSync(orphan, { force: true });
+        removed++;
       }
+    } catch {
+      // gone meanwhile
     }
   }
   return removed;
+}
+
+/**
+ * Retention: without a policy keep the newest 14 backups; with one (ST104) keep the newest backup
+ * per day for the last N days plus the newest per week for the last M weeks. Delete the rest.
+ * Kept-source sync snapshots are kept apart (newest `SOURCE_SYNC_BACKUPS_KEPT`), so a busy sync day
+ * never pushes a daily backup out. The newest proven backup and the rollback point's snapshot stay.
+ */
+export function pruneBackups(
+  config: Pick<AppConfig, "dataDir">,
+  policy: BackupPolicy | null = null
+): number {
+  const backups = listBackups(config);
+  const keep = backupsToRetain(config, backups, policy);
+  const removed = removeBackups(config, backups.filter((item) => !keep.has(item.name)));
+  removeOrphanBackupFiles(config, new Set(backups.map((backup) => backup.dbFile)), 24 * 60 * 60 * 1000);
+  return removed;
+}
+
+/** Prune only kept-source sync snapshots beyond their own small retention (after a sync backup). */
+export function pruneSourceSyncBackups(config: Pick<AppConfig, "dataDir">): number {
+  const keep = new Set(
+    listBackups(config).filter((item) => item.purpose === "source-sync").slice(0, SOURCE_SYNC_BACKUPS_KEPT)
+      .map((item) => item.name)
+  );
+  const rollback = rollbackPointBackup(config);
+  if (rollback) keep.add(rollback);
+  return removeBackups(
+    config,
+    listBackups(config).filter((item) => item.purpose === "source-sync" && !keep.has(item.name))
+  );
+}
+
+export interface BackupSpaceReport {
+  freeBytes: number;
+  expectedBytes: number;
+  /** backups removed (by policy) to make room; 0 when there was room */
+  removed: number;
+  /** still not enough room after pruning by policy */
+  insufficient: boolean;
+}
+
+/**
+ * Before the daily backup: when the backup volume has less free space than the expected snapshot,
+ * prune by the retention policy first, counting the coming backup as the newest one (what the
+ * prune after it would remove anyway), plus interrupted copies older than an hour. The newest
+ * complete backup is never removed here, whatever the policy, so a failed new snapshot never
+ * leaves fewer restorable backups than before. Without this, a full disk stopped every later
+ * backup: the prune only ran after a successful snapshot.
+ */
+export async function ensureBackupSpace(
+  config: Pick<AppConfig, "dataDir" | "database">,
+  policy: BackupPolicy | null,
+  probe: {
+    /** Test seam: free bytes on the backups volume. */
+    freeBytes?: (dir: string) => Promise<number>;
+    /** Test seam: the size a new snapshot is expected to take. */
+    expectedBytes?: number;
+  } = {}
+): Promise<BackupSpaceReport> {
+  const dir = backupsDir(config);
+  mkdirSync(dir, { recursive: true });
+  const free =
+    probe.freeBytes ??
+    (async (target: string) => {
+      const stats = await fsp.statfs(target);
+      return Number(stats.bavail) * Number(stats.bsize);
+    });
+  const backups = listBackups(config);
+  let expectedBytes = probe.expectedBytes;
+  if (expectedBytes === undefined) {
+    expectedBytes = backups[0]?.sizeBytes ?? 0;
+    if (config.database.driver === "sqlite") {
+      try {
+        expectedBytes = Math.max(expectedBytes, statSync(config.database.sqlitePath).size);
+      } catch {
+        // no file (in-memory): the newest backup's size is the estimate
+      }
+    }
+  }
+  // 10% headroom: the snapshot is a fresh copy, and the volume keeps serving other writes meanwhile.
+  const needed = Math.ceil(expectedBytes * 1.1);
+  const freeBytes = await free(dir);
+  if (freeBytes >= needed) return { freeBytes, expectedBytes, removed: 0, insufficient: false };
+  const keep = backupsToRetain(config, backups, policy, true);
+  if (backups[0]) keep.add(backups[0].name);
+  let removed = removeBackups(config, backups.filter((item) => !keep.has(item.name)));
+  removed += removeOrphanBackupFiles(config, new Set(backups.map((backup) => backup.dbFile)), 60 * 60 * 1000);
+  const after = await free(dir);
+  return { freeBytes: after, expectedBytes, removed, insufficient: after < needed };
 }

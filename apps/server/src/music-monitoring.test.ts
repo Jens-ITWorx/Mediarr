@@ -149,6 +149,29 @@ for (const dialect of await testDialects()) {
       }
     });
 
+    it("serves the album chip counts from a reused summary that follows every write", async () => {
+      const f = await fixture();
+      try {
+        const page = async (url: string) => (await f.api("GET", url)).json();
+        const first = await page("/music/albums?limit=20");
+        expect(first.total).toBe(2);
+        // Paging and sorting reuse the same summary; a write outside any route invalidates it.
+        expect((await page("/music/albums?limit=1&offset=1&sort=added")).total).toBe(2);
+        await new MusicRepository(f.db).addAlbum(f.otherArtist, {
+          title: "Late Album",
+          tracks: [],
+        });
+        const after = await page("/music/albums?limit=20");
+        expect(after.total).toBe(3);
+        expect(after.albums).toHaveLength(3);
+        expect((await page("/music/albums?limit=20&monitored=true")).filteredTotal).toBe(
+          after.albums.filter((a: { monitored: boolean }) => a.monitored).length
+        );
+      } finally {
+        await f.close();
+      }
+    });
+
     it("changes only one Album setting and preserves paused Artist suppression, siblings and prior intents", async () => {
       const f = await fixture();
       try {

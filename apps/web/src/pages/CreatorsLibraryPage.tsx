@@ -143,7 +143,7 @@ export function CreatorsLibraryPage() {
 
   return (
     <>
-      <div role="group" aria-label={t("creatorsLibraryPage.creatorsWebMedia")} className="mb-4 flex flex-wrap gap-2">
+      <div role="group" aria-label={t("creatorsLibraryPage.creatorsWebMedia")} className="mx-auto flex max-w-[1600px] flex-wrap gap-2 px-3 pt-4 md:px-4">
         <Button variant={tab === "creators" ? "primary" : "ghost"} aria-pressed={tab === "creators"} onClick={() => setTab("creators")}>{t("creatorRecent.creators")}</Button>
         <Button variant={tab === "recent" ? "primary" : "ghost"} aria-pressed={tab === "recent"} onClick={() => setTab("recent")}>{t("creatorRecent.title")}</Button>
       </div>
@@ -395,7 +395,7 @@ function SubscribeCreatorDialog({
         <label className="grid gap-1 text-meta text-ink-2">{t("creatorsLibraryPage.channelHandlePlaylistUrl")}<TextInput
             name="url"
             autoFocus={autoFocusWithFinePointer()}
-            placeholder="https://www.youtube.com/@creator or @creator"
+            placeholder={t("creators.channelPlaceholder")}
             aria-describedby="subscribe-url-hint"
             value={sourceUrl}
             onChange={(event) => setSourceUrl(event.target.value)}

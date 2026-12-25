@@ -1,5 +1,6 @@
 import type { Db } from "@mediarr/database";
 import { prowlarrIdFromUrl } from "@mediarr/migration";
+import { comicVineSeriesTargets, parseIssueIdentifier } from "@mediarr/comics";
 import { readConflictReviews, reviewKey, type ConflictReviewState } from "./migrationConflictReviews.js";
 import { isFreshEvidence } from "./downloadReadiness.js";
 import {
@@ -36,6 +37,7 @@ const MAX_INDEXERS_FOR_READINESS = 1000;
 
 export type SourceReadinessBlocker =
   | SourceTakeoverBlocker
+  | { code: "mylar_issues_incomplete" | "mylar_files_missing"; count: number }
   | { code: "prowlarr_reconcile_missing" }
   | { code: "prowlarr_indexers_missing"; at: string; count: number };
 
@@ -83,6 +85,53 @@ export interface SourceReadinessSummary {
   apps: SourceAppReadiness[];
   truncated: boolean;
   seerr: { personas: Record<"radarr" | "sonarr", { urlBase: string; tokenIssued: boolean }> };
+}
+
+/** Mylar gives us no paths. Compare its latest applied inventory with the actual library links. */
+async function mylarBlockers(db: Db, json: string): Promise<SourceReadinessBlocker[]> {
+  const plan = parse(json) as { items?: unknown } | null;
+  const blockers: SourceReadinessBlocker[] = [];
+  let incomplete = 0, missing = 0;
+  if (!Array.isArray(plan?.items)) return [{ code: "mylar_issues_incomplete", count: 1 }];
+  for (const item of plan.items) {
+    if (item?.kind === "indexer") continue;
+    const series = item?.payload;
+    if (item?.kind !== "comic-series" || typeof series?.comicVineId !== "string" ||
+        !Array.isArray(series.issues) || !series.issues.length) {
+      incomplete++;
+      continue;
+    }
+    const [target, other] = await comicVineSeriesTargets(db, series.comicVineId);
+    if (!target || other || (item.existingIdentityId && item.existingIdentityId !== target)) {
+      incomplete++;
+      continue;
+    }
+    const issues = await db.selectFrom("comic_issues as issue")
+      .leftJoin("file_assets as asset", "issue.file_asset_id", "asset.id")
+      .select(["issue.issue_sort_key", "asset.id", "asset.missing_since", "asset.size_bytes"])
+      .where("issue.series_identity_id", "=", target).execute();
+    const known = new Map(issues.map((row) => [row.issue_sort_key, row]));
+    const seen = new Set<string>();
+    let invalid = known.size !== issues.length;
+    for (const issue of series.issues) {
+      if (typeof issue?.identifier !== "string" || !issue.identifier.trim() ||
+          typeof issue.donorStatus !== "string" || !issue.donorStatus.trim()) {
+        invalid = true;
+        continue;
+      }
+      const key = parseIssueIdentifier(issue.identifier).sortKey;
+      const current = known.get(key);
+      if (!current || seen.has(key)) invalid = true;
+      seen.add(key);
+      if (/^(downloaded|snatched)$/i.test(issue.donorStatus) &&
+          (!current?.id || current.missing_since !== null || !(Number(current.size_bytes) > 0)))
+        missing++;
+    }
+    if (invalid) incomplete++;
+  }
+  if (incomplete) blockers.push({ code: "mylar_issues_incomplete", count: incomplete });
+  if (missing) blockers.push({ code: "mylar_files_missing", count: missing });
+  return blockers;
 }
 
 interface ActivityRow extends SourceEvidenceRow {
@@ -278,7 +327,8 @@ export async function sourceReadiness(db: Db, now: number = Date.now()): Promise
       return location ? [location] : [];
     }) : [];
     const locations = [...new Set([...sourceLocations, ...unreviewedLocations])].sort();
-    const instances = locations.map((location): SourceInstanceReadiness => {
+    const instances: SourceInstanceReadiness[] = [];
+    for (const location of locations) {
       const pick = (mode: ActivityMode) =>
         own.find((row) => row.source_location === location && row.mode === mode);
       const configRow = pick("apply");
@@ -298,6 +348,8 @@ export async function sourceReadiness(db: Db, now: number = Date.now()): Promise
         ? []
         : sourceTakeoverBlockers(app, configRow ?? null, filesRow ?? null, now);
       const prowlarrReconcile = activity(prowlarrRow);
+      if (app === "mylar" && configRow && !blockers.some(row => row.code === "config_apply_failed"))
+        blockers.push(...await mylarBlockers(db, configRow.plan));
       if (app === "prowlarr") {
         const missing = prowlarrReconcile?.counts.enabledMissing ?? prowlarrReconcile?.counts.missingInMediarr;
         const reconcileAt = Date.parse(prowlarrReconcile?.at ?? "");
@@ -320,7 +372,7 @@ export async function sourceReadiness(db: Db, now: number = Date.now()): Promise
         }
       }
       const previewPlan = parse((previewRow ?? configRow)?.plan ?? null) as { conflicts?: unknown } | null;
-      return {
+      instances.push({
         location,
         lastPreview: activity(previewRow),
         configApply: activity(configRow ?? indexersRow),
@@ -339,8 +391,8 @@ export async function sourceReadiness(db: Db, now: number = Date.now()): Promise
         blockers,
         ready: blockers.length === 0,
         optedIn: configRow !== undefined || indexersRow !== undefined || activeProxies.length > 0,
-      };
-    });
+      });
+    }
     const lastActivityAt =
       own.map((row) => row.created_at).sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null;
     summaries.push({

@@ -201,6 +201,29 @@ describe("download clients API", () => {
       tags: "mediarr, automation",
       createMissingCategories: true,
     });
+    // An explicit null clears an optional setting; an omitted key keeps it.
+    const settingsOf = async () =>
+      JSON.parse(
+        (await dbCtx.handle.db.selectFrom("download_clients").select("settings").where("id", "=", id).executeTakeFirstOrThrow()).settings
+      ) as Record<string, unknown>;
+    const withCategory = await app.inject({
+      method: "PUT",
+      url: `/api/v1/download-clients/${id}`,
+      headers: { cookie },
+      payload: { settings: { importedCategory: "mediarr-imported" } },
+    });
+    expect(withCategory.statusCode, withCategory.body).toBe(200);
+    expect(await settingsOf()).toMatchObject({ importedCategory: "mediarr-imported", tags: "mediarr, automation" });
+    const cleared = await app.inject({
+      method: "PUT",
+      url: `/api/v1/download-clients/${id}`,
+      headers: { cookie },
+      payload: { settings: { tags: "mediarr, automation", importedCategory: null } },
+    });
+    expect(cleared.statusCode, cleared.body).toBe(200);
+    const afterClear = await settingsOf();
+    expect(afterClear).not.toHaveProperty("importedCategory");
+    expect(afterClear).toMatchObject({ tags: "mediarr, automation", createMissingCategories: true });
     const invalid = await app.inject({
       method: "PUT",
       url: `/api/v1/download-clients/${id}`,

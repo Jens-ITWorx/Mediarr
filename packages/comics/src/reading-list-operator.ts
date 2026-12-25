@@ -116,6 +116,7 @@ interface RawParent {
 }
 
 interface RawMember {
+  cbl_volume_year?: number | null;
   position: number;
   issue_identity_id: string | null;
   series_title: string;
@@ -292,7 +293,8 @@ function sameMembers(left: RawMember[], right: RawMember[]): boolean {
     left.length === right.length &&
     left.every((member, position) => {
       const other = right[position];
-      return !!other && member.position === other.position && sameMember(member, other);
+      return !!other && member.position === other.position &&
+        (member.cbl_volume_year ?? null) === (other.cbl_volume_year ?? null) && sameMember(member, other);
     })
   );
 }
@@ -834,6 +836,7 @@ export class ComicReadingListOperator {
               desiredRows.map((member) => ({
                 list_id: id,
                 position: member.position,
+                cbl_volume_year: member.cbl_volume_year ?? null,
                 issue_identity_id: member.issue_identity_id,
                 series_title: member.series_title,
                 issue_identifier: member.issue_identifier,
@@ -1119,7 +1122,7 @@ export class ComicReadingListOperator {
     const parentBytes = assertParentValue(parent);
     let memberQuery = db
       .selectFrom("comic_reading_list_items")
-      .select(["position", "issue_identity_id", "series_title", "issue_identifier"])
+      .select(["position", "issue_identity_id", "series_title", "issue_identifier", "cbl_volume_year"])
       .where("list_id", "=", id)
       .where(validPosition(db, "position"))
       .where(
@@ -1190,6 +1193,7 @@ export class ComicReadingListOperator {
           version: 1,
           parent: hydratedParent,
           members: members.map((member) => ({
+            volumeYear: member.cbl_volume_year,
             position: member.position,
             issueIdentityId: member.issue_identity_id,
             seriesTitle: member.series_title,
@@ -1520,6 +1524,7 @@ export class ComicReadingListOperator {
           );
         desired.push({
           value: {
+            cbl_volume_year: original.cbl_volume_year ?? null,
             issue_identity_id: original.issue_identity_id,
             series_title: original.series_title,
             issue_identifier: original.issue_identifier,

@@ -120,11 +120,22 @@ export class ProviderCredentialStore {
         .values({ provider, secrets: payload, created_at: now, updated_at: now })
         .execute();
     }
+    await this.#closeBreaker(provider);
+  }
+
+  /** A circuit opened by the old credential must not delay the first request with the new one. */
+  async #closeBreaker(provider: string): Promise<void> {
+    await this.db
+      .updateTable("metadata_provider_health")
+      .set({ breaker_open_until: null, updated_at: nowIso() })
+      .where("provider", "=", provider)
+      .execute();
   }
 
   /** Removes all stored credentials for a provider (env fallback, if any, still applies). */
   async clear(provider: string): Promise<void> {
     await this.db.deleteFrom("metadata_provider_credentials").where("provider", "=", provider).execute();
+    await this.#closeBreaker(provider);
   }
 }
 

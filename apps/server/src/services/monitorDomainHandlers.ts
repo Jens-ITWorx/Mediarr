@@ -259,15 +259,30 @@ export function createMonitorDomainRegistry({
     ports: {
       privateEvents: false,
       acquire: async ({ source, item }) => {
-        if (!source.identity_ref) return { acquired: false, reason: "source identity missing" };
-        const meta = (item.metadata ?? {}) as { issueIdentifier?: string };
-        if (!meta.issueIdentifier)
+        const seriesId = source.identity_ref;
+        if (!seriesId) return { acquired: false, reason: "source identity missing" };
+        const { issueIdentifier } = (item.metadata ?? {}) as { issueIdentifier?: string };
+        if (!issueIdentifier?.trim())
           return { acquired: false, reason: "comic issue missing identifier" };
-        await new ComicRepository(db).upsertIssue(source.identity_ref, {
-          issueIdentifier: meta.issueIdentifier,
-          monitored: true,
+        return db.transaction().execute(async (trx) => {
+          const comics = new ComicRepository(trx);
+          const parent = await comics.getSeries(seriesId);
+          if (!parent || !parent.monitored)
+            return { acquired: false, reason: "comic series no longer followed" };
+          // A first poll can replay an entire volume. Never turn a skipped issue back on,
+          // replace a manual edition, or create a second Wanted entry for padded numbers.
+          const [current, other] = await comics.matchingIssues(seriesId, issueIdentifier);
+          if (other) return { acquired: false, reason: "ambiguous comic issue requires review" };
+          if (current)
+            return { acquired: false, handedOff: true, reason: "existing comic issue keeps its library settings" };
+          await comics.upsertIssue(seriesId, {
+            issueIdentifier,
+            title: item.title === `Issue ${issueIdentifier}` ? null : item.title,
+            storeDate: item.publishedAt?.slice(0, 10) ?? null,
+            monitored: true,
+          }, "insert");
+          return { acquired: true, reason: "monitored comic issue queued for hunt" };
         });
-        return { acquired: true, reason: "monitored comic issue queued for hunt" };
       },
     },
   });

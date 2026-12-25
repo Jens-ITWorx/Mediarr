@@ -100,7 +100,7 @@ beforeAll(async () => {
       { id: episodeId(8), season_number: 3, episode_number: 2, name: "Future", air_date: "2099-01-01" },
     ] }));
     if (p === "/movie/603") return res.end(JSON.stringify({ id: 603, title: "The Matrix", release_date: "1999-03-31", poster_path: "/matrix.jpg", genres: [], external_ids: {}, images: {}, release_dates: { results: [] } }));
-    res.statusCode = 404;
+    res.statusCode = p === "/tv/99998" ? 503 : 404;
     res.end("{}");
   });
   await new Promise<void>((r) => stub.listen(0, "127.0.0.1", r));
@@ -287,23 +287,42 @@ describe("search-driven add flows", () => {
     expect((await api("POST", "/series/bulk", { ids: [s1], action: "unmonitor" })).json()).toMatchObject({ updated: 1 });
   });
 
-  it("'future' monitoring only monitors unaired episodes", async () => {
+  it("holds a missing TMDB entry for review and monitors only future episodes when it returns", async () => {
+    const db = dbCtx.handle.db;
+    await runtime.metadataCredentials.set("tmdb", { TMDB_API_KEY: "test-key-not-real" });
     const res = await api("POST", "/series", { title: "Friends (future)", tmdbId: "99999", monitorMode: "future" });
     expect(res.statusCode).toBe(201);
     const { id } = res.json<{ id: string }>();
-    // 99999 has no structure in the stub → the sync job records its failure (and retries with
-    // backoff) while the series itself exists and is monitored per the chosen mode
-    const deadline = Date.now() + 5_000;
-    let job: { status: string; error: string | null; attempt: number } | undefined;
-    while (Date.now() < deadline) {
-      job = await dbCtx.handle.db.selectFrom("jobs").select(["status", "error", "attempt"]).where("resource_ref", "=", `series:${id}`).where("type", "=", "series.sync-episodes").executeTakeFirst();
-      if (job && job.attempt >= 1 && job.status !== "running") break;
-      await new Promise((r) => setTimeout(r, 40));
+    const jobs = () => db.selectFrom("jobs").select(["status", "attempt", "result"])
+      .where("resource_ref", "=", `series:${id}`).where("type", "=", "series.sync-episodes").execute();
+    const incidents = () => db.selectFrom("attention_incidents").select(["state", "title"])
+      .where("fingerprint", "=", `series-identity-review:${id}`).execute();
+    const episodes = () => db.selectFrom("episodes").select(["air_date", "monitored"])
+      .where("series_identity_id", "=", id).execute();
+    await expect.poll(async () => (await jobs())[0]?.status, { timeout: 5000 }).toBe("succeeded");
+    const held = await jobs();
+    expect(held).toHaveLength(1);
+    expect(held[0]!.attempt).toBe(1);
+    expect(JSON.parse(held[0]!.result!)).toEqual({ held: "tmdb entry missing" });
+    expect(await incidents()).toEqual([{ state: "open", title: expect.stringContaining("not found on TMDB") }]);
+    expect(await episodes()).toEqual([]);
+
+    fixtureSeriesIds.add("99999");
+    try {
+      const jobId = await runtime.engine.enqueue("series.sync-episodes", { seriesId: id, tmdbId: "99999" },
+        { resourceRef: `series:${id}`, maxAttempts: 1 });
+      await expect.poll(async () =>
+        (await db.selectFrom("jobs").select("status").where("id", "=", jobId).executeTakeFirst())?.status,
+        { timeout: 5000 }
+      ).toBe("succeeded");
+      expect(await incidents()).toEqual([expect.objectContaining({ state: "resolved" })]);
+      const rows = await episodes();
+      expect(rows).toContainEqual({ air_date: "2099-01-01", monitored: 1 });
+      expect(rows).toContainEqual({ air_date: "1994-09-29", monitored: 0 });
+      for (const row of rows) expect(row.monitored).toBe(row.air_date?.startsWith("2099-") ? 1 : 0);
+    } finally {
+      fixtureSeriesIds.delete("99999");
     }
-    expect(job?.status).not.toBe("succeeded");
-    expect(job?.attempt).toBeGreaterThanOrEqual(1);
-    const series = await dbCtx.handle.db.selectFrom("series").select(["monitor_policy"]).where("identity_id", "=", id).executeTakeFirstOrThrow();
-    expect(JSON.parse(series.monitor_policy!)).toMatchObject({ monitorMode: "future" });
   });
 
   it("structural sync preserves a manual-null year and a preselected provider year", async () => {
@@ -487,11 +506,35 @@ it.each([true, false])("syncs a weak TMDB link only when the exact TVDB referenc
   await expect.poll(async () =>
     (await db.selectFrom("jobs").select("status").where("id", "=", jobId).executeTakeFirst())?.status,
     { timeout: 10000 }
-  ).toBe(agrees ? "succeeded" : "failed");
+  ).toBe("succeeded");
+  // A contradicted title match is held for review in Attention instead of failing every hour.
+  const incident = await db.selectFrom("attention_incidents").select(["state", "title"])
+    .where("fingerprint", "=", `series-identity-review:${fixture.id}`).executeTakeFirst();
+  if (agrees) expect(incident).toBeUndefined();
+  else expect(incident).toMatchObject({ state: "open", title: expect.stringContaining("TMDB match needs review") });
   const alias = await db.selectFrom("external_aliases").select(["value", "confidence"])
     .where("identity_id", "=", fixture.id).where("provider", "=", "tmdb").executeTakeFirstOrThrow();
   expect(alias).toEqual({ value: fixture.tmdbId, confidence: agrees ? 0.95 : 0.8 });
   const seasonCount = await db.selectFrom("seasons").select(db.fn.countAll().as("count"))
     .where("series_identity_id", "=", fixture.id).executeTakeFirstOrThrow();
   expect(Number(seasonCount.count)).toBe(agrees ? 3 : 0);
+});
+
+// An outage activates the shared provider cooldown. Exercise it after the healthy flows.
+it("keeps the future policy and retries a transient provider outage", async () => {
+  await runtime.metadataCredentials.set("tmdb", { TMDB_API_KEY: "test-key-not-real" });
+  const res = await api("POST", "/series", { title: "Temporary outage", tmdbId: "99998", monitorMode: "future" });
+  expect(res.statusCode).toBe(201);
+  const { id } = res.json<{ id: string }>();
+  const deadline = Date.now() + 5_000;
+  let job: { status: string; error: string | null; attempt: number } | undefined;
+  while (Date.now() < deadline) {
+    job = await dbCtx.handle.db.selectFrom("jobs").select(["status", "error", "attempt"]).where("resource_ref", "=", `series:${id}`).where("type", "=", "series.sync-episodes").executeTakeFirst();
+    if (job && job.attempt >= 1 && job.status !== "running") break;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  expect(job?.status).toBe("queued");
+  expect(job?.attempt).toBeGreaterThanOrEqual(1);
+  const series = await dbCtx.handle.db.selectFrom("series").select(["monitor_policy"]).where("identity_id", "=", id).executeTakeFirstOrThrow();
+  expect(JSON.parse(series.monitor_policy!)).toMatchObject({ monitorMode: "future" });
 });

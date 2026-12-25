@@ -10,6 +10,8 @@ import {
   type RawRelease,
 } from "./types.js";
 import { normalizePublishDate } from "./date-normalization.js";
+import { feedCount } from "./feed-count.js";
+import { feedItems } from "./feed-channel.js";
 
 const TRACKED_ATTRIBUTES = new Set([
   "category",
@@ -45,6 +47,7 @@ export interface TorznabConfig {
 export class TorznabClient implements IndexerClient {
   readonly #parser = new XMLParser({
     ignoreAttributes: false,
+    parseTagValue: false,
     attributeNamePrefix: "@_",
     isArray: (name) =>
       name === "item" || name === "torznab:attr" || name === "attr" || name === "newznab:attr",
@@ -76,7 +79,7 @@ export class TorznabClient implements IndexerClient {
 
     let parsed: Record<string, unknown>;
     try {
-      parsed = this.#parser.parse(text) as Record<string, unknown>;
+      parsed = this.#parser.parse(text, true) as Record<string, unknown>;
     } catch {
       throw new IndexerRequestError({ kind: "malformed", message: "unparsable XML response" });
     }
@@ -154,7 +157,7 @@ export class TorznabClient implements IndexerClient {
     if (query.limit != null) params["limit"] = String(query.limit);
 
     const parsed = (await this.#fetch(params, signal)) as RssResponse;
-    const items = parsed.rss?.channel?.item ?? [];
+    const items = feedItems(parsed.rss?.channel);
     return items.map((item) => this.#normalizeItem(item));
   }
 
@@ -191,9 +194,9 @@ export class TorznabClient implements IndexerClient {
     const consistentNumber = (name: string): number | null => {
       const raw = values(name);
       if (raw.length === 0 || raw.some((value) => value.trim() === "")) return null;
-      const numbers = raw.map(Number);
+      const numbers = raw.map(feedCount);
       if (
-        numbers.some((number) => !Number.isFinite(number)) ||
+        numbers.some((number) => number === null) ||
         numbers.some((number) => number !== numbers[0])
       ) {
         return null;
@@ -212,7 +215,7 @@ export class TorznabClient implements IndexerClient {
 
     const sizeAttr = consistentNumber("size");
     const enclosureLength = item.enclosure?.["@_length"];
-    const size = Number(item.size ?? sizeAttr ?? enclosureLength ?? NaN);
+    const size = feedCount(item.size ?? sizeAttr ?? enclosureLength);
 
     const categories = [
       ...new Set(
@@ -259,7 +262,7 @@ export class TorznabClient implements IndexerClient {
       downloadUrl: download,
       magnetUrl: magnet,
       infohash,
-      sizeBytes: Number.isFinite(size) ? size : null,
+      sizeBytes: size,
       publishDate: normalizePublishDate(item.pubDate),
       seeders,
       leechers,

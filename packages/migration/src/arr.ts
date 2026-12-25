@@ -22,7 +22,11 @@ export interface ArrSnapshot {
   /** lidarr: albums per artist id and tracks per album id (P1C) */
   albumsByArtistId: Map<number, Record<string, unknown>[]>;
   tracksByAlbumId: Map<number, Record<string, unknown>[]>;
+  /** lidarr: track files per artist id, to recognise what Mediarr's own scan already holds */
+  trackFilesByArtistId?: Map<number, Record<string, unknown>[]>;
   authors: Record<string, unknown>[];
+  /** Readarr books grouped by authorId (slice 6, owner decision 2026-12-16). */
+  booksByAuthorId?: Map<number, Record<string, unknown>[]>;
   qualityProfiles: Record<string, unknown>[];
   /** Radarr/Sonarr: null means the endpoint could not be read; undefined is a legacy snapshot. */
   qualityDefinitions?: Record<string, unknown>[] | null;
@@ -38,6 +42,8 @@ export interface ArrSnapshot {
   downloadClients: Record<string, unknown>[];
   /** bazarr only */
   languageProfiles: Record<string, unknown>[];
+  /** Lidarr /metadataprofile: which release types an artist follows. */
+  metadataProfiles?: Record<string, unknown>[] | null;
   /** Connect entries (`/notification`); null when the donor has no such endpoint. */
   notifications?: Record<string, unknown>[] | null;
   /** Import list exclusions ("never add again"); null when the donor has no such endpoint. */
@@ -53,6 +59,20 @@ export interface ArrSnapshot {
    * `null` means the assignments could not be read, so the preview says coverage is unproven.
    */
   languageProfileUsage?: BazarrProfileUsage[] | null;
+  /**
+   * bazarr only: which series and movie uses which language profile, by TVDB / TMDB id. `null`
+   * means the lists could not be read; undefined is a legacy snapshot (counts only).
+   */
+  languageProfileItems?: BazarrItemProfile[] | null;
+}
+
+/** One Bazarr series or movie and its language profile (`null` = no profile). */
+export interface BazarrItemProfile {
+  domain: "series" | "movie";
+  /** TVDB id for a series, TMDB id for a movie; null when Bazarr does not name it. */
+  externalId: string | null;
+  title: string;
+  profileId: number | null;
 }
 
 export interface BazarrProfileUsage {
@@ -92,6 +112,43 @@ export function bazarrProfileUsage(
   count(seriesRows, "series");
   count(movieRows, "movies");
   return [...usage.values()].sort((a, b) => (a.profileId ?? -1) - (b.profileId ?? -1));
+}
+
+const bazarrRows = (value: unknown): Record<string, unknown>[] | null => {
+  const list = Array.isArray(value)
+    ? value
+    : value && typeof value === "object" && Array.isArray((value as { data?: unknown }).data)
+      ? (value as { data: unknown[] }).data
+      : null;
+  return list && list.every((row) => row && typeof row === "object")
+    ? (list as Record<string, unknown>[])
+    : null;
+};
+
+/** Keeps which item uses which profile; anything unreadable returns null, never an empty list. */
+export function bazarrItemProfiles(series: unknown, movies: unknown): BazarrItemProfile[] | null {
+  const seriesRows = bazarrRows(series);
+  const movieRows = bazarrRows(movies);
+  if (!seriesRows || !movieRows) return null;
+  const id = (raw: unknown): string | null => {
+    const value = typeof raw === "string" && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : raw;
+    return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? String(value) : null;
+  };
+  const read = (
+    rows: Record<string, unknown>[],
+    domain: BazarrItemProfile["domain"],
+    idKey: "tvdbId" | "tmdbId"
+  ): BazarrItemProfile[] =>
+    rows.map((row) => {
+      const raw = row.profileId;
+      return {
+        domain,
+        externalId: id(row[idKey]),
+        title: typeof row.title === "string" && row.title.length > 0 ? row.title : "untitled",
+        profileId: typeof raw === "number" && Number.isSafeInteger(raw) ? raw : null,
+      };
+    });
+  return [...read(seriesRows, "series", "tvdbId"), ...read(movieRows, "movie", "tmdbId")];
 }
 
 const API_PREFIX: Record<string, string> = {
@@ -172,7 +229,7 @@ export async function readArrSnapshot(
   if (conn.app !== "prowlarr") {
     const qualityProfiles = await get<Record<string, unknown>[]>("/qualityprofile");
     snapshot.qualityProfiles = Array.isArray(qualityProfiles) ? qualityProfiles : [];
-    if (conn.app === "radarr" || conn.app === "sonarr") {
+    if (conn.app === "radarr" || conn.app === "sonarr" || conn.app === "lidarr") {
       try {
         const response = await http.request(`${base}${prefix}/releaseprofile`, {
           headers: { "x-api-key": conn.apiKey, accept: "application/json" },
@@ -196,9 +253,11 @@ export async function readArrSnapshot(
           snapshot.releaseProfiles = null;
         else throw error; // A failed read can never masquerade as an empty restriction set.
       }
-      snapshot.qualityProfilesReadFailed = !Array.isArray(qualityProfiles);
-      const definitions = await get<Record<string, unknown>[]>("/qualitydefinition");
-      snapshot.qualityDefinitions = Array.isArray(definitions) ? definitions : null;
+      if (conn.app !== "lidarr") {
+        snapshot.qualityProfilesReadFailed = !Array.isArray(qualityProfiles);
+        const definitions = await get<Record<string, unknown>[]>("/qualitydefinition");
+        snapshot.qualityDefinitions = Array.isArray(definitions) ? definitions : null;
+      }
     }
     snapshot.customFormats = (await get<Record<string, unknown>[]>("/customformat")) ?? [];
     if (!repair) {
@@ -235,6 +294,7 @@ export async function readArrSnapshot(
     }
   } else if (conn.app === "lidarr") {
     snapshot.artists = (await getLibrary<Record<string, unknown>[]>("/artist")) ?? [];
+    snapshot.metadataProfiles = (await get<Record<string, unknown>[]>("/metadataprofile")) ?? null;
     // P1C: albums and tracks are the library — one /album and one /track call per artist
     for (const artist of snapshot.artists) {
       const id = Number((artist as { id?: number }).id);
@@ -249,9 +309,23 @@ export async function readArrSnapshot(
         list.push(track);
         snapshot.tracksByAlbumId.set(albumId, list);
       }
+      // Without the file paths an import cannot tell a known artist from a new one, so a failed
+      // read stops here instead of planning the whole library a second time.
+      const trackFiles = (await getLibrary<Record<string, unknown>[]>(`/trackfile?artistId=${id}`)) ?? [];
+      (snapshot.trackFilesByArtistId ??= new Map()).set(id, trackFiles);
     }
   } else if (conn.app === "readarr") {
     snapshot.authors = (await getLibrary<Record<string, unknown>[]>("/author")) ?? [];
+    // Every book, so a kept Readarr brings in the works it follows, not only their authors.
+    const books = (await getLibrary<Record<string, unknown>[]>("/book")) ?? [];
+    for (const book of books) {
+      const authorId = Number((book as { authorId?: number }).authorId);
+      if (!Number.isFinite(authorId)) continue;
+      const byAuthor = (snapshot.booksByAuthorId ??= new Map());
+      const list = byAuthor.get(authorId) ?? [];
+      list.push(book);
+      byAuthor.set(authorId, list);
+    }
   }
 
   return snapshot;
@@ -279,10 +353,10 @@ async function readBazarrSnapshot(
   );
   const profileRows = Array.isArray(profiles) ? profiles : (profiles?.data ?? []);
   // Read-only, same host and key the operator entered. length=-1 asks Bazarr for every row.
-  const languageProfileUsage = bazarrProfileUsage(
-    await get<unknown>("/series?start=0&length=-1"),
-    await get<unknown>("/movies?start=0&length=-1")
-  );
+  const seriesList = await get<unknown>("/series?start=0&length=-1");
+  const movieList = await get<unknown>("/movies?start=0&length=-1");
+  const languageProfileUsage = bazarrProfileUsage(seriesList, movieList);
+  const languageProfileItems = bazarrItemProfiles(seriesList, movieList);
   return {
     source: { app: "bazarr", version: status?.data?.bazarr_version ?? null, location: base },
     movies: [],
@@ -302,5 +376,6 @@ async function readBazarrSnapshot(
     downloadClients: [],
     languageProfiles: profileRows,
     languageProfileUsage,
+    languageProfileItems,
   };
 }

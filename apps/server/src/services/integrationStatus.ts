@@ -31,15 +31,19 @@ export interface IntegrationStatus {
 export const INTEGRATION_CAPABILITIES: Record<IntegrationKind, readonly string[]> = {
   seerr: ["test", "request intake", "webhook"],
   tdarr: ["test", "post-import scan"],
+  "cross-seed": ["test", "post-import cross-seed search"],
   plex: ["test", "libraries", "targeted refresh", "full refresh"],
   jellyfin: ["test", "libraries", "targeted refresh", "full refresh"],
   emby: ["test", "libraries", "targeted refresh", "full refresh"],
   slskd: ["test", "peer search", "isolated downloads"],
   audiobookshelf: ["test", "libraries", "publish"],
-  kavita: ["test", "current account", "exact-file reading progress"],
-  komga: ["test", "current account", "exact-file reading progress"],
+  kavita: ["test", "current account", "exact-file reading progress", "optional library refresh after import"],
+  komga: ["test", "current account", "exact-file reading progress", "optional library refresh after import"],
   navidrome: ["test", "current account", "exact-file recorded play counts"],
   lastfm: ["test", "explicit listening period", "reviewed missing-album suggestions"],
+  romm: ["test", "platform rescan after games are registered"],
+  booklore: ["test", "libraries", "library refresh after import"],
+  calibre: ["test", "libraries", "optional ebook handoff after import"],
 };
 
 const REJECTED = /\b(rejected|unauthori[sz]ed|forbidden|invalid api key)\b/i;

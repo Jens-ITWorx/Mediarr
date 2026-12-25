@@ -1,7 +1,8 @@
 import path from "node:path";
 import { lstat, realpath } from "node:fs/promises";
 import { isPostgresDb, nowIso, type Db } from "@mediarr/database";
-import { mapPath, normalizeMappings, type DonorFileSnapshot, type ReconcileFinding, type ReconcileOptions, type ReconcileReport } from "@mediarr/migration";
+import { mapPath, normalizeMappings, unlinkStaleMissingFiles, type DonorFileSnapshot, type ReconcileFinding, type ReconcileOptions, type ReconcileReport } from "@mediarr/migration";
+import { refreshSonarrFileEvidence } from "./sonarrFileRefresh.js";
 import { planSonarrLinks } from "./sonarrReviewedLinks.js";
 import { retainedSonarrHistoricalAlternates, type SonarrImportWitness } from "./sonarrHistoricalAlternates.js";
 
@@ -26,7 +27,12 @@ export async function inspectSonarrEvidenceFile(file: string) {
   }
 }
 
-/** Standard Sonarr reconciliation records evidence only. Linking stays in the reviewed workflow. */
+/**
+ * Standard Sonarr reconciliation records evidence only; linking stays in the reviewed workflow.
+ * Apply writes two things: registered files are brought up to date when Sonarr replaced them
+ * (`refreshSonarrFileEvidence`), and an episode whose linked donor file was verified on disk
+ * forgets its links to files missing for longer than a day (`unlinkStaleMissingFiles`).
+ */
 export async function verifySonarrFileEvidence(db: Db, snapshot: DonorFileSnapshot, options: ReconcileOptions & {
   onHeldFinding?: (finding: ReconcileFinding) => void;
   historicalImports?: ReadonlyMap<string, SonarrImportWitness>;
@@ -74,6 +80,12 @@ export async function verifySonarrFileEvidence(db: Db, snapshot: DonorFileSnapsh
     options.onProgress?.(Math.min(offset + batchSize, entries.length), entries.length, "verifying Sonarr files");
   }
   options.signal?.throwIfAborted();
+  if (options.mode === "apply")
+    // Before planning, so the links are judged against what is on disk now.
+    report.changes.assetsUpdated = await refreshSonarrFileEvidence(db, entries.flatMap(({ file, local }) => {
+      const evidence = physical.get(local);
+      return evidence && file.sizeBytes > 0 && file.sizeBytes === evidence.sizeBytes ? [{ path: local, file, evidence }] : [];
+    }), options.signal);
   const donorOwners = new Set(snapshot.items.map(item => item.externalId));
   const transaction = db.transaction();
   const { plan, extraFiles, historical } = await (isPostgresDb(db) ? transaction.setIsolationLevel("repeatable read") : transaction)
@@ -102,6 +114,7 @@ export async function verifySonarrFileEvidence(db: Db, snapshot: DonorFileSnapsh
   const reasonCounts: Record<string, number> = {};
   let historicalCount = 0;
   const otherHolds: ReconcileFinding[] = [];
+  const verifiedLinked: string[] = [];
   const holds = new Map(plan.held.map(row => [row.path, row.reason]));
   for (const candidate of plan.files) holds.set(candidate.file.donorPath, "sonarr-link-requires-review");
   for (const { file, local } of entries) {
@@ -137,6 +150,7 @@ export async function verifySonarrFileEvidence(db: Db, snapshot: DonorFileSnapsh
       sample(reason === "episode-identity-unverified" ? report.findings.sonarrHeld! : otherHolds, finding(reason));
     } else {
       identity.retained++;
+      verifiedLinked.push(local);
       if (historicalAlternate) historicalCount++;
     }
   }
@@ -147,6 +161,10 @@ export async function verifySonarrFileEvidence(db: Db, snapshot: DonorFileSnapsh
     report.counts.mediarrOnlyFiles += checked.filter(Boolean).length;
   }
   options.signal?.throwIfAborted();
+  if (options.mode === "apply" && verifiedLinked.length) {
+    const removed = await unlinkStaleMissingFiles(db, "episode", verifiedLinked);
+    if (removed) report.changes.staleLinksRemoved = removed;
+  }
   for (const finding of otherHolds) sample(report.findings.sonarrHeld!, finding);
   report.sonarrHeldReasons = reasonCounts;
   report.sonarrHistoricalAlternates = historicalCount;

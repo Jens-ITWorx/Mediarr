@@ -1,5 +1,7 @@
 import type { Db } from "@mediarr/database";
+import { comicVineSeriesTargets, parseIssueIdentifier } from "@mediarr/comics";
 import type { HttpRequester } from "@mediarr/networking";
+import { matchComicFolders, plainName } from "./library-match.js";
 import type { MigrationPlan, PlanItem, PlanNote, SourceInfo } from "./types.js";
 
 /**
@@ -7,9 +9,10 @@ import type { MigrationPlan, PlanItem, PlanNote, SourceInfo } from "./types.js";
  *  - `getIndex`        → every series (ComicVine id, name, publisher, year, status, totals);
  *  - `getComic&id=`    → one series with its issues and annuals (number, name, dates, status).
  * Issue `status` is Mylar's acquisition state: Downloaded | Wanted | Snatched | Skipped | Ignored |
- * Archived | Failed. Mylar's API does not expose file locations, so file truth for comics comes from
- * Mediarr's own comics library scan once the comics root is mounted — this migration imports
- * identities, monitoring and the donor's own status as evidence, never files.
+ * Archived | Failed. Mylar's API names each volume's folder but not its files, so file truth for
+ * comics comes from Mediarr's own comics library scan once the comics root is mounted — this
+ * migration imports identities, monitoring and the donor's own status as evidence, never files. The
+ * folder tells which scanned series a volume already is.
  */
 
 export interface MylarConnection {
@@ -36,12 +39,16 @@ export interface MylarSeries {
   totalIssues: number | null;
   latestIssue: string | null;
   coverUrl: string | null;
+  /** the volume's own folder, as Mylar sees it; null when this Mylar cannot say */
+  folder?: string | null;
   issues: MylarIssue[];
 }
 
 export interface MylarSnapshot {
   source: SourceInfo;
   series: MylarSeries[];
+  /** Snatches Mylar made through its GetComics direct-download provider; null when history was unreadable. */
+  getComicsSnatches?: number | null;
 }
 
 export async function readMylarSnapshot(
@@ -80,8 +87,31 @@ export async function readMylarSnapshot(
   } catch {
     version = null;
   }
-  const index = (await call<Record<string, unknown>[]>("getIndex")) ?? [];
+  const index = await call<Record<string, unknown>[]>("getIndex");
+  if (!Array.isArray(index)) throw new Error("Mylar returned an unreadable series index");
   const snapshot: MylarSnapshot = { source: { app: "mylar", version, location: base }, series: [] };
+  try {
+    // Mylar names the provider of every snatch, e.g. "DDL(GetComics)"; only the count is kept.
+    const history = (await call<Record<string, unknown>[]>("getHistory")) ?? [];
+    snapshot.getComicsSnatches = Array.isArray(history)
+      ? history.filter((row) => /getcomics/i.test(str(row.Provider ?? row.provider) ?? "")).length
+      : null;
+  } catch {
+    snapshot.getComicsSnatches = null;
+  }
+  // The only Mylar command that names folders. It is what tells a volume Mediarr already scanned
+  // from a new one; without it the plan compares names and asks a person to decide.
+  const folders = new Map<string, string>();
+  try {
+    for (const row of (await call<Record<string, unknown>[]>("seriesjsonListing")) ?? []) {
+      const field = (name: string) => str(Object.entries(row).find(([key]) => key.toLowerCase() === name)?.[1]);
+      const id = field("comicid");
+      const folder = field("comiclocation");
+      if (id && folder) folders.set(id, folder);
+    }
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+  }
   let done = 0;
   for (const row of index) {
     if (options.signal?.aborted) throw new Error("aborted");
@@ -101,7 +131,8 @@ export async function readMylarSnapshot(
         ...(detail?.issues ?? []).map((i) => toIssue(i, false)),
         ...(detail?.annuals ?? []).map((i) => toIssue(i, true)),
       ].filter((i): i is MylarIssue => i != null);
-    } catch {
+    } catch (error) {
+      if (options.signal?.aborted) throw error;
       issues = [];
     }
     snapshot.series.push({
@@ -113,6 +144,7 @@ export async function readMylarSnapshot(
       totalIssues: intOrNull(row.totalIssues),
       latestIssue: str(row.latestIssue),
       coverUrl: str(row.imageURL),
+      folder: folders.get(id) ?? null,
       issues,
     });
     options.onProgress?.(++done, index.length);
@@ -159,6 +191,12 @@ export interface ComicSeriesPayload {
   }[];
   /** donor status tally — what Mylar believes it has; file truth follows from the library scan */
   donorCounts: Record<string, number>;
+  /** Only these reviewed additions may be made to an existing series. */
+  missingIdentifiers?: string[];
+  /** The target is a series Mediarr's own scan made of the files in this volume's folder. */
+  linkScanned?: true;
+  /** Other spellings the scan made of files in the same folder; their issues move to the target. */
+  mergeSeriesIds?: string[];
 }
 
 /** Mylar issue status → Mediarr monitoring. Downloaded/Wanted/Snatched stay monitored. */
@@ -176,16 +214,14 @@ export function seriesStatus(status: string | null): ComicSeriesPayload["status"
 }
 
 export async function planFromMylar(db: Db, snapshot: MylarSnapshot): Promise<MigrationPlan> {
-  const aliases = await db
-    .selectFrom("external_aliases")
-    .select(["value"])
-    .where("provider", "=", "comicvine")
-    .where("namespace", "=", "comic-series")
-    .execute();
-  const existing = new Set(aliases.map((a) => a.value));
   const items: PlanItem[] = [];
   const unsupported: PlanNote[] = [];
+  const conflicts: PlanNote[] = [];
   const src = `mylar ${snapshot.source.version ?? "?"}`;
+
+  const scanned = await matchComicFolders(db, snapshot.series);
+  const unlinked = await unlinkedSeriesNames(db);
+  const taken = new Set([...scanned.values()].flatMap((entry) => [entry.seriesId, ...entry.others]));
 
   for (const series of snapshot.series) {
     const donorCounts: Record<string, number> = {};
@@ -193,6 +229,12 @@ export async function planFromMylar(db: Db, snapshot: MylarSnapshot): Promise<Mi
       const key = (issue.status ?? "unknown").toLowerCase();
       donorCounts[key] = (donorCounts[key] ?? 0) + 1;
     }
+    const { kept, dropped } = oneIssuePerNumber(series.issues);
+    if (dropped.length)
+      unsupported.push({
+        area: "comic-series", name: series.name,
+        reason: `Mylar holds two issues with the same number: ${dropped.map((issue) => `#${issue.number} ${issue.name ?? ""}`.trim()).join(", ")} is left out. A series here has one issue per number; the one Mylar has or wants is imported.`,
+      });
     const payload: ComicSeriesPayload = {
       title: series.name,
       comicVineId: series.comicVineId,
@@ -202,8 +244,8 @@ export async function planFromMylar(db: Db, snapshot: MylarSnapshot): Promise<Mi
       coverUrl: series.coverUrl,
       totalIssues: series.totalIssues,
       monitored: (series.status ?? "").toLowerCase() !== "paused",
-      issues: series.issues.map((i) => ({
-        identifier: i.annual ? `Annual ${i.number}` : i.number,
+      issues: kept.map((i) => ({
+        identifier: issueIdentifier(i),
         comicVineId: i.comicVineId,
         title: i.name,
         coverDate: i.issueDate,
@@ -216,11 +258,57 @@ export async function planFromMylar(db: Db, snapshot: MylarSnapshot): Promise<Mi
     const summary = Object.entries(donorCounts)
       .map(([k, v]) => `${v} ${k}`)
       .join(", ");
+    const [volume, other] = await comicVineSeriesTargets(db, series.comicVineId);
+    const folder = volume ? undefined : scanned.get(series.comicVineId);
+    const target = volume ?? folder?.seriesId;
+    const known = target && !other
+      ? await db.selectFrom("comic_issues").select("issue_sort_key")
+          .where("series_identity_id", "in", [target, ...(folder?.others ?? [])]).execute()
+      : [];
+    const keys = new Set(known.map((issue) => issue.issue_sort_key));
+    const incoming = payload.issues.map((issue) => parseIssueIdentifier(issue.identifier).sortKey);
+    const conflict = other || (!folder && keys.size !== known.length);
+    // The same title without one shared folder: linking or adding is a person's decision.
+    const lookalike = !target && unlinked.some((row) => !taken.has(row.id) && row.name === plainName(series.name) &&
+      (row.year == null || series.year == null || row.year === series.year));
+    if (lookalike && !conflict) {
+      conflicts.push({
+        area: "comic-series", name: series.name,
+        reason: "A series with this title is already in the library, but Mylar's folder for it holds none of its files. Link that series to ComicVine on its page, then preview again.",
+      });
+      items.push({
+        kind: "comic-series", name: series.name, action: "skip-exists",
+        detail: "Not imported: review the series with the same title first.",
+        provenance: `${src}: getComic id=${series.comicVineId}`,
+        payload,
+      });
+      continue;
+    }
+    if (conflict) {
+      conflicts.push({
+        area: "comic-series", name: series.name,
+        reason: "Multiple series or issue identities match this volume. Resolve duplicates before importing.",
+      });
+    } else if (target) {
+      payload.missingIdentifiers = payload.issues
+        .filter((_, index) => !keys.has(incoming[index]!))
+        .map((issue) => issue.identifier);
+      if (folder) {
+        payload.linkScanned = true;
+        if (folder.others.length) payload.mergeSeriesIds = folder.others;
+      }
+    }
+    const missing = payload.missingIdentifiers?.length ?? 0;
     items.push({
       kind: "comic-series",
       name: series.name,
-      action: existing.has(series.comicVineId) ? "skip-exists" : "create",
-      detail: `${series.issues.length} issues (${summary || "no issues"}); file truth follows the comics library scan`,
+      action: conflict ? "skip-exists" : !target ? "create" : missing || folder ? "merge" : "skip-exists",
+      ...(target && !conflict ? { existingIdentityId: target } : {}),
+      detail: folder && !conflict
+        ? `Link to the ${known.length} issues Mediarr already scanned in this folder and add ${missing} missing issues. No file moves.`
+        : missing
+        ? `Add ${missing} missing issues. Preserve existing issues, files and monitoring choices.`
+        : `${series.issues.length} issues (${summary || "no issues"}). Scan the comics library to verify files.`,
       provenance: `${src}: getComic id=${series.comicVineId}`,
       payload,
     });
@@ -233,7 +321,67 @@ export async function planFromMylar(db: Db, snapshot: MylarSnapshot): Promise<Mi
     }
   }
 
-  return { source: snapshot.source, items, unsupported, conflicts: [] };
+  const getComics = snapshot.getComicsSnatches ?? 0;
+  if (getComics > 0) {
+    const present = await db
+      .selectFrom("indexers")
+      .select("id")
+      .where((eb) => eb.or([eb("protocol", "=", "getcomics"), eb("name", "=", "GetComics")]))
+      .executeTakeFirst();
+    items.push({
+      kind: "indexer",
+      name: "GetComics",
+      action: present ? "skip-exists" : "create",
+      detail: `Mylar downloaded ${getComics} issues through GetComics (direct download)`,
+      provenance: `${src}: getHistory provider DDL(GetComics)`,
+      payload: {
+        name: "GetComics",
+        protocol: "getcomics",
+        url: "https://getcomics.org",
+        apiKey: null,
+        categories: [7030],
+        priority: 0,
+        enabled: true,
+      },
+    });
+    // No download-client step: Mediarr ships its own GetComics download client (builtinGetComics).
+  }
+
+  return { source: snapshot.source, items, unsupported, conflicts };
+}
+
+function issueIdentifier(issue: MylarIssue): string {
+  return issue.annual ? `Annual ${issue.number}` : issue.number;
+}
+
+const HOLDS = ["downloaded", "archived", "snatched", "wanted"];
+
+/** A volume can number two issues alike (two "#0"s): the one Mylar has comes first, then a wanted one. */
+function oneIssuePerNumber(issues: readonly MylarIssue[]): { kept: MylarIssue[]; dropped: MylarIssue[] } {
+  const rank = (issue: MylarIssue) => {
+    const at = HOLDS.indexOf((issue.status ?? "").toLowerCase());
+    return at === -1 ? HOLDS.length : at;
+  };
+  const byNumber = new Map<string, MylarIssue>();
+  for (const issue of issues) {
+    const key = parseIssueIdentifier(issueIdentifier(issue)).sortKey;
+    const current = byNumber.get(key);
+    if (!current || rank(issue) < rank(current)) byNumber.set(key, issue);
+  }
+  const chosen = new Set(byNumber.values());
+  return { kept: issues.filter((issue) => chosen.has(issue)), dropped: issues.filter((issue) => !chosen.has(issue)) };
+}
+
+/** Series without a ComicVine volume, for recognising a title that has no shared folder. */
+async function unlinkedSeriesNames(db: Db): Promise<{ id: string; name: string; year: number | null }[]> {
+  const rows = await db
+    .selectFrom("comic_series")
+    .select(["identity_id", "title", "start_year"])
+    .where((eb) => eb.not(eb.exists(eb.selectFrom("external_aliases").select("id")
+      .whereRef("external_aliases.identity_id", "=", "comic_series.identity_id")
+      .where("provider", "=", "comicvine"))))
+    .execute();
+  return rows.map((row) => ({ id: row.identity_id, name: plainName(row.title), year: row.start_year }));
 }
 
 function str(v: unknown): string | null {

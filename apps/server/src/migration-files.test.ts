@@ -279,7 +279,7 @@ describe("donor file reconciliation (route + job)", () => {
     expect(modes.filter((m) => m === "files-apply")).toHaveLength(2);
   });
 
-  it("records Sonarr evidence in Apply without modifying any existing file or adding coordinate links", async () => {
+  it("records Sonarr evidence in Apply, refreshing only a replaced file and never adding coordinate links", async () => {
     historicalFixtures = true;
     const db = dbCtx.handle.db;
     const root = path.join(tmp, "Series").replace(/\\/g, "/");
@@ -325,11 +325,12 @@ describe("donor file reconciliation (route + job)", () => {
     const mappingsBefore = await db.selectFrom("episode_file_mappings").selectAll().orderBy("file_asset_id").execute();
     for (const mode of ["preview", "apply"] as const) {
       const result = await reconcile(mode, "sonarr");
+      const applied = mode === "apply";
       expect(result).toMatchObject({
-        sonarrIdentity: { version: 1, retained: 2, linked: 0, held: 4 },
+        sonarrIdentity: { version: 1, retained: applied ? 3 : 2, linked: 0, held: applied ? 3 : 4 },
         sonarrHistoricalAlternates: 1,
         counts: { donorFiles: 6, verified: 6 },
-        changes: { assetsCreated: 0, assetsUpdated: 0, linksCreated: 0, representationsFilled: 0, markedMissing: 0 },
+        changes: { assetsCreated: 0, assetsUpdated: applied ? 1 : 0, linksCreated: 0, representationsFilled: 0, markedMissing: 0 },
       });
       const report = await app.inject({
         method: "GET", url: `/api/v1/migration/reports/${result.reportId}`, headers: { cookie },
@@ -373,10 +374,14 @@ describe("donor file reconciliation (route + job)", () => {
         "episode-identity-unverified": 1,
         "local-file-owner-conflict": 1,
         "sonarr-link-requires-review": 1,
-        "sonarr-retained-file-evidence-changed": 1,
+        ...(applied ? {} : { "sonarr-retained-file-evidence-changed": 1 }),
       });
     }
-    expect(await db.selectFrom("file_assets").selectAll().orderBy("id").execute()).toEqual(assetsBefore);
+    // Sonarr replaced file 5 on its own path: its record follows the disk and keeps its episode.
+    const assetsAfter = await db.selectFrom("file_assets").selectAll().orderBy("id").execute();
+    expect(assetsAfter.find((row) => row.path === localPath(5))).toMatchObject({ size_bytes: 50, quick_hash: null, missing_since: null });
+    const others = (rows: typeof assetsAfter) => rows.filter((row) => row.path !== localPath(5));
+    expect(others(assetsAfter)).toEqual(others(assetsBefore));
     expect(await db.selectFrom("episode_file_mappings").selectAll().orderBy("file_asset_id").execute()).toEqual(mappingsBefore);
   });
 });

@@ -22,7 +22,7 @@ export function UpscaleSuspectsPanel() {
   });
   const data = query.data;
   return (
-    <section aria-labelledby="upscale-suspects-title" className="mt-5 rounded-panel border border-rule bg-raised p-3">
+    <section aria-labelledby="upscale-suspects-title" className="mt-5 border-t border-rule py-4">
       <div id="upscale-suspects-title">
         <SectionLabel>{t("upscaleSuspects.title")}</SectionLabel>
       </div>

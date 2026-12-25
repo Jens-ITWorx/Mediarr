@@ -52,10 +52,10 @@ export function HeldBackActivity() {
           <Button variant="secondary" onClick={() => void list.refetch()}>{t("sn118.retry")}</Button>
         </p>
       ) : list.data.items.length === 0 ? (
-        <p className="mt-3 rounded-panel border border-rule bg-raised px-3 py-3 text-ui text-ink-2">{t("sn118.none")}</p>
+        <p className="mt-3 border-t border-rule py-4 text-ui text-ink-2">{t("sn118.none")}</p>
       ) : (
         <>
-          <ul className="mt-3 divide-y divide-rule rounded-panel border border-rule bg-raised">
+          <ul className="mt-3 divide-y divide-rule border-y border-rule">
             {list.data.items.map((item) => (
               <li key={item.id} className="flex flex-wrap items-start justify-between gap-2 px-3 py-2.5">
                 <span className="min-w-0">

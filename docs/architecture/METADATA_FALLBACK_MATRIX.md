@@ -6,6 +6,15 @@ while evidence fields (external IDs, alternate titles, genres, artwork) draw fro
 with its own priority chain and merge strategy. Source: `packages/metadata/src/fallback.ts`
 (`FALLBACK_MATRIX`, `refreshConfigForDomain`, `providerCacheTtlMs`).
 
+## Book catalogue during an outage
+
+The book search route first tries Open Library. After a temporary network or service
+failure, an authenticated user can repeat a successful search with the same query,
+limit and provider. The response carries `x-mediarr-book-catalogue: cached`.
+The server resolves local ownership and artwork again. A new search or a search
+after a restart requires the provider. The in-memory cache holds up to 64 result
+sets of 64 KiB each with the Open Library TTL. Empty responses clear the prior result.
+
 ## Cross-cutting invariants
 
 | Invariant | Behavior |

@@ -177,7 +177,7 @@ describe("plain-word blockers and activity", () => {
 
 describe("cutover checklist", () => {
   const conditions = (status: "pass" | "fail") =>
-    (["backup", "client_paths", "source_apps", "connections", "conflicts", "takeover_mode"] as const).map((id) => ({
+    (["backup", "client_paths", "download_incidents", "source_apps", "connections", "conflicts", "takeover_mode"] as const).map((id) => ({
       id,
       status,
       fixAt: "/migration",
@@ -200,6 +200,10 @@ describe("cutover checklist", () => {
   });
 
   it("explains each condition in plain words", () => {
+    expect(conditionText({
+      id: "download_incidents", status: "fail", fixAt: "/operations#attention",
+      detail: { criticalIncidents: 1, unreconciledGrabs: 2 },
+    }, NOW).detail).toContain("1 critical incident(s) in Attention and 2 uncertain transfer(s) in Activity");
     expect(conditionText({ id: "backup", status: "fail", fixAt: "/system", detail: { newestAt: null } }, NOW).detail).toBe(
       "No backup exists yet."
     );
@@ -227,11 +231,11 @@ describe("cutover checklist", () => {
       mediaServers: [{ app: "radarr", name: "Plex", replaced: false }, { app: "sonarr", name: "Plex", replaced: true }],
       otherConnections: [{ app: "sonarr", name: "Notifiarr" }],
       notChecked: [],
-    })).toBe("These donor connections update a media server on import, and Mediarr has no enabled integration to take that over: "
-      + "Radarr: Plex. Add it under Integrations → Media servers. Also used on import, review whether you still need them: Sonarr: Notifiarr.");
+    })).toBe("Mediarr could not verify the servers used by Radarr: Plex. Check the host, port and library access under Integrations → Media servers, then run this check again. "
+      + "Also used on import: Sonarr: Notifiarr. Webhook, Notifiarr, Apprise and custom-script connections can be added again under Integrations → Notifications (the donor does not hand over their keys).");
     expect(text({ mediaServers: [], otherConnections: [], notChecked: [{ app: "sonarr" }, { app: "sonarr" }] }))
       .toBe("Run a fresh preview and import for Sonarr to check which connections the donor uses on import.");
     expect(text({ mediaServers: [{ app: "radarr", name: "Plex", replaced: true }], otherConnections: [], notChecked: [] }))
-      .toBe("Mediarr updates the media servers the donors used (1).");
+      .toBe("Mediarr verified the connections to the donors’ media servers (1).");
   });
 });

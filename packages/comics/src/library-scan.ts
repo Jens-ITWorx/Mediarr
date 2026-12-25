@@ -148,9 +148,8 @@ async function importInto(db: Db, scan: ComicScanResult, fileAssetId: string): P
       startYear: scan.startYear,
       publisher: scan.publisher,
     }));
-  const existing = await db.selectFrom("comic_issues").select(["identity_id", "file_asset_id"])
-    .where("series_identity_id", "=", seriesId).where("issue_identifier", "=", scan.issueIdentifier!)
-    .executeTakeFirst();
+  const [existing, other] = await repo.matchingIssues(seriesId, scan.issueIdentifier!);
+  if (other) throw new ComicScanConflict("Comic issue identity is ambiguous; review required");
   if (existing?.file_asset_id && existing.file_asset_id !== fileAssetId)
     throw new ComicScanConflict("Comic issue already has another file; review required");
   // Re-observation never overwrites manual issue metadata. A conflicting file cannot replace the
@@ -159,7 +158,7 @@ async function importInto(db: Db, scan: ComicScanResult, fileAssetId: string): P
     issueIdentifier: scan.issueIdentifier!,
     ...(scan.comicInfo?.title ? { title: scan.comicInfo.title } : {}),
     ...(scan.comicInfo?.summary ? { description: scan.comicInfo.summary } : {}),
-  });
+  }, "insert");
   const declared = scan.comicInfo?.pageCount;
   const observed = scan.inspected ? scan.imageCount : null;
   const linked = await db.updateTable("comic_issues").set({
@@ -178,5 +177,6 @@ async function importInto(db: Db, scan: ComicScanResult, fileAssetId: string): P
     .executeTakeFirst();
   if (Number(linked.numUpdatedRows ?? 0n) !== 1)
     throw new ComicScanConflict("Comic issue attachment changed during the scan; review required");
+  await repo.releaseMylarHold(issueId);
   return { seriesIdentityId: seriesId, issueIdentityId: issueId, created: existingSeries === null };
 }

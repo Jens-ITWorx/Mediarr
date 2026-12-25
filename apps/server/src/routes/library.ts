@@ -174,6 +174,12 @@ import {
 } from "../services/watchState.js";
 import { posterUrlsForRefs, searchArtworkUrl, selectedArtworkUrls } from "./artwork.js";
 import { registerSeriesSearchRoutes } from "./seriesSearch.js";
+import { cachedListSummary } from "../services/listSummaryCache.js";
+
+/** Above this many matching series the state filter stays a predicate (SQLite binds at most 32,766 values). */
+const SERIES_STATE_ID_LIMIT = 20_000;
+/** List query parameters that only position or order a page; the first-page summary ignores them. */
+const LIST_PAGE_PARAMS = new Set(["offset", "limit", "afterId", "sort", "order", "jumpLetter", "jumpDecade", "includeJumpIndex"]);
 
 // Aggregate FileAssets, not link rows: editions, representations and multi-episode
 // mappings can reference the same asset. Any unknown present size makes the total unknown.
@@ -293,12 +299,414 @@ async function notYetAvailableMovieIds(db: Db, candidateIds: readonly string[]):
   return candidateIds.filter((id) => availability.get(id)?.available === false);
 }
 
+export const addSeriesBodySchema = z
+  .object({
+    title: postMoviesBodySchema,
+    year: postMoviesBodySchema_31d4,
+    monitored: postMoviesBodySchema_e4a2,
+    tmdbId: postMoviesBodySchema_3760,
+    /** which episodes to monitor once the structure is known (master TODO 083) */
+    monitorMode: storedSeriesMonitorModeSchema.default("all"),
+    /** Sonarr "Monitor Specials": season 0 is unmonitored unless asked (ledger #269 G4) */
+    monitorSpecials: postSeriesBodySchema,
+    seasonNumbers: z.array(z.number().int().min(0).max(999)).max(100).optional(),
+    /** standard | daily | anime (master TODO 078) — stored on the series' monitor policy */
+    seriesType: postSeriesBodySchema_cd70,
+    searchRequestId: postSeriesBodySchema_e7c0,
+    ...representationSelectionFields,
+    ...addLibraryTagsFields,
+    episodes: postSeriesBodySchema_d6ed,
+  })
+  .refine(hasReviewedRepresentationSelection, {
+    message: "Review the current representation setup before adding",
+    path: ["expectedRepresentationProfileUpdatedAt"],
+  })
+  .refine(hasReviewedAddTags, {
+    message: "Review the current tag catalog before adding",
+    path: ["expectedTagCatalogRevision"],
+  })
+  // A new series has no files yet: "existing" would monitor nothing (ledger #269 G4).
+  .refine((body) => body.monitorMode !== "existing", {
+    message:
+      "Existing episodes cannot be chosen when adding: no files are bound yet. Add the series, import its files, then use Reapply monitoring with Existing episodes",
+    path: ["monitorMode"],
+  })
+  .refine(
+    (body) =>
+      body.seasonNumbers === undefined ||
+      new Set(body.seasonNumbers).size === body.seasonNumbers.length,
+    {
+      message: "Selected seasons must be unique",
+      path: ["seasonNumbers"],
+    }
+  );
+
+/** Schedule one durable, de-duplicated metadata enrichment (artwork + overview) for an item. */
+export async function enqueueLibraryEnrichment(
+  runtime: Runtime | undefined,
+  identityId: string,
+  kind: "movie" | "series",
+  title: string,
+  year: number | null
+): Promise<"queued" | "reused" | "skipped" | "failed"> {
+  if (!runtime) return "skipped";
+  try {
+    const registration = await runtime.engine.enqueueWithOutcome(
+      "library.enrich",
+      { identityId, kind, title, year },
+      {
+        idempotencyKey: `library-enrich:${identityId}`,
+        resourceRef: `${kind}:${identityId}`,
+        workload: "enrichment",
+        maxAttempts: 5,
+      }
+    );
+    return registration.disposition;
+  } catch {
+    // Enrichment is best-effort presentation, never a precondition for adding an item. A failed
+    // enqueue must not fail the create; the backfill sweep can pick it up later.
+    return "failed";
+  }
+}
+
+/**
+ * The one Add Series path (POST /series). Library import reuses it so a series taken over from a
+ * folder on disk is created by the same reviewed, configuration-fenced transaction.
+ */
+export async function addSeriesToLibrary(
+  db: Db,
+  runtime: Runtime | undefined,
+  actor: { id: string },
+  input: z.infer<typeof addSeriesBodySchema>,
+  correlationId: string
+) {
+    const body = input as RepresentationSelection &
+      AddLibraryTagsSelection & {
+        title: string;
+        year?: number;
+        monitored: boolean;
+        tmdbId?: string;
+        monitorMode: SeriesMonitorMode;
+        monitorSpecials: boolean;
+        seasonNumbers?: number[];
+        seriesType: "standard" | "daily" | "anime";
+        searchRequestId?: string;
+        episodes: {
+          season: number;
+          episode: number;
+          title?: string;
+          airDate?: string;
+          absoluteNumber?: number;
+        }[];
+      };
+    const searchDecision =
+      body.searchRequestId && runtime
+        ? await runtime.mutationGuard.authorize("series.search", "acquire")
+        : null;
+    let selectedSeasons: Set<number> | null = null;
+    if (body.seasonNumbers !== undefined) {
+      if (!body.tmdbId || !runtime || !(await runtime.tmdb.isConfigured()))
+        throw new AppError(
+          ErrorCode.CONFLICT,
+          "Current season metadata is unavailable; retry the preview",
+          409
+        );
+      const structure = await runtime.metadataGovernor.schedule("tmdb", "foreground", () =>
+        runtime.tmdb.seriesStructure(body.tmdbId!)
+      ).catch(() => {throw new AppError(ErrorCode.CONFLICT,"Current season metadata is unavailable; refresh the preview before adding",409);});
+      const available = new Set(structure.seasons.map((season) => season.seasonNumber));
+      if (
+        structure.tmdbId !== body.tmdbId ||
+        body.seasonNumbers.some((season) => !available.has(season))
+      )
+        throw new AppError(
+          ErrorCode.CONFLICT,
+          "Selected seasons changed; refresh season metadata and review again",
+          409
+        );
+      selectedSeasons = new Set(body.seasonNumbers);
+    }
+    const authorizeAdd = async (trx: Db) => {
+      let query = trx
+        .selectFrom("users")
+        .select(["role", "disabled_at"])
+        .where("id", "=", actor.id);
+      if (isPostgresDb(trx)) query = query.forShare();
+      const verify = async () => {
+        const user = await query.executeTakeFirst();
+        if (!user || user.role !== "admin" || user.disabled_at)
+          throw new AppError(
+            ErrorCode.FORBIDDEN,
+            applicationMessage("apiMessage.administrator_access_is_required_2066937118"),
+            403
+          );
+      };
+      await verify();
+      const allowed = runtime
+        ? !!(await runtime.authorizeDatabaseMutation(trx, "library.series.add"))
+        : (
+            await trx
+              .selectFrom("app_settings")
+              .select("value")
+              .where("key", "=", "runtime.denyAllSideEffects")
+              .executeTakeFirst()
+          )?.value !== "1";
+      if (!allowed)
+        throw new AppError(
+          ErrorCode.EFFECT_DENIED,
+          applicationMessage("apiMessage.adding_series_is_disabled_in_f4ab437018"),
+          503
+        );
+      await verify();
+    };
+    const registerSearch = async (trx: Db, id: string) => {
+      if (!body.searchRequestId) return null;
+      let admissionError = !searchDecision?.allowed
+        ? (searchDecision?.reason ?? "Search runtime is unavailable")
+        : undefined;
+      if (runtime) {
+        try {
+          await runtime.seriesSearch.authorize(trx);
+        } catch (error) {
+          if (!(error instanceof EffectDeniedError)) throw error;
+          admissionError = error.reason;
+        }
+      }
+      return registerSeriesSearchIntent(trx, {
+        id: body.searchRequestId,
+        seriesIdentityId: id,
+        tmdbId: body.tmdbId ?? null,
+        correlationId: correlationId,
+        ...(admissionError ? { admissionError } : {}),
+      });
+    };
+    const added = await withRepresentationWrite(db, async (trx) => {
+      await authorizeAdd(trx);
+      const result = await (async () => {
+        const transactionIdentities = new IdentityRepository(trx);
+        if (body.searchRequestId) {
+          const prior = await trx
+            .selectFrom("series_search_requests")
+            .select(seriesSearchRequestColumns(trx))
+            .where("id", "=", body.searchRequestId)
+            .executeTakeFirst();
+          if (prior) {
+            if (body.seasonNumbers !== undefined)
+              throw new AppError(
+                ErrorCode.CONFLICT,
+                "This series already exists; season selection was not applied",
+                409
+              );
+            const request = parseSeriesSearchRequest(prior);
+            if (request.tmdb_id !== (body.tmdbId ?? null))
+              throw new AppError(
+                ErrorCode.CONFLICT,
+                applicationMessage("apiMessage.search_request_belongs_to_another_6e8367b13c"),
+                409
+              );
+            return { id: request.series_identity_id, existed: true, searchRequest: request };
+          }
+        }
+        if (body.tmdbId) {
+          const known = await transactionIdentities.findByExternalAlias(
+            "tmdb",
+            "series",
+            body.tmdbId
+          );
+          if (known.length > 1)
+            throw new AppError(
+              ErrorCode.CONFLICT,
+              applicationMessage("apiMessage.this_provider_identity_maps_to_5bf355b413"),
+              409
+            );
+          if (known[0]) {
+            if (body.seasonNumbers !== undefined)
+              throw new AppError(
+                ErrorCode.CONFLICT,
+                "This series already exists; season selection was not applied",
+                409
+              );
+            const current = await trx
+              .selectFrom("series")
+              .select("identity_id")
+              .where("identity_id", "=", known[0])
+              .executeTakeFirst();
+            if (!current)
+              throw new AppError(
+                ErrorCode.CONFLICT,
+                applicationMessage("apiMessage.the_provider_alias_does_not_f8126c8c84"),
+                409
+              );
+            return {
+              id: current.identity_id,
+              existed: true,
+              searchRequest: await registerSearch(trx, current.identity_id),
+            };
+          }
+        }
+        await validateReviewedRepresentationSelection(trx, "series", body);
+        await validateReviewedAddTags(trx, body);
+        const transactionSeries = new SeriesRepository(trx);
+        const id = await transactionSeries.create({
+          title: body.title,
+          ...(body.year !== undefined ? { year: body.year } : {}),
+          monitored: body.monitored,
+          representationProfileId: body.representationProfileId ?? null,
+        });
+        await trx
+          .updateTable("series")
+          .set({
+            monitor_policy: JSON.stringify({
+              seriesType: body.seriesType,
+              monitorMode: body.monitorMode,
+              ...(body.seasonNumbers !== undefined ? { seasonNumbers: body.seasonNumbers } : {}),
+              ...(body.monitorSpecials ? { monitorSpecials: true } : {}),
+            }),
+          })
+          .where("identity_id", "=", id)
+          .execute();
+        if (body.tmdbId)
+          await transactionIdentities.setExternalAlias(id, {
+            provider: "tmdb",
+            namespace: "series",
+            value: body.tmdbId,
+          });
+        const seasons = new Set(body.episodes.map((e) => e.season));
+        for (const season of seasons) await transactionSeries.addSeason(id, season);
+        for (const e of body.episodes) {
+          await transactionSeries.addEpisode(id, {
+            seasonNumber: e.season,
+            episodeNumber: e.episode,
+            ...(e.title !== undefined ? { title: e.title } : {}),
+            ...(e.airDate !== undefined ? { airDate: e.airDate } : {}),
+            ...(e.absoluteNumber !== undefined ? { absoluteNumber: e.absoluteNumber } : {}),
+          });
+        }
+        if (body.tagIds !== undefined) await setTags(trx, `series:${id}`, body.tagIds);
+        return { id, existed: false, searchRequest: await registerSearch(trx, id) };
+      })();
+      await authorizeAdd(trx);
+      if (
+        result.searchRequest &&
+        ["pending", "syncing", "ready", "searching"].includes(result.searchRequest.status) &&
+        runtime
+      ) {
+        try {
+          await runtime.seriesSearch.authorize(trx);
+        } catch (error) {
+          if (!(error instanceof EffectDeniedError)) throw error;
+          const held = await trx
+            .updateTable("series_search_requests")
+            .set({ status: "failed", error: error.reason, updated_at: nowIso() })
+            .where("id", "=", result.searchRequest.id)
+            .where("series_identity_id", "=", result.id)
+            .returning(seriesSearchRequestColumns(trx))
+            .executeTakeFirstOrThrow();
+          result.searchRequest = parseSeriesSearchRequest(held);
+        }
+      }
+      await authorizeAdd(trx);
+      return result;
+    });
+    const { id } = added;
+    const seriesSearch = added.searchRequest
+      ? {
+          status:
+            added.searchRequest.status === "failed"
+              ? ("failed" as const)
+              : ("scheduled" as const),
+          requestId: added.searchRequest.id,
+          state: added.searchRequest.status,
+          ...(added.searchRequest.error ? { reason: added.searchRequest.error } : {}),
+        }
+      : body.searchRequestId
+        ? {
+            status: runtime ? ("denied" as const) : ("failed" as const),
+            reason: searchDecision?.reason ?? "Search runtime is unavailable",
+          }
+        : undefined;
+    if (
+      added.searchRequest &&
+      ["pending", "syncing", "ready", "searching"].includes(added.searchRequest.status) &&
+      runtime
+    ) {
+      try {
+        await runtime.engine.enqueue("series.search-recover", null, {
+          idempotencyKey: `series-search-recover:${added.searchRequest.id}`,
+          resourceRef: `series:${id}`,
+          correlationId: correlationId,
+        });
+      } catch {
+        // Add and intent are durable; the existing scheduled recovery retries job admission.
+      }
+    }
+    if (added.existed) {
+      if (body.seasonNumbers !== undefined)
+        throw new AppError(
+          ErrorCode.CONFLICT,
+          "This series already exists; season selection was not applied",
+          409
+        );
+      return { statusCode: 200 as const, payload: {
+        id,
+        resourceRef: `series:${id}`,
+        existed: true,
+        ...(seriesSearch ? { seriesSearch } : {}),
+        ...(body.tagIds !== undefined ? { tagsApplied: false } : {}),
+      } };
+    }
+    let episodeSyncStatus: "queued" | "reused" | "skipped" | "failed" = "skipped";
+    if (
+      body.tmdbId &&
+      runtime &&
+      (!added.searchRequest || added.searchRequest.status === "failed")
+    ) {
+      try {
+        const registration = await runtime.engine.enqueueWithOutcome(
+          "series.sync-episodes",
+          {
+            seriesId: id,
+            tmdbId: body.tmdbId,
+            monitorMode: body.monitorMode,
+            ...(selectedSeasons ? { seasonNumbers: [...selectedSeasons] } : {}),
+            ...(body.monitorSpecials ? { monitorSpecials: true } : {}),
+          },
+          {
+            idempotencyKey: `series.sync-episodes:${id}`,
+            correlationId: correlationId,
+            resourceRef: `series:${id}`,
+            workload: "enrichment",
+            maxAttempts: 5,
+          }
+        );
+        episodeSyncStatus = registration.disposition;
+      } catch {
+        // The item is already committed. Report failed admission honestly; the existing bounded
+        // series.refresh-sweep can recover missing sync jobs without re-adding or overwriting it.
+        episodeSyncStatus = "failed";
+      }
+    }
+    const enrichmentStatus = await enqueueLibraryEnrichment(runtime, id, "series", body.title, body.year ?? null);
+    return { statusCode: 201 as const, payload: {
+      id,
+      resourceRef: `series:${id}`,
+      existed: false,
+      ...(seriesSearch ? { seriesSearch } : {}),
+      episodeSync: episodeSyncStatus === "queued" || episodeSyncStatus === "reused",
+      episodeSyncStatus,
+      enrichmentStatus,
+      ...(body.tagIds !== undefined ? { tagsApplied: true } : {}),
+    } };
+}
+
 /**
  * Minimal library management API (M08): add/list monitored movies & series with episodes.
  * Metadata-provider-driven add flows arrive in M09; this surface powers automation + calendar
  * now and is what the Seerr gateway (M13) fulfils against.
  */
 export function registerLibraryRoutes(app: FastifyInstance, db: Db, runtime?: Runtime): void {
+  /** Identifies this registration's database for the list-summary cache (handlers see a transaction). */
+  const registeredDb: object = db;
   registerSeriesSearchRoutes(app, db, runtime);
   const metadata = new MetadataRepository(db);
 
@@ -448,30 +856,13 @@ export function registerLibraryRoutes(app: FastifyInstance, db: Db, runtime?: Ru
   );
 
   /** Schedule one durable, de-duplicated metadata enrichment (artwork + overview) for an item. */
-  async function enqueueEnrichment(
+  function enqueueEnrichment(
     identityId: string,
     kind: "movie" | "series",
     title: string,
     year: number | null
   ): Promise<"queued" | "reused" | "skipped" | "failed"> {
-    if (!runtime) return "skipped";
-    try {
-      const registration = await runtime.engine.enqueueWithOutcome(
-        "library.enrich",
-        { identityId, kind, title, year },
-        {
-          idempotencyKey: `library-enrich:${identityId}`,
-          resourceRef: `${kind}:${identityId}`,
-          workload: "enrichment",
-          maxAttempts: 5,
-        }
-      );
-      return registration.disposition;
-    } catch {
-      // Enrichment is best-effort presentation, never a precondition for adding an item. A failed
-      // enqueue must not fail the create; the backfill sweep can pick it up later.
-      return "failed";
-    }
+    return enqueueLibraryEnrichment(runtime, identityId, kind, title, year);
   }
 
   /**
@@ -1028,370 +1419,21 @@ export function registerLibraryRoutes(app: FastifyInstance, db: Db, runtime?: Ru
     "/series",
     {
       schema: {
-        body: z
-          .object({
-            title: postMoviesBodySchema,
-            year: postMoviesBodySchema_31d4,
-            monitored: postMoviesBodySchema_e4a2,
-            tmdbId: postMoviesBodySchema_3760,
-            /** which episodes to monitor once the structure is known (master TODO 083) */
-            monitorMode: storedSeriesMonitorModeSchema.default("all"),
-            /** Sonarr "Monitor Specials": season 0 is unmonitored unless asked (ledger #269 G4) */
-            monitorSpecials: postSeriesBodySchema,
-            seasonNumbers: z.array(z.number().int().min(0).max(999)).max(100).optional(),
-            /** standard | daily | anime (master TODO 078) — stored on the series' monitor policy */
-            seriesType: postSeriesBodySchema_cd70,
-            searchRequestId: postSeriesBodySchema_e7c0,
-            ...representationSelectionFields,
-            ...addLibraryTagsFields,
-            episodes: postSeriesBodySchema_d6ed,
-          })
-          .refine(hasReviewedRepresentationSelection, {
-            message: "Review the current representation setup before adding",
-            path: ["expectedRepresentationProfileUpdatedAt"],
-          })
-          .refine(hasReviewedAddTags, {
-            message: "Review the current tag catalog before adding",
-            path: ["expectedTagCatalogRevision"],
-          })
-          // A new series has no files yet: "existing" would monitor nothing (ledger #269 G4).
-          .refine((body) => body.monitorMode !== "existing", {
-            message:
-              "Existing episodes cannot be chosen when adding: no files are bound yet. Add the series, import its files, then use Reapply monitoring with Existing episodes",
-            path: ["monitorMode"],
-          })
-          .refine(
-            (body) =>
-              body.seasonNumbers === undefined ||
-              new Set(body.seasonNumbers).size === body.seasonNumbers.length,
-            {
-              message: "Selected seasons must be unique",
-              path: ["seasonNumbers"],
-          }),
+        body: addSeriesBodySchema,
         tags: ["library"],
       },
     },
     async (req, reply) => {
       const actor = requireAdmin(req);
-      const body = req.body as RepresentationSelection &
-        AddLibraryTagsSelection & {
-          title: string;
-          year?: number;
-          monitored: boolean;
-          tmdbId?: string;
-          monitorMode: SeriesMonitorMode;
-          monitorSpecials: boolean;
-          seasonNumbers?: number[];
-          seriesType: "standard" | "daily" | "anime";
-          searchRequestId?: string;
-          episodes: {
-            season: number;
-            episode: number;
-            title?: string;
-            airDate?: string;
-            absoluteNumber?: number;
-          }[];
-        };
-      const searchDecision =
-        body.searchRequestId && runtime
-          ? await runtime.mutationGuard.authorize("series.search", "acquire")
-          : null;
-      let selectedSeasons: Set<number> | null = null;
-      if (body.seasonNumbers !== undefined) {
-        if (!body.tmdbId || !runtime || !(await runtime.tmdb.isConfigured()))
-          throw new AppError(
-            ErrorCode.CONFLICT,
-            "Current season metadata is unavailable; retry the preview",
-            409
-          );
-        const structure = await runtime.metadataGovernor.schedule("tmdb", "foreground", () =>
-          runtime.tmdb.seriesStructure(body.tmdbId!)
-        ).catch(() => {throw new AppError(ErrorCode.CONFLICT,"Current season metadata is unavailable; refresh the preview before adding",409);});
-        const available = new Set(structure.seasons.map((season) => season.seasonNumber));
-        if (
-          structure.tmdbId !== body.tmdbId ||
-          body.seasonNumbers.some((season) => !available.has(season))
-        )
-          throw new AppError(
-            ErrorCode.CONFLICT,
-            "Selected seasons changed; refresh season metadata and review again",
-            409
-          );
-        selectedSeasons = new Set(body.seasonNumbers);
-      }
-      const authorizeAdd = async (trx: Db) => {
-        let query = trx
-          .selectFrom("users")
-          .select(["role", "disabled_at"])
-          .where("id", "=", actor.id);
-        if (isPostgresDb(trx)) query = query.forShare();
-        const verify = async () => {
-          const user = await query.executeTakeFirst();
-          if (!user || user.role !== "admin" || user.disabled_at)
-            throw new AppError(
-              ErrorCode.FORBIDDEN,
-              applicationMessage("apiMessage.administrator_access_is_required_2066937118"),
-              403
-            );
-        };
-        await verify();
-        const allowed = runtime
-          ? !!(await runtime.authorizeDatabaseMutation(trx, "library.series.add"))
-          : (
-              await trx
-                .selectFrom("app_settings")
-                .select("value")
-                .where("key", "=", "runtime.denyAllSideEffects")
-                .executeTakeFirst()
-            )?.value !== "1";
-        if (!allowed)
-          throw new AppError(
-            ErrorCode.EFFECT_DENIED,
-            applicationMessage("apiMessage.adding_series_is_disabled_in_f4ab437018"),
-            503
-          );
-        await verify();
-      };
-      const registerSearch = async (trx: Db, id: string) => {
-        if (!body.searchRequestId) return null;
-        let admissionError = !searchDecision?.allowed
-          ? (searchDecision?.reason ?? "Search runtime is unavailable")
-          : undefined;
-        if (runtime) {
-          try {
-            await runtime.seriesSearch.authorize(trx);
-          } catch (error) {
-            if (!(error instanceof EffectDeniedError)) throw error;
-            admissionError = error.reason;
-          }
-        }
-        return registerSeriesSearchIntent(trx, {
-          id: body.searchRequestId,
-          seriesIdentityId: id,
-          tmdbId: body.tmdbId ?? null,
-          correlationId: req.id,
-          ...(admissionError ? { admissionError } : {}),
-        });
-      };
-      const added = await withRepresentationWrite(db, async (trx) => {
-        await authorizeAdd(trx);
-        const result = await (async () => {
-          const transactionIdentities = new IdentityRepository(trx);
-          if (body.searchRequestId) {
-            const prior = await trx
-              .selectFrom("series_search_requests")
-              .select(seriesSearchRequestColumns(trx))
-              .where("id", "=", body.searchRequestId)
-              .executeTakeFirst();
-            if (prior) {
-              if (body.seasonNumbers !== undefined)
-                throw new AppError(
-                  ErrorCode.CONFLICT,
-                  "This series already exists; season selection was not applied",
-                  409
-                );
-              const request = parseSeriesSearchRequest(prior);
-              if (request.tmdb_id !== (body.tmdbId ?? null))
-                throw new AppError(
-                  ErrorCode.CONFLICT,
-                  applicationMessage("apiMessage.search_request_belongs_to_another_6e8367b13c"),
-                  409
-                );
-              return { id: request.series_identity_id, existed: true, searchRequest: request };
-            }
-          }
-          if (body.tmdbId) {
-            const known = await transactionIdentities.findByExternalAlias(
-              "tmdb",
-              "series",
-              body.tmdbId
-            );
-            if (known.length > 1)
-              throw new AppError(
-                ErrorCode.CONFLICT,
-                applicationMessage("apiMessage.this_provider_identity_maps_to_5bf355b413"),
-                409
-              );
-            if (known[0]) {
-              if (body.seasonNumbers !== undefined)
-                throw new AppError(
-                  ErrorCode.CONFLICT,
-                  "This series already exists; season selection was not applied",
-                  409
-                );
-              const current = await trx
-                .selectFrom("series")
-                .select("identity_id")
-                .where("identity_id", "=", known[0])
-                .executeTakeFirst();
-              if (!current)
-                throw new AppError(
-                  ErrorCode.CONFLICT,
-                  applicationMessage("apiMessage.the_provider_alias_does_not_f8126c8c84"),
-                  409
-                );
-              return {
-                id: current.identity_id,
-                existed: true,
-                searchRequest: await registerSearch(trx, current.identity_id),
-              };
-            }
-          }
-          await validateReviewedRepresentationSelection(trx, "series", body);
-          await validateReviewedAddTags(trx, body);
-          const transactionSeries = new SeriesRepository(trx);
-          const id = await transactionSeries.create({
-            title: body.title,
-            ...(body.year !== undefined ? { year: body.year } : {}),
-            monitored: body.monitored,
-            representationProfileId: body.representationProfileId ?? null,
-          });
-          await trx
-            .updateTable("series")
-            .set({
-              monitor_policy: JSON.stringify({
-                seriesType: body.seriesType,
-                monitorMode: body.monitorMode,
-                ...(body.seasonNumbers !== undefined ? { seasonNumbers: body.seasonNumbers } : {}),
-                ...(body.monitorSpecials ? { monitorSpecials: true } : {}),
-              }),
-            })
-            .where("identity_id", "=", id)
-            .execute();
-          if (body.tmdbId)
-            await transactionIdentities.setExternalAlias(id, {
-              provider: "tmdb",
-              namespace: "series",
-              value: body.tmdbId,
-            });
-          const seasons = new Set(body.episodes.map((e) => e.season));
-          for (const season of seasons) await transactionSeries.addSeason(id, season);
-          for (const e of body.episodes) {
-            await transactionSeries.addEpisode(id, {
-              seasonNumber: e.season,
-              episodeNumber: e.episode,
-              ...(e.title !== undefined ? { title: e.title } : {}),
-              ...(e.airDate !== undefined ? { airDate: e.airDate } : {}),
-              ...(e.absoluteNumber !== undefined ? { absoluteNumber: e.absoluteNumber } : {}),
-            });
-          }
-          if (body.tagIds !== undefined) await setTags(trx, `series:${id}`, body.tagIds);
-          return { id, existed: false, searchRequest: await registerSearch(trx, id) };
-        })();
-        await authorizeAdd(trx);
-        if (
-          result.searchRequest &&
-          ["pending", "syncing", "ready", "searching"].includes(result.searchRequest.status) &&
-          runtime
-        ) {
-          try {
-            await runtime.seriesSearch.authorize(trx);
-          } catch (error) {
-            if (!(error instanceof EffectDeniedError)) throw error;
-            const held = await trx
-              .updateTable("series_search_requests")
-              .set({ status: "failed", error: error.reason, updated_at: nowIso() })
-              .where("id", "=", result.searchRequest.id)
-              .where("series_identity_id", "=", result.id)
-              .returning(seriesSearchRequestColumns(trx))
-              .executeTakeFirstOrThrow();
-            result.searchRequest = parseSeriesSearchRequest(held);
-          }
-        }
-        await authorizeAdd(trx);
-        return result;
-      });
-      const { id } = added;
-      const seriesSearch = added.searchRequest
-        ? {
-            status:
-              added.searchRequest.status === "failed"
-                ? ("failed" as const)
-                : ("scheduled" as const),
-            requestId: added.searchRequest.id,
-            state: added.searchRequest.status,
-            ...(added.searchRequest.error ? { reason: added.searchRequest.error } : {}),
-          }
-        : body.searchRequestId
-          ? {
-              status: runtime ? ("denied" as const) : ("failed" as const),
-              reason: searchDecision?.reason ?? "Search runtime is unavailable",
-            }
-          : undefined;
-      if (
-        added.searchRequest &&
-        ["pending", "syncing", "ready", "searching"].includes(added.searchRequest.status) &&
-        runtime
-      ) {
-        try {
-          await runtime.engine.enqueue("series.search-recover", null, {
-            idempotencyKey: `series-search-recover:${added.searchRequest.id}`,
-            resourceRef: `series:${id}`,
-            correlationId: req.id,
-          });
-        } catch {
-          // Add and intent are durable; the existing scheduled recovery retries job admission.
-        }
-      }
-      if (added.existed) {
-        if (body.seasonNumbers !== undefined)
-          throw new AppError(
-            ErrorCode.CONFLICT,
-            "This series already exists; season selection was not applied",
-            409
-          );
-        reply.code(200);
-        return {
-          id,
-          resourceRef: `series:${id}`,
-          existed: true,
-          ...(seriesSearch ? { seriesSearch } : {}),
-          ...(body.tagIds !== undefined ? { tagsApplied: false } : {}),
-        };
-      }
-      let episodeSyncStatus: "queued" | "reused" | "skipped" | "failed" = "skipped";
-      if (
-        body.tmdbId &&
-        runtime &&
-        (!added.searchRequest || added.searchRequest.status === "failed")
-      ) {
-        try {
-          const registration = await runtime.engine.enqueueWithOutcome(
-            "series.sync-episodes",
-            {
-              seriesId: id,
-              tmdbId: body.tmdbId,
-              monitorMode: body.monitorMode,
-              ...(selectedSeasons ? { seasonNumbers: [...selectedSeasons] } : {}),
-              ...(body.monitorSpecials ? { monitorSpecials: true } : {}),
-            },
-            {
-              idempotencyKey: `series.sync-episodes:${id}`,
-              correlationId: req.id,
-              resourceRef: `series:${id}`,
-              workload: "enrichment",
-              maxAttempts: 5,
-            }
-          );
-          episodeSyncStatus = registration.disposition;
-        } catch {
-          // The item is already committed. Report failed admission honestly; the existing bounded
-          // series.refresh-sweep can recover missing sync jobs without re-adding or overwriting it.
-          episodeSyncStatus = "failed";
-        }
-      }
-      const enrichmentStatus = await enqueueEnrichment(id, "series", body.title, body.year ?? null);
-      reply.code(201);
-      return {
-        id,
-        resourceRef: `series:${id}`,
-        existed: false,
-        ...(seriesSearch ? { seriesSearch } : {}),
-        episodeSync: episodeSyncStatus === "queued" || episodeSyncStatus === "reused",
-        episodeSyncStatus,
-        enrichmentStatus,
-        ...(body.tagIds !== undefined ? { tagsApplied: true } : {}),
-      };
+      const added = await addSeriesToLibrary(
+        db,
+        runtime,
+        actor,
+        req.body as z.infer<typeof addSeriesBodySchema>,
+        req.id
+      );
+      reply.code(added.statusCode);
+      return added.payload;
     }
   );
 
@@ -1449,12 +1491,26 @@ export function registerLibraryRoutes(app: FastifyInstance, db: Db, runtime?: Ru
       if (q) searched = searched.where(titleMatches(q, "series"));
       const facetSearched=searched;
       searched=searched.where(videoLibraryFilterPredicate(db,"series",params,adult));
+      /**
+       * Missing/Available walk every eligible episode of every series (~400 ms per evaluation for
+       * 455 series), and one request filters the count, the page and the page anchor with
+       * it. On SQLite the matching series are listed once and reused until anything is written
+       * (see cachedListSummary); the filter then is an indexed `in` over that list.
+       */
+      const seriesStateMembership = async (f: "missing" | "available") => {
+        const predicate = f === "missing" ? await seriesMissingPredicate(db, now) : await seriesCompletePredicate(db, now);
+        if (isPostgresDb(db)) return predicate;
+        const ids = await cachedListSummary(registeredDb, db, JSON.stringify(["series-state", f]), async () =>
+          (await db.selectFrom("series").select("identity_id").where(predicate).execute()).map((row) => row.identity_id)
+        );
+        if (ids.length > SERIES_STATE_ID_LIMIT) return predicate;
+        return ids.length ? sql<boolean>`series.identity_id in (${sql.join(ids)})` : sql<boolean>`0 = 1`;
+      };
       const applyStateFilter = async (query: typeof searched, f: string): Promise<typeof searched> => {
         let next = query;
         if (f === "monitored") next = next.where("monitored", "=", 1);
         if (f === "unmonitored") next = next.where("monitored", "=", 0);
-        if (f === "missing") next = next.where(await seriesMissingPredicate(db, now));
-        if (f === "available") next = next.where(await seriesCompletePredicate(db, now));
+        if (f === "missing" || f === "available") next = next.where(await seriesStateMembership(f));
         if (f === "noartwork") next = next.where(noPosterArtwork("series"));
         if (f === "unwatched" || f === "partial" || f === "watched")
           next = next.where(seriesWatchPredicate(f));
@@ -1490,12 +1546,17 @@ export function registerLibraryRoutes(app: FastifyInstance, db: Db, runtime?: Ru
             .select(sql<number | null>`null`.as("size_bytes"))
             .select(sql<number | null>`null`.as("quality_rank"))
             .select(sql<string | null>`null`.as("imported_at"));
+      // The summary depends on the search and filters, never on the page position or order.
+      const shape = Object.entries(params).filter(([name]) => !LIST_PAGE_PARAMS.has(name)).sort(([a], [b]) => a.localeCompare(b));
+      const summaryKey = (part: string) => JSON.stringify(["series", part, adult, shape]);
       const filteredSizeBytes =
         offset === 0 && params.summary
-          ? await filteredBytes(
-              db
-                .selectFrom(base.select(["identity_id"]).select(seriesSizeBytes.as("size_bytes")).as("sized_series_total"))
-                .select(sql<number | null>`sum(size_bytes)`.as("bytes"))
+          ? await cachedListSummary(registeredDb, db, summaryKey("bytes"), () =>
+              filteredBytes(
+                db
+                  .selectFrom(base.select(["identity_id"]).select(seriesSizeBytes.as("size_bytes")).as("sized_series_total"))
+                  .select(sql<number | null>`sum(size_bytes)`.as("bytes"))
+              )
             )
           : undefined;
       let listing = db.selectFrom(sized.as("sized_series")).selectAll();
@@ -1646,7 +1707,7 @@ export function registerLibraryRoutes(app: FastifyInstance, db: Db, runtime?: Ru
         // VI118: each state filter's hit count within the current search, with the first page only
         ...(offset === 0 && params.summary
           ? {
-              filterCounts: await countSeriesFilters(),
+              filterCounts: await cachedListSummary(registeredDb, db, summaryKey("filters"), countSeriesFilters),
             }
           : {}),
         total: Number(totalRow.n),

@@ -101,7 +101,16 @@ export class ComicCollectionRepository {
   /** Imports a .cbl ComicBookLover reading list into a canonical reading list. */
   async importCbl(cblXml: string): Promise<{ listId: string; count: number }> {
     const parsed = parseCbl(cblXml);
-    const items: ArcMemberInput[] = parsed.books.map((b) => ({ seriesTitle: b.series, issueIdentifier: b.issueIdentifier }));
+    const items = parsed.books.map((b) => {
+      // Volume identifies the series run. Year describes the individual issue.
+      // Keep unsupported ordinal volumes unresolved even on a later retry.
+      const volume = b.volume?.trim();
+      return {
+        seriesTitle: b.series,
+        issueIdentifier: b.issueIdentifier,
+        volumeYear: !volume ? null : /^[1-9]\d{3}$/.test(volume) ? Number(volume) : 0,
+      };
+    });
     const listId = await this.db.transaction().execute(async (trx) => {
       const collections = new ComicCollectionRepository(trx);
       const id = await collections.createReadingList({ name: parsed.name, source: "cbl" });
@@ -120,7 +129,7 @@ export class ComicCollectionRepository {
     return this.db.transaction().execute((trx) => this.#resolveReadingListItems(trx, listId, true));
   }
 
-  async #replaceReadingListItems(db: Db, listId: string, items: ArcMemberInput[]): Promise<void> {
+  async #replaceReadingListItems(db: Db, listId: string, items: (ArcMemberInput & { volumeYear?: number | null })[]): Promise<void> {
     await db.deleteFrom("comic_reading_list_items").where("list_id", "=", listId).execute();
     if (items.length === 0) return;
     await db
@@ -129,6 +138,7 @@ export class ComicCollectionRepository {
         items.map((member, position) => ({
           list_id: listId,
           position,
+          cbl_volume_year: member.volumeYear ?? null,
           issue_identity_id: member.issueIdentityId ?? null,
           series_title: member.seriesTitle,
           issue_identifier: member.issueIdentifier,
@@ -147,7 +157,7 @@ export class ComicCollectionRepository {
       .execute();
     const matches: Array<{ item: (typeof items)[number]; identityId: string }> = [];
     for (const item of items) {
-      const match = await this.#findIssue(db, item.series_title, item.issue_identifier);
+      const match = await this.#findIssue(db, item.series_title, item.issue_identifier, item.cbl_volume_year);
       if (match) matches.push({ item, identityId: match });
     }
     if (!matches.length) return 0;
@@ -166,6 +176,7 @@ export class ComicCollectionRepository {
         .set({ issue_identity_id: identityId })
         .where("list_id", "=", listId)
         .where("position", "=", item.position)
+        .where("cbl_volume_year", item.cbl_volume_year === null ? "is" : "=", item.cbl_volume_year)
         .where("issue_identity_id", "is", null)
         .where("series_title", "=", item.series_title)
         .where("issue_identifier", "=", item.issue_identifier)
@@ -175,14 +186,16 @@ export class ComicCollectionRepository {
     return resolved;
   }
 
-  async #findIssue(db: Db, seriesTitle: string, issueIdentifier: string): Promise<string | null> {
-    const row = await db
+  async #findIssue(db: Db, seriesTitle: string, issueIdentifier: string, volumeYear: number | null): Promise<string | null> {
+    if (volumeYear === 0) return null;
+    let query = db
       .selectFrom("comic_issues")
       .innerJoin("comic_series", "comic_series.identity_id", "comic_issues.series_identity_id")
       .select(["comic_issues.identity_id as id"])
       .where("comic_series.title", "=", seriesTitle)
-      .where("comic_issues.issue_identifier", "=", issueIdentifier)
-      .executeTakeFirst();
-    return row?.id ?? null;
+      .where("comic_issues.issue_identifier", "=", issueIdentifier);
+    if (volumeYear !== null) query = query.where("comic_series.start_year", "=", volumeYear);
+    const matches = await query.limit(2).execute();
+    return matches.length === 1 ? matches[0]!.id : null;
   }
 }

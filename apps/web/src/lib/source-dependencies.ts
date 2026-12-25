@@ -31,6 +31,7 @@ export function dependencyLines(deps: SourceDependencies | null, kind: "client" 
   const lines: string[] = [];
   if (deps.liveGrabs > 0) lines.push(t(`sourceDependencies.live.${kind}`, { count: deps.liveGrabs }));
   if (deps.enabled && deps.lastOfItsKind === true) lines.push(t(`sourceDependencies.last.${kind}`));
+  if (deps.enabled && deps.lastOfItsKind === null) lines.push(t("sourceDependencies.replacementUnknown"));
   if (deps.recentGrabs > 0) lines.push(t("sourceDependencies.recent", { count: deps.recentGrabs }));
   if (lines.length === 0) lines.push(t("sourceDependencies.none"));
   return lines;

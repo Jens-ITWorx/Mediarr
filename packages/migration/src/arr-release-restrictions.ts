@@ -33,13 +33,18 @@ function terms(value: unknown): { type: "phrase"; value: string }[] {
     return { type: "phrase" as const, value };
   });
 }
+/** Lidarr release profiles filter music releases with the same substring semantics. */
+function restrictionDomain(source: SourceInfo): "movie" | "series" | "music" | null {
+  return source.app === "radarr" ? "movie" : source.app === "sonarr" ? "series" : source.app === "lidarr" ? "music" : null;
+}
+
 export function mapArrReleaseRestriction(
   source: SourceInfo,
   row: Record<string, unknown>
 ): { rules: ArrRestrictionPayload[]; unsupported?: string } {
   try {
-    if (source.app !== "radarr" && source.app !== "sonarr")
-      throw new Error("source has no supported indexed restriction domain");
+    const domain = restrictionDomain(source);
+    if (!domain) throw new Error("source has no supported indexed restriction domain");
     if (
       !Number.isSafeInteger(row.id) ||
       Number(row.id) < 1 ||
@@ -77,7 +82,7 @@ export function mapArrReleaseRestriction(
         name,
         enabled: row.enabled,
         mode,
-        scope: { type: "domain", id: source.app === "radarr" ? "movie" : "series" },
+        scope: { type: "domain", id: domain },
         alternatives,
         preferenceScore: 0,
       });
@@ -102,7 +107,7 @@ export function validateArrRestrictionPayload(
   if (typeof payload.sourceId !== "string" || !/^[a-f0-9]{64}$/.test(payload.sourceId))
     throw new Error("invalid donor restriction provenance");
   const spec = validateReleaseRestrictionSpec(payload.spec);
-  const domain = source.app === "radarr" ? "movie" : source.app === "sonarr" ? "series" : null;
+  const domain = restrictionDomain(source);
   if (
     !domain ||
     spec.scope.type !== "domain" ||

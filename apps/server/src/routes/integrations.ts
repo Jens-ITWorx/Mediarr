@@ -1,4 +1,5 @@
 import type { AppConfig, SecretBox } from "@mediarr/config";
+import { deliverToNotificationTarget } from "../services/notificationTargetDelivery.js";
 import { currentAdminReadScope } from "../services/currentAdminReadScope.js";
 import { currentAdminDatabaseWrite } from "../services/currentAdminDatabaseWrite.js";
 import { AppError, ErrorCode } from "@mediarr/contracts";
@@ -23,6 +24,8 @@ import { nowIso, recordConnectionCheck } from "@mediarr/database";
 import {
   AudiobookshelfPublisher,
   ReadingProgressClient,
+  ReaderLibraryRefreshClient,
+  CalibreHandoffClient,
   NavidromePlayCountClient,
   LastFmListeningClient,
   MediaServerClient,
@@ -31,8 +34,9 @@ import {
   createPlexPin,
   SeerrClient,
   TdarrClient,
+  CrossSeedClient,
+  RommClient,
   compactNotificationMessage,
-  deliverNotification,
   notificationMessageFormat,
   notificationPreview,
   isMediaServerPublisher,
@@ -67,6 +71,7 @@ import {
 } from "../services/mediaServerDrift.js";
 import { listTranscodeProblems, recordTranscodeObservations, transcodeCauses } from "../services/transcodeProblems.js";
 import { localTdarrSavings, parseTdarrStatistics } from "../services/tdarrSavings.js";
+import { recentCrossSeedNotifications } from "../services/crossSeed.js";
 import { searchTranscripts } from "../services/transcriptSearch.js";
 import {
   mediaServerRootCoverage,
@@ -81,6 +86,7 @@ import {
 } from "../services/mediaServerRefreshRepair.js";
 import type { Runtime } from "../services/runtime.js";
 import { readMediaServerScans, timedScan } from "../services/mediaServerScans.js";
+import { readRommHandoffs } from "../services/rommHandoff.js";
 import { mediaServerTitleEvidence } from "../services/mediaServerTitleEvidence.js";
 import {
   NOTIFICATION_SECRET_KEY_RE,
@@ -90,6 +96,8 @@ import {
   sealSettings,
 } from "../services/secret-fields.js";
 import { validateToken } from "../services/tokens.js";
+import { markPreparedAccountUsed, preparedAccount } from "../services/preparedAccounts.js";
+import { calibreClient } from "../services/calibreHandoff.js";
 import {
   normalizeNotificationPublicUrl,
   notificationLinkBase,
@@ -140,6 +148,10 @@ const INTEGRATION_KINDS = [
   "komga",
   "navidrome",
   "lastfm",
+  "cross-seed",
+  "romm",
+  "booklore",
+  "calibre",
 ] as const;
 const guardedReaderConfig = (kind: string) => ["kavita", "komga", "navidrome", "lastfm"].includes(kind);
 export const integrationConfigurationRevision = (row: IntegrationsTable) => createHash("sha256")
@@ -153,13 +165,20 @@ const NOTIFICATION_KINDS = [
   "gotify",
   "ntfy",
   "smtp",
+  "arr-webhook",
+  "notifiarr",
+  "apprise",
+  "custom-script",
+  "pushbullet",
+  "join",
+  "signal",
 ] as const;
 
 export function buildIntegrationClient(
   http: SafeHttpClient,
   row: Pick<IntegrationsTable, "kind" | "settings">,
   cipher?: SecretBox
-): SeerrClient | TdarrClient | MediaServerClient | AudiobookshelfPublisher | ReadingProgressClient | NavidromePlayCountClient | LastFmListeningClient {
+): SeerrClient | TdarrClient | CrossSeedClient | RommClient | MediaServerClient | AudiobookshelfPublisher | ReadingProgressClient | ReaderLibraryRefreshClient | CalibreHandoffClient | NavidromePlayCountClient | LastFmListeningClient {
   const settings = openSettings(row.settings, cipher) as Record<string, string> & {
     pathMappings?: AbsPathMapping[];
   };
@@ -178,6 +197,12 @@ export function buildIntegrationClient(
       return new ReadingProgressClient(row.kind, http, {
         url: settings.url ?? "", apiKey: settings.apiKey ?? "", userId: settings.userId ?? "",
       });
+    case "booklore":
+      // BookLore is a library-refresh target only: its token is the reader server's bearer token
+      return new ReaderLibraryRefreshClient("booklore", http, { url: settings.url ?? "", apiKey: settings.apiKey ?? "" });
+    case "calibre":
+      // Calibre is an ebook handoff target only (Content Server, HTTP Basic auth)
+      return calibreClient(http, settings);
     case "audiobookshelf":
       return new AudiobookshelfPublisher(http, {
         url: settings.url ?? "",
@@ -191,6 +216,18 @@ export function buildIntegrationClient(
         url: settings.url ?? "",
         ...(settings.apiKey ? { apiKey: settings.apiKey } : {}),
         ...(settings.libraryId ? { libraryId: settings.libraryId } : {}),
+      });
+    case "cross-seed":
+      return new CrossSeedClient(http, {
+        url: settings.url ?? "",
+        ...(settings.apiKey ? { apiKey: settings.apiKey } : {}),
+      });
+    case "romm":
+      return new RommClient(http, {
+        url: settings.url ?? "",
+        ...(settings.apiKey ? { apiKey: settings.apiKey } : {}),
+        ...(settings.username ? { username: settings.username } : {}),
+        ...(settings.password ? { password: settings.password } : {}),
       });
     case "plex":
     case "jellyfin":
@@ -249,6 +286,15 @@ export function registerIntegrationRoutes(
 ): void {
   const http = new SafeHttpClient({ allowPrivateHosts: config.allowPrivateHosts ?? [] });
   const cipher = runtime.secretBox;
+  /** The key prepared on the server for this address; it never crosses the browser. */
+  const requestedAccount = async (kind: string, body: { preparedAccount?: true }, url: unknown) => {
+    if (!body.preparedAccount) return null;
+    const account = kind === "slskd" && typeof url === "string" && /^https?:\/\//.test(url)
+      ? await preparedAccount("slskd", url) : null;
+    if (!account)
+      throw new AppError(ErrorCode.CONFLICT, "No key is prepared on the server for this address, or it expired.", 409);
+    return account;
+  };
   // the adult library root is never compared with or recorded from a media server
   const adultRootPaths = () =>
     runtime.workbench
@@ -297,11 +343,14 @@ export function registerIntegrationRoutes(
     const scope = await currentAdminReadScope(req, db);
     const rows = await db.selectFrom("integrations").selectAll().orderBy("name").execute();
     const scans = await readMediaServerScans(db);
+    const handoffs = await readRommHandoffs(db);
     const result = {
       integrations: rows.map((row) => ({
         ...integrationDto(row),
         // ST079: the last scan Mediarr requested from this media server (null = none recorded)
         lastScan: scans.get(row.id) ?? null,
+        // RomM: the last platform rescan Mediarr asked for and RomM's answer (null = none yet)
+        ...(row.kind === "romm" ? { lastHandoff: handoffs.get(row.id) ?? null } : {}),
       })),
     };
     if ((await currentAdminReadScope(req, db)).key !== scope.key) throw new AppError(ErrorCode.FORBIDDEN, "Current integration configuration scope changed", 403);
@@ -346,6 +395,7 @@ export function registerIntegrationRoutes(
           name: postIntegrationsBodySchema,
           settings: postIntegrationsBodySchema_e78d,
           enabled: postIntegrationsBodySchema_e4a2,
+          preparedAccount: z.literal(true).optional(),
         }),
         tags: ["integrations"],
       },
@@ -357,7 +407,10 @@ export function registerIntegrationRoutes(
         name: string;
         settings: Record<string, unknown>;
         enabled: boolean;
+        preparedAccount?: true;
       };
+      const account = await requestedAccount(body.kind, body, body.settings.url);
+      if (account) body.settings = { ...body.settings, ...account.settings };
       const id = randomUUID();
       if (guardedReaderConfig(body.kind)) {
         const authorize = currentAdminDatabaseWrite(req, runtime, "reader.integration.create");
@@ -388,6 +441,7 @@ export function registerIntegrationRoutes(
         .execute();
         await authorize(trx);
       });
+      if (account) await markPreparedAccountUsed(account);
       reply.code(201);
       return { id };
     }
@@ -410,8 +464,11 @@ export function registerIntegrationRoutes(
         settings?: Record<string, unknown>;
         enabled?: boolean;
         expectedRevision?: string;
+        preparedAccount?: true;
       };
       const row = await loadIntegration(id);
+      const account = await requestedAccount(row.kind, body, body.settings?.url);
+      if (account) body.settings = { ...body.settings, ...account.settings };
       if (guardedReaderConfig(row.kind)) {
         const authorize = currentAdminDatabaseWrite(req, runtime, "reader.integration.edit");
         const revision = await db.transaction().execute(async trx => {
@@ -465,6 +522,7 @@ export function registerIntegrationRoutes(
         if (updated.numUpdatedRows !== 1n) throw new AppError(ErrorCode.CONFLICT, "Integration configuration changed; reload before editing", 409);
         await authorize(trx);
       });
+      if (account) await markPreparedAccountUsed(account);
       return { ok: true as const };
     }
   );
@@ -1049,12 +1107,49 @@ export function registerIntegrationRoutes(
         if (client instanceof MediaServerClient) return { libraries: await client.libraries() };
         if (client instanceof AudiobookshelfPublisher) return { libraries: await client.libraries() };
         if (client instanceof TdarrClient) return { nodes: await client.nodes() };
+        if (client instanceof CrossSeedClient) return { notifications: await recentCrossSeedNotifications(db, row.id) };
         if (client instanceof SeerrClient) return { recentRequests: await client.recentRequests(10) };
+        if (client instanceof ReaderLibraryRefreshClient) return { libraries: await client.libraries() };
+        if (client instanceof CalibreHandoffClient) return { libraries: await client.libraries() };
         return {};
       })();
       if ((await currentAdminReadScope(req, db)).key !== scope.key) throw new AppError(ErrorCode.FORBIDDEN, "Current integration detail permission changed", 403);
       if (integrationConfigurationRevision(await loadIntegration(id)) !== integrationConfigurationRevision(row)) throw new AppError(ErrorCode.CONFLICT, "The integration changed while its details were being read", 409);
       reply.header("Cache-Control", "private, no-store").header("Vary", "Cookie"); return result;
+    }
+  );
+
+  /**
+   * RomM (optional): hand the registered game platforms to one RomM connection now. Queues the same
+   * gated job a games scan queues; RomM rescans only platforms it already knows.
+   */
+  app.post(
+    "/integrations/:id/romm/handoff",
+    { schema: { params: putIntegrationsByIdParamsSchema, tags: ["integrations"] } },
+    async (req, reply) => {
+      requireAdmin(req);
+      const { id } = req.params as { id: string };
+      const row = await loadIntegration(id);
+      if (row.kind !== "romm" || row.enabled !== 1)
+        throw new AppError(ErrorCode.VALIDATION_FAILED, "Choose an enabled RomM connection", 400);
+      const platforms = (
+        await db
+          .selectFrom("game_platforms as p")
+          .select("p.name")
+          .where("p.name", "!=", "PC")
+          .where((eb) => eb.exists(eb.selectFrom("games as g").select("g.identity_id").whereRef("g.platform_id", "=", "p.id")))
+          .orderBy("p.name")
+          .execute()
+      ).map((platform) => platform.name);
+      if (!platforms.length)
+        throw new AppError(ErrorCode.VALIDATION_FAILED, "No games are registered in a platform folder yet", 400);
+      const jobId = await runtime.engine.enqueue(
+        "romm.scan",
+        { integrationId: id, platforms },
+        { correlationId: req.id }
+      );
+      reply.code(202);
+      return { jobId, platforms };
     }
   );
 
@@ -1143,7 +1238,9 @@ export function registerIntegrationRoutes(
     }
   );
 
-  app.get("/notifications/targets", { schema: { tags: ["notifications"] } }, async () => {
+  app.get("/notifications/targets", { schema: { tags: ["notifications"] } }, async (req) => {
+    // Topics, chat ids, mail hosts and phone numbers are configuration: admins only, like the siblings.
+    await currentAdminReadScope(req, db);
     const rows = await db.selectFrom("notification_targets").selectAll().orderBy("name").execute();
     return {
       targets: rows.map((r) => ({
@@ -1469,7 +1566,12 @@ export function registerIntegrationRoutes(
         replayed = { title: payload.title, occurredAt: payload.occurredAt };
       }
       try {
-        await deliverNotification(http, kind, openSettings(row.settings, cipher), message);
+        await deliverToNotificationTarget(
+          { db, http, scriptsDir: runtime.notificationScriptsDir, applicationUrl: await notificationLinkBase(db, config.publicUrl) },
+          kind,
+          openSettings(row.settings, cipher),
+          message
+        );
         await runtime.notificationRouter.recordDelivery(id, { ok: true });
         return { ok: true as const, ...(replayed ? { replayed } : {}) };
       } catch (err) {

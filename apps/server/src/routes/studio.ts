@@ -10,6 +10,7 @@ import {
 import { beginConfigRestorePoint } from "../services/configRestorePoints.js";
 import { currentAdminDatabaseWrite } from "../services/currentAdminDatabaseWrite.js";
 import { subtitleProviderActivity } from "../services/subtitleProviderActivity.js";
+import { readSubtitleWanted } from "../services/subtitleSearchState.js";
 import {
   BookImportNamingError,
   readBookImportTemplates,
@@ -144,6 +145,7 @@ import {
   cookieTokenExpiry,
   providerAccessView,
   providerStatusView,
+  readAccountSecret,
   readProxySecret,
   type SubtitleProviderSettings,
 } from "../services/subtitleProviderAccess.js";
@@ -154,6 +156,7 @@ import { recentReleaseHistory } from "../services/releasePreviewHistory.js";
 import { registerReleaseRestrictionRoutes } from "./releaseRestrictions.js";
 import { registerSubtitleProfileRoutes } from "./subtitleProfiles.js";
 import { registerSubtitleDomainDefaultRoutes } from "./subtitleDomainDefaults.js";
+import { registerSubtitleItemProfileRoutes } from "./subtitleItemProfiles.js";
 import { registerSubtitleRoutes } from "./subtitles.js";
 
 const customFormatSpecSchema = z.unknown().superRefine((value, context) => {
@@ -584,6 +587,9 @@ export function registerStudioRoutes(app: FastifyInstance, db: Db, runtime: Runt
                 edition: "Deluxe",
                 year: 2020,
                 disc: 2,
+                // The multi-disc template only applies to albums with several discs.
+                discCount: key === "multiDiscTrackFile" ? 2 : 1,
+                medium: "CD",
                 track: 3,
                 title: "Sample Track",
                 extension: ".flac",
@@ -2239,6 +2245,7 @@ export function registerStudioRoutes(app: FastifyInstance, db: Db, runtime: Runt
         priority: number;
         apiKey?: string;
         proxy?: { url: string; username?: string; password?: string } | null;
+        account?: { username: string; password?: string } | null;
         cookie?: string;
         cookieExpiresAt?: string | null;
       };
@@ -2307,6 +2314,40 @@ export function registerStudioRoutes(app: FastifyInstance, db: Db, runtime: Runt
           settings.proxyUrl = parsed.url;
           if (secret) settings.proxySecret = secret;
           else delete settings.proxySecret;
+        }
+        // audit 2026-12-24, finding 2: an optional provider account (OpenSubtitles login). Sealed with
+        // the settings and never returned; a changed account clears the provider's cooldown.
+        if (body.account === null) {
+          if (settings.accountSecret) accessChanged = true;
+          delete settings.accountSecret;
+        } else if (body.account !== undefined) {
+          if (!descriptor.optionalAccount)
+            throw new AppError(
+              ErrorCode.VALIDATION_FAILED,
+              applicationMessage("apiMessage.subtitleProviderAccount.unsupported", {
+                apiValue0: descriptor.label,
+              }),
+              400
+            );
+          const username = body.account.username.trim();
+          const stored = readAccountSecret(settings);
+          // the password is never shown again: resending the same username keeps the stored one
+          const password = body.account.password
+            ? body.account.password
+            : stored?.username === username
+              ? stored.password
+              : "";
+          if (!password)
+            throw new AppError(
+              ErrorCode.VALIDATION_FAILED,
+              applicationMessage("apiMessage.subtitleProviderAccount.passwordRequired", {
+                apiValue0: descriptor.label,
+              }),
+              400
+            );
+          const secret = JSON.stringify({ username, password });
+          if (settings.accountSecret !== secret) accessChanged = true;
+          settings.accountSecret = secret;
         }
         if (body.cookie !== undefined) {
           if (body.cookie.trim() === "") {
@@ -2407,6 +2448,7 @@ export function registerStudioRoutes(app: FastifyInstance, db: Db, runtime: Runt
 
   registerSubtitleProfileRoutes(app, db);
   registerSubtitleDomainDefaultRoutes(app, db, runtime);
+  registerSubtitleItemProfileRoutes(app, db, runtime);
 
   app.post("/subtitles/sweep", { schema: { tags: ["studio"] } }, async (req, reply) => {
     requireAdmin(req);
@@ -2415,12 +2457,31 @@ export function registerStudioRoutes(app: FastifyInstance, db: Db, runtime: Runt
     return { jobId };
   });
 
-  app.get("/subtitles/wanted", { schema: { tags: ["studio"] } }, async () => {
+  // The Wanted report is a query over every evaluated file (audit 2026-12-24, finding 1), not the
+  // sample the last sweep batch happened to see. The last sweep's run facts stay alongside it.
+  app.get("/subtitles/wanted", { schema: { tags: ["studio"] } }, async (req) => {
+    const query = z
+      .object({
+        limit: z.coerce.number().int().min(1).max(500).default(50),
+        offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
+        language: z.string().trim().min(1).max(20).optional(),
+      })
+      .parse(req.query ?? {});
     const row = await db
       .selectFrom("app_settings")
       .select("value")
       .where("key", "=", "subtitles.lastSweep")
       .executeTakeFirst();
-    return row ? (JSON.parse(row.value) as unknown) : { sweptAt: null, wanted: [] };
+    const lastSweep = row ? (JSON.parse(row.value) as Record<string, unknown>) : { sweptAt: null };
+    const report = await readSubtitleWanted(db, query);
+    return {
+      ...lastSweep,
+      sweptAt: lastSweep.sweptAt ?? null,
+      wanted: report.entries,
+      wantedTotal: report.total,
+      wantedFiles: report.files,
+      limit: query.limit,
+      offset: query.offset,
+    };
   });
 }

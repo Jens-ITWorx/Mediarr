@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "source": "/icon.svg",
-  "sourceSha256": "05f2c8c4d8fe3eb320313ca91c1723a4ccdecb7653ae00e24d18a037b3bd687c",
-  "background": "#0f1217",
-  "theme": "#0b0d12",
+  "sourceSha256": "c395dca43e54b35dec48f1f7248ecd6f23c5c5d4478caf9ee4706a88c91832b5",
+  "background": "#071315",
+  "theme": "#071315",
   "viewportMatrix": [
     [
       320,
@@ -112,40 +112,40 @@
       "width": 192,
       "height": 192,
       "kind": "icon",
-      "sha256": "7728dbd0c7db82d6efc7c4bd382d04ca733b74e900586d59c4fb065991f67388",
-      "bytes": 6684
+      "sha256": "bb80f05ca41609d4e9cb7116dca5346ef2016a02a066acc9fe38951502025ee2",
+      "bytes": 3770
     },
     {
       "url": "/pwa/icon-maskable-192.png",
       "width": 192,
       "height": 192,
       "kind": "maskable",
-      "sha256": "a8b5bedcb07b4b270970d6fc4eed2bd56f64878415488590868f3d4761efc8d8",
-      "bytes": 5166
+      "sha256": "a5d693356068a45712c87ca9a1c1edc67ca160580f216ac1433c152c2a0b92c0",
+      "bytes": 3154
     },
     {
       "url": "/pwa/icon-512.png",
       "width": 512,
       "height": 512,
       "kind": "icon",
-      "sha256": "a78dc1edc3c1e6da4fc1b7914d9b5cb1b30e98e8ea0272b292ac9a9c1a2d4fb0",
-      "bytes": 20027
+      "sha256": "c24d1ba088272775d0742b63f90156aad161f5392dc77fc6ccaa0118b56c2525",
+      "bytes": 9701
     },
     {
       "url": "/pwa/icon-maskable-512.png",
       "width": 512,
       "height": 512,
       "kind": "maskable",
-      "sha256": "877b9f13cfeea720ab5b76e72f03db54211f3f9a8ebbe5e6440c3ad68d084f5a",
-      "bytes": 22305
+      "sha256": "2365b94ab5a94c38d4fd7747972444761c0348ad95c761878407fafbb952a61a",
+      "bytes": 14038
     },
     {
       "url": "/apple-touch-icon.png",
       "width": 180,
       "height": 180,
       "kind": "apple-touch",
-      "sha256": "64ffd718e1d394538e1baccc69a6338caa1d59493d2c0834b274ff19c4c565cf",
-      "bytes": 6107
+      "sha256": "029b503c84649c3e16eff7bb5538d43c0f5d8aeea879f60a54eb8ad657afac5b",
+      "bytes": 4989
     },
     {
       "url": "/pwa/launch-640x1136.png",
@@ -159,8 +159,8 @@
       ],
       "orientation": "portrait",
       "media": "screen and (device-width: 320px) and (device-height: 568px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)",
-      "sha256": "679f89aadc9e2edfdb04d3a4789e1cd6ac45aef7451cc6f1d1d07a8aca62e567",
-      "bytes": 16148
+      "sha256": "8d2078c685f5bedf47ce3a2d56cb3765a3a82f65d7a139cb35824fd794bca20e",
+      "bytes": 10195
     },
     {
       "url": "/pwa/launch-1136x640.png",
@@ -174,8 +174,8 @@
       ],
       "orientation": "landscape",
       "media": "screen and (device-width: 320px) and (device-height: 568px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)",
-      "sha256": "b2c3cab5ac769774684aab2ad3200f344ceeb00eaedd29d7b39a4a0a89f9b9ac",
-      "bytes": 15368
+      "sha256": "61f917829ca2bc80453856c1904fef6c5843935203c8c4ff5dd7fca1ca2970e7",
+      "bytes": 9954
     },
     {
       "url": "/pwa/launch-750x1334.png",
@@ -189,8 +189,8 @@
       ],
       "orientation": "portrait",
       "media": "screen and (device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)",
-      "sha256": "baba637b3a59bac78d517af58faf9759f2c95454c595b93842751d4293b03c22",
-      "bytes": 17893
+      "sha256": "113f74d314731b1ae2f57c030f4e5420ba860b5ca32ec6ca73dfc674c337f496",
+      "bytes": 12465
     },
     {
       "url": "/pwa/launch-1334x750.png",
@@ -204,8 +204,8 @@
       ],
       "orientation": "landscape",
       "media": "screen and (device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)",
-      "sha256": "1a481ef3e42cfc744915eaf9762c35950bd5443bd68c22876fbad3714f925430",
-      "bytes": 16761
+      "sha256": "fe68c8da0bb38a0e5f34a5ed7e40303f09ce85b0748994fd53ff12c281451afd",
+      "bytes": 11262
     },
     {
       "url": "/pwa/launch-1125x2436.png",
@@ -219,8 +219,8 @@
       ],
       "orientation": "portrait",
       "media": "screen and (device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)",
-      "sha256": "8e752c02a5a8dc3b016119d3c1339abf57c0c95ee9e2406346a614f85d2df45e",
-      "bytes": 36644
+      "sha256": "a79354c9a68f61e792c81d5bacefb0899b191ab92b5be22f8a412d0ff6684010",
+      "bytes": 26779
     },
     {
       "url": "/pwa/launch-2436x1125.png",
@@ -234,8 +234,8 @@
       ],
       "orientation": "landscape",
       "media": "screen and (device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)",
-      "sha256": "a38ae47b4581d66fe7713b3a76023d6d34fad571a236b4b694ad19c103560b62",
-      "bytes": 34018
+      "sha256": "e44efedd1d5fbd81ba93ee00d068e141b166a2c86bf5fd7eccaa937fb4975a3e",
+      "bytes": 24097
     },
     {
       "url": "/pwa/launch-1170x2532.png",
@@ -249,8 +249,8 @@
       ],
       "orientation": "portrait",
       "media": "screen and (device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)",
-      "sha256": "653ffc0155bb61b857d3a0d28bb743432161920c5e7f1336fd3a99a2d28c9ac7",
-      "bytes": 38007
+      "sha256": "59380b96b53bdfb2d02e53c2a1151b76c955922ce419c09d8460eb759516e5fa",
+      "bytes": 27667
     },
     {
       "url": "/pwa/launch-2532x1170.png",
@@ -264,8 +264,8 @@
       ],
       "orientation": "landscape",
       "media": "screen and (device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)",
-      "sha256": "a955529c187e1fb357f2a613f8e32278fe577302f496aba5642479c5d68f17c5",
-      "bytes": 35332
+      "sha256": "11b5d877e4b791216f07caef4cf6c671e8ec3b6875b65878b50360f50ff4cc48",
+      "bytes": 24933
     },
     {
       "url": "/pwa/launch-1179x2556.png",
@@ -279,8 +279,8 @@
       ],
       "orientation": "portrait",
       "media": "screen and (device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)",
-      "sha256": "282360bdb9006939815d2b6b97fc2b7f0e30092efd9f239683bb111a1dec5bb7",
-      "bytes": 38252
+      "sha256": "f4eeddb134359396a21ef4c569b2585cc108dc6e9f0b91d5543e1825e1bf5622",
+      "bytes": 28327
     },
     {
       "url": "/pwa/launch-2556x1179.png",
@@ -294,8 +294,8 @@
       ],
       "orientation": "landscape",
       "media": "screen and (device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)",
-      "sha256": "62f069b6b537fe6068d028dd58861e33f57d3f571c648b3b5bb10527c5b7fdf9",
-      "bytes": 35203
+      "sha256": "c7f72fe44b5949995e4735130f2648c818010587fe5553b41f2cf6601615edf6",
+      "bytes": 25396
     },
     {
       "url": "/pwa/launch-1206x2622.png",
@@ -309,8 +309,8 @@
       ],
       "orientation": "portrait",
       "media": "screen and (device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)",
-      "sha256": "e3fd30cdde8bfee1f72637b0b380f79f409ec2946bb212cbeb3ba496c380e6d0",
-      "bytes": 39245
+      "sha256": "808697bb05987d1df16404f5e2bdb65a8b60fb1dbbc78a14bfd3fea23787e524",
+      "bytes": 28888
     },
     {
       "url": "/pwa/launch-2622x1206.png",
@@ -324,8 +324,8 @@
       ],
       "orientation": "landscape",
       "media": "screen and (device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)",
-      "sha256": "124a684582e884bd3ae7f3b41089e0d736b59ea21584cc0cfcc91e9a84825c9d",
-      "bytes": 36285
+      "sha256": "941cb4cebc6580d243ad2040682c551baa9c44e59b411fd182639c26233f61b3",
+      "bytes": 25911
     },
     {
       "url": "/pwa/launch-1242x2208.png",
@@ -339,8 +339,8 @@
       ],
       "orientation": "portrait",
       "media": "screen and (device-width: 414px) and (device-height: 736px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)",
-      "sha256": "9702d8fce9d13413826f49903ab69429453b07381d27bb6a0b6df8c5e9b798d7",
-      "bytes": 36426
+      "sha256": "1b6f0672baf9995ba7be03b3e63565289dc00fcdcf766109d9e7f6e6f66029a5",
+      "bytes": 26155
     },
     {
       "url": "/pwa/launch-2208x1242.png",
@@ -354,8 +354,8 @@
       ],
       "orientation": "landscape",
       "media": "screen and (device-width: 414px) and (device-height: 736px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)",
-      "sha256": "4aa456ed431fc6fc97bc5fe7b1c779e26e6a7ab0500033e5177481d9c784f583",
-      "bytes": 34610
+      "sha256": "f890abb8713259f16ce97421280f3a640a105a65e4b1801319d30b0cc27d7a01",
+      "bytes": 24064
     },
     {
       "url": "/pwa/launch-828x1792.png",
@@ -369,8 +369,8 @@
       ],
       "orientation": "portrait",
       "media": "screen and (device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)",
-      "sha256": "9158e5e07ec563f6f8b224c8d616b6c6564cead274916a2dd711c6c3301ae388",
-      "bytes": 21110
+      "sha256": "b6699274f311cd419e98a8d7f575fb8e9dd5d131cfd96e1f7d5b6025fd743576",
+      "bytes": 15255
     },
     {
       "url": "/pwa/launch-1792x828.png",
@@ -384,8 +384,8 @@
       ],
       "orientation": "landscape",
       "media": "screen and (device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)",
-      "sha256": "9ac7fdafdf4629b0dedc86ba44c932654232437882abffcfa62a5656d940d9d3",
-      "bytes": 19584
+      "sha256": "5f12577ac33fa6ac8bda182822b82a7c7b33360b1e760a0f0a6b776b51a2d265",
+      "bytes": 13505
     },
     {
       "url": "/pwa/launch-1242x2688.png",
@@ -399,8 +399,8 @@
       ],
       "orientation": "portrait",
       "media": "screen and (device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)",
-      "sha256": "e11bef34add0cb42125a82d2c08e5748ad71b3cda57e0f8ef480e8c8ba91bf8d",
-      "bytes": 39965
+      "sha256": "927eecca33012cc4b54d7c9ac8c1a85d5d720449973ccc31fad12ca75b65ee9c",
+      "bytes": 29872
     },
     {
       "url": "/pwa/launch-2688x1242.png",
@@ -414,8 +414,8 @@
       ],
       "orientation": "landscape",
       "media": "screen and (device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)",
-      "sha256": "f2bf850876d4e9b6f292f20085426af6e49ed5c7fb6ee0ed78f8bbd24b261cfe",
-      "bytes": 37045
+      "sha256": "0a410957ac4819ef8bc1b7cb414d1c2aa291300acace80e86cd136e2a588c477",
+      "bytes": 26738
     },
     {
       "url": "/pwa/launch-1284x2778.png",
@@ -429,8 +429,8 @@
       ],
       "orientation": "portrait",
       "media": "screen and (device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)",
-      "sha256": "5ffa783fe2292dca851ebc7b65754a812981c2dcff36d51e55a8ec38170cd886",
-      "bytes": 40714
+      "sha256": "ec72397e3c40aa8557002dd0a1ac672992c0949f5c8a5bbed887e7166173060d",
+      "bytes": 30890
     },
     {
       "url": "/pwa/launch-2778x1284.png",
@@ -444,8 +444,8 @@
       ],
       "orientation": "landscape",
       "media": "screen and (device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)",
-      "sha256": "11a55de01aee4972741578f4cf55197794df563c5e46d9996089da89b237c2c7",
-      "bytes": 37947
+      "sha256": "b70c1b144c3cd13f0fc39c54f475d245730ee1e3431bda0cb0a71602632837c0",
+      "bytes": 28912
     },
     {
       "url": "/pwa/launch-1290x2796.png",
@@ -459,8 +459,8 @@
       ],
       "orientation": "portrait",
       "media": "screen and (device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)",
-      "sha256": "4d67bb2f55027976dc4268d7a383e6d18adde6298bb2bd91f91eb4c41027bcf5",
-      "bytes": 39309
+      "sha256": "49dd1c6bba136451824097e37a48e9717476b35f965f8db5c28b8a0c211a0dd0",
+      "bytes": 29505
     },
     {
       "url": "/pwa/launch-2796x1290.png",
@@ -474,8 +474,8 @@
       ],
       "orientation": "landscape",
       "media": "screen and (device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)",
-      "sha256": "17e6c0087d9f63440a14bde04f3f179bdfcd4efa6f7ea95377cb503f03504327",
-      "bytes": 38269
+      "sha256": "1104a4f98aa93ebc078f61707200cf8cdc3dc09b037e57a61aa8adba722eb70d",
+      "bytes": 30044
     },
     {
       "url": "/pwa/launch-1320x2868.png",
@@ -489,8 +489,8 @@
       ],
       "orientation": "portrait",
       "media": "screen and (device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)",
-      "sha256": "0a664ad7c8515a15518538094fbd92bbdf670f95b78ab832781e72df3a09c414",
-      "bytes": 41548
+      "sha256": "c75f178141ab00e6552940e165f1d386fd80ce8f83d6731145a80b95d3c992c2",
+      "bytes": 31908
     },
     {
       "url": "/pwa/launch-2868x1320.png",
@@ -504,8 +504,8 @@
       ],
       "orientation": "landscape",
       "media": "screen and (device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)",
-      "sha256": "d8343d78a052cf498bffcb36b04ea2e60e39e62e520baab5b0962e0781ecd946",
-      "bytes": 39037
+      "sha256": "5364178b2b3c7b8e6ca664c53227ef09f2eb1336dbf04c99b0bf88635ef9fec5",
+      "bytes": 30790
     },
     {
       "url": "/pwa/launch-1488x2266.png",
@@ -519,8 +519,8 @@
       ],
       "orientation": "portrait",
       "media": "screen and (device-width: 744px) and (device-height: 1133px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)",
-      "sha256": "79f057dc31d75b4684f9a3b45acf54fe564ffc7bd5dc845a3ba4e64872c53f03",
-      "bytes": 29861
+      "sha256": "297a81926c5b18f9a3504e313eced40007e18a3df6ac6fbff167f83c7adb4e59",
+      "bytes": 23615
     },
     {
       "url": "/pwa/launch-2266x1488.png",
@@ -534,8 +534,8 @@
       ],
       "orientation": "landscape",
       "media": "screen and (device-width: 744px) and (device-height: 1133px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)",
-      "sha256": "8d0a002090566f4403c09d44de77ef71923b24550c2b625a1701355ef76e9f3c",
-      "bytes": 28510
+      "sha256": "cf1580366e3c53b70b13219050cef94c4b977185de3f7179a1a581ede732afd4",
+      "bytes": 22414
     },
     {
       "url": "/pwa/launch-1536x2048.png",
@@ -549,8 +549,8 @@
       ],
       "orientation": "portrait",
       "media": "screen and (device-width: 768px) and (device-height: 1024px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)",
-      "sha256": "2309bff3635aeee84d57483544136611e7f51820e665cf68d59b4dba58f4539b",
-      "bytes": 28798
+      "sha256": "19f41a126028ee2905efc1739eed7957392dfa40b682d3275b986984a34d78ee",
+      "bytes": 22721
     },
     {
       "url": "/pwa/launch-2048x1536.png",
@@ -564,8 +564,8 @@
       ],
       "orientation": "landscape",
       "media": "screen and (device-width: 768px) and (device-height: 1024px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)",
-      "sha256": "998729de83e2f6ce1766e41c6e24b3347bf49423cda582dc9bd7a014161c4fa1",
-      "bytes": 27889
+      "sha256": "93e92362096e9ddb20804b7ade12262f0035130b67ffdfb2138010b8f0e24d47",
+      "bytes": 21801
     },
     {
       "url": "/pwa/launch-1620x2160.png",
@@ -579,8 +579,8 @@
       ],
       "orientation": "portrait",
       "media": "screen and (device-width: 810px) and (device-height: 1080px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)",
-      "sha256": "4cd52b6010a3d136138f19ed05693d3adb0f9b8064d19895b3125c625f785e64",
-      "bytes": 30118
+      "sha256": "f1e3935d78e9612e45ba50cdd96e147511c46cc99e30af7a5b3612c10cc5b1fe",
+      "bytes": 23925
     },
     {
       "url": "/pwa/launch-2160x1620.png",
@@ -594,8 +594,8 @@
       ],
       "orientation": "landscape",
       "media": "screen and (device-width: 810px) and (device-height: 1080px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)",
-      "sha256": "66d43592718d9f0aa6973a7c72410368f5d52c57a23f9a371520c4260d6f52f6",
-      "bytes": 29399
+      "sha256": "71ce27668e0445483dc1af657aa31eba1f68bfda26b663b2e9eaaf685e996c40",
+      "bytes": 23309
     },
     {
       "url": "/pwa/launch-1640x2360.png",
@@ -609,8 +609,8 @@
       ],
       "orientation": "portrait",
       "media": "screen and (device-width: 820px) and (device-height: 1180px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)",
-      "sha256": "2a75f8b11009620f5f278f0d5626373221930be63a9ed8ffbc097c258eaf6da9",
-      "bytes": 32317
+      "sha256": "461301c8aa66f8ba1fcd821f6f4b1cd6e891a63c67cb47b946647060731c9efd",
+      "bytes": 26329
     },
     {
       "url": "/pwa/launch-2360x1640.png",
@@ -624,8 +624,8 @@
       ],
       "orientation": "landscape",
       "media": "screen and (device-width: 820px) and (device-height: 1180px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)",
-      "sha256": "83a63eed5954379626c319e2ca060d718580827fa7de0c19cff62061b77b01af",
-      "bytes": 30989
+      "sha256": "8aabc7bfe379f3d3f7127f57783b11849e6352fc840d98519ff39a7c82a4763d",
+      "bytes": 25046
     },
     {
       "url": "/pwa/launch-1668x2224.png",
@@ -639,8 +639,8 @@
       ],
       "orientation": "portrait",
       "media": "screen and (device-width: 834px) and (device-height: 1112px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)",
-      "sha256": "048e20184b6f67e81087ffd807b725f5664491ef3c461ba32af911becfbb51a3",
-      "bytes": 31442
+      "sha256": "9b082cc1b0158337b2c6a89819c7a04dcb2f820948718efb97700a7987b211f9",
+      "bytes": 25437
     },
     {
       "url": "/pwa/launch-2224x1668.png",
@@ -654,8 +654,8 @@
       ],
       "orientation": "landscape",
       "media": "screen and (device-width: 834px) and (device-height: 1112px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)",
-      "sha256": "e7372c79b14aa9c9c80ae4027581ad7d85a2b5b63ed701213541747801286bd1",
-      "bytes": 30333
+      "sha256": "dec5d7a0b7e48dd2fa923f9fa42b8eca94eec6dad9be1d6766b6ac147f454d13",
+      "bytes": 24349
     },
     {
       "url": "/pwa/launch-1668x2388.png",
@@ -669,8 +669,8 @@
       ],
       "orientation": "portrait",
       "media": "screen and (device-width: 834px) and (device-height: 1194px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)",
-      "sha256": "0aa470e8e3018ac1e5e490ae6c6c39532523ebd3ebc8b794101981692495970d",
-      "bytes": 32817
+      "sha256": "8f2c52320b9285eac9f8e987931b62ded67543a800dca63e955425ebf16c0159",
+      "bytes": 26926
     },
     {
       "url": "/pwa/launch-2388x1668.png",
@@ -684,8 +684,8 @@
       ],
       "orientation": "landscape",
       "media": "screen and (device-width: 834px) and (device-height: 1194px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)",
-      "sha256": "878f0034937e3f37c2488bbe7dcfd6e35fb9275124a015a0c659a10ca1138856",
-      "bytes": 30810
+      "sha256": "38b566051f41bf9b7c5ed94b2d6c9a10582e44d1c2b2a147416d0c193200a464",
+      "bytes": 24839
     },
     {
       "url": "/pwa/launch-1668x2420.png",
@@ -699,8 +699,8 @@
       ],
       "orientation": "portrait",
       "media": "screen and (device-width: 834px) and (device-height: 1210px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)",
-      "sha256": "68027778f94085f9f78cbc04bfd9b626c79e9abc22d6c3713a3e609b105cbb57",
-      "bytes": 33095
+      "sha256": "422b8569dd92d769867b1a3a56f9449b1e45196fe46f744c4d00fb69ff9a0d0a",
+      "bytes": 27204
     },
     {
       "url": "/pwa/launch-2420x1668.png",
@@ -714,8 +714,8 @@
       ],
       "orientation": "landscape",
       "media": "screen and (device-width: 834px) and (device-height: 1210px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)",
-      "sha256": "006adca40cabe2fe73c3dd3330c1f35e36c2764abd97a271afbbb8ce1d1faf3c",
-      "bytes": 31688
+      "sha256": "edfc07b252d1e16ef4ede15520bfde73f907f3786a1fbfacdb8aba51fb4ba924",
+      "bytes": 25798
     },
     {
       "url": "/pwa/launch-2048x2732.png",
@@ -729,8 +729,8 @@
       ],
       "orientation": "portrait",
       "media": "screen and (device-width: 1024px) and (device-height: 1366px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)",
-      "sha256": "86ea415b691b99bb26b55163d5ecaa94dbf054180116a865c5997f0b2d012df7",
-      "bytes": 40261
+      "sha256": "bea2c82415658535544f5e2fd81f33f0c9ce2c12b26a5da3ee5d42f88d8330c7",
+      "bytes": 34182
     },
     {
       "url": "/pwa/launch-2732x2048.png",
@@ -744,8 +744,8 @@
       ],
       "orientation": "landscape",
       "media": "screen and (device-width: 1024px) and (device-height: 1366px) and (-webkit-device-pixel-ratio: 2) and (orientation: landscape)",
-      "sha256": "b408d8355f7fe56d1ebfbfec3042427c01a9713de25b2abd6653364b472920a4",
-      "bytes": 38510
+      "sha256": "77dc17939fcb1895e2a3587b76c7a78dfcc310bb16a7dc6e97d8a6ad4a5f34f7",
+      "bytes": 32461
     }
   ]
 }

@@ -21,7 +21,8 @@ import {
   type SubtitleDefaultDomain,
   type SubtitleDomainDefault,
 } from "@mediarr/database";
-import { planBazarrSubtitleDefaults } from "./bazarr-subtitle-defaults.js";
+import { planBazarrSubtitleDefaults, type SubtitleDefaultPayload } from "./bazarr-subtitle-defaults.js";
+import { loadBazarrAssignmentState, planBazarrItemAssignments } from "./bazarr-item-assignments.js";
 import type { DonorSnapshot } from "@mediarr/donor-migration";
 import {
   lockCustomFormats,
@@ -30,15 +31,17 @@ import {
 } from "@mediarr/release-engine";
 import type { ArrSnapshot } from "./arr.js";
 import { fillSeriesPolicy, sonarrSeriesType } from "./series-type.js";
-import { arrImportMinFreeBytes, arrRevisionPreference, summarizeArrConnections } from "./connect.js";
+import { ARR_CONNECTION_LIMIT, arrImportMinFreeBytes, arrRevisionPreference, summarizeArrConnections } from "./connect.js";
 import {
   mapCustomFormatSpecs,
   customFormatSemanticKey,
+  mapMusicNamingFormat,
   mapNamingFormat,
   mapProfileItems,
   mapQualityName,
   type ArrCfSpecification,
 } from "./mapping.js";
+import { lidarrTrackPosition, matchLidarrLibrary } from "./library-match.js";
 import type { MigrationPlan, PlanItem, PlanNote, SourceInfo } from "./types.js";
 
 /**
@@ -59,12 +62,18 @@ interface Existing {
   musicbrainzArtists: Set<string>;
   musicbrainzArtistsWithAlbums: Set<string>;
   authorNames: Set<string>;
+  /** lower-case work titles per lower-case author name, so a re-run adds only new books */
+  authorWorkTitles: Map<string, Set<string>>;
+  /** MusicBrainz release groups already in the library, so a re-run adds only new albums */
+  musicbrainzAlbums: Set<string>;
   profileNames: Set<string>;
   formatNames: Set<string>;
   formatDefinitions: Map<string, { spec: string; media_domains: string | null }>;
   indexerNames: Set<string>;
   /** Existing indexers by normalized endpoint address, to recognise one imported under another name. */
   indexerUrls: Map<string, string>;
+  /** Sites Mediarr already searches without Prowlarr, by site name. */
+  directIndexers: Set<string>;
   clientNames: Set<string>;
   tagLabels: Set<string>;
   /** external keys of list exclusions Mediarr already has */
@@ -115,11 +124,23 @@ async function loadExisting(db: Db): Promise<Existing> {
     .selectFrom("custom_formats")
     .select(["name", "spec", "media_domains"])
     .execute();
-  const indexers = await db.selectFrom("indexers").select(["name", "url"]).execute();
+  const indexers = await db.selectFrom("indexers").select(["name", "url", "protocol"]).execute();
   const clients = await db.selectFrom("download_clients").select("name").execute();
   const tags = await db.selectFrom("compat_tags").select("label").execute();
   const langProfiles = await db.selectFrom("language_profiles").select("name").execute();
   const authorRows = await db.selectFrom("authors").selectAll().execute();
+  const workRows = await db
+    .selectFrom("works")
+    .innerJoin("authors", "authors.identity_id", "works.author_identity_id")
+    .select(["authors.name as author", "works.title as title"])
+    .execute();
+  const authorWorkTitles = new Map<string, Set<string>>();
+  for (const row of workRows) {
+    const key = row.author.toLowerCase();
+    const set = authorWorkTitles.get(key) ?? new Set<string>();
+    set.add(row.title.toLowerCase());
+    authorWorkTitles.set(key, set);
+  }
   // artists that already carry albums — a re-run must not re-add them
   const artistsWithAlbums = await db
     .selectFrom("external_aliases")
@@ -165,11 +186,22 @@ async function loadExisting(db: Db): Promise<Existing> {
     ),
     musicbrainzArtistsWithAlbums: new Set(artistsWithAlbums.map((a) => a.value)),
     authorNames: new Set(authorRows.map((a) => a.name.toLowerCase())),
+    authorWorkTitles,
+    musicbrainzAlbums: new Set(
+      aliases
+        .filter((a) => a.provider === "musicbrainz" && a.namespace === "album")
+        .map((a) => a.value)
+    ),
     profileNames: new Set(profiles.map((p) => p.name)),
     formatNames: new Set(formats.map((f) => f.name)),
     formatDefinitions: new Map(formats.map((f) => [f.name, f])),
     indexerNames: new Set(indexers.map((i) => i.name)),
     indexerUrls: new Map(indexers.map((i) => [indexerEndpointKey(i.url), i.name])),
+    directIndexers: new Set(
+      indexers
+        .filter((i) => i.protocol === "definition" || !/\/\d+\/api$/.test(indexerEndpointKey(i.url)))
+        .map((i) => indexerSiteName(i.name))
+    ),
     clientNames: new Set(clients.map((c) => c.name)),
     tagLabels: new Set(tags.map((t) => t.label)),
     listExclusionKeys: new Set(listExclusions.flatMap((row) => (row.external_key ? [row.external_key] : []))),
@@ -706,7 +738,9 @@ export async function planFromArr(
   }
 
   // -- naming ----------------------------------------------------------------
-  if (snapshot.namingConfig) {
+  if (snapshot.namingConfig && snapshot.source.app === "lidarr") {
+    planLidarrNaming(snapshot.namingConfig, existing.namingTemplates, src, items, conflicts, unsupported);
+  } else if (snapshot.namingConfig) {
     const formats: { sourceKey: string; targetKey: string }[] =
       snapshot.source.app === "radarr"
         ? [
@@ -920,18 +954,32 @@ export async function planFromArr(
         "No local default delay profile exists. Initialize delay settings and preview the migration again.",
     });
   } else if (delay) {
+    const payload = {
+      preferredProtocol: str(delay.preferredProtocol) ?? "either",
+      usenetDelayMinutes: num(delay.usenetDelay) ?? 0,
+      torrentDelayMinutes: num(delay.torrentDelay) ?? 0,
+      bypassIfHighestQuality: delay.bypassIfHighestQuality === true,
+      expectedDelayProfile: existing.defaultDelayProfile ?? null,
+    };
+    const local = existing.defaultDelayProfile;
+    // The scheduled source sync plans this every run: when Mediarr already holds the donor's
+    // values, nothing changes, so it is no write and no reason for a pre-apply backup.
+    const unchanged =
+      local !== undefined &&
+      local.preferred_protocol ===
+        (["torrent", "usenet", "either"].includes(payload.preferredProtocol)
+          ? payload.preferredProtocol
+          : "either") &&
+      local.usenet_delay_minutes === payload.usenetDelayMinutes &&
+      local.torrent_delay_minutes === payload.torrentDelayMinutes &&
+      local.bypass_above_format_score === null &&
+      Number(local.bypass_if_highest_quality) === (payload.bypassIfHighestQuality ? 1 : 0);
     items.push({
       kind: "delay-profile",
       name: "default delay profile",
-      action: "merge",
+      action: unchanged ? "skip-exists" : "merge",
       provenance: `${src}: /delayprofile#${snapshot.delayProfiles.indexOf(delay) + 1}`,
-      payload: {
-        preferredProtocol: str(delay.preferredProtocol) ?? "either",
-        usenetDelayMinutes: num(delay.usenetDelay) ?? 0,
-        torrentDelayMinutes: num(delay.torrentDelay) ?? 0,
-        bypassIfHighestQuality: delay.bypassIfHighestQuality === true,
-        expectedDelayProfile: existing.defaultDelayProfile ?? null,
-      },
+      payload,
     });
   }
   items.push(...scopedDelayItems);
@@ -1055,11 +1103,15 @@ export async function planFromArr(
         });
         continue;
       }
+      // A site that was switched to searching directly must not come back through Prowlarr.
+      const direct = existing.directIndexers.has(indexerSiteName(name));
       items.push({
         kind: "indexer",
         name,
-        action: existing.indexerNames.has(name) ? "skip-exists" : "create",
-        detail: "proxied through Prowlarr's per-indexer Torznab endpoint",
+        action: direct || existing.indexerNames.has(name) ? "skip-exists" : "create",
+        detail: direct
+          ? "Mediarr already searches this site without Prowlarr"
+          : "proxied through Prowlarr's per-indexer Torznab endpoint",
         provenance: `${src}: /indexer#${id}`,
         payload: {
           name,
@@ -1097,7 +1149,10 @@ export async function planFromArr(
       items.push({
         kind: "indexer",
         name,
-        action: existing.indexerNames.has(name) ? "skip-exists" : "create",
+        action:
+          existing.indexerNames.has(name) || existing.directIndexers.has(indexerSiteName(name))
+            ? "skip-exists"
+            : "create",
         ...(hiddenKey
           ? { detail: "the source app hides this key: enter it on the indexer, or import Prowlarr to set it" }
           : ix.enableRss === false && ix.enableAutomaticSearch === false
@@ -1161,6 +1216,11 @@ export async function planFromArr(
           str(arrField(client.fields, "musicCategory")) ??
           str(arrField(client.fields, "bookCategory")) ??
           str(arrField(client.fields, "category")),
+        importedCategory:
+          str(arrField(client.fields, "movieImportedCategory")) ??
+          str(arrField(client.fields, "tvImportedCategory")) ??
+          str(arrField(client.fields, "musicImportedCategory")) ??
+          str(arrField(client.fields, "bookImportedCategory")),
         enabled: client.enable !== false,
         priority: num(client.priority) ?? 1,
       },
@@ -1338,27 +1398,39 @@ export async function planFromArr(
     });
   }
 
+  const library = await matchLidarrLibrary(db, snapshot);
   for (const artist of snapshot.artists) {
     const name = str(artist.artistName) ?? str(artist.name) ?? "unnamed";
     const mbId = str(artist.foreignArtistId);
     const sourceId = num(artist.id);
     // P1C: the artist's albums and tracks travel with it — an artist without its albums is not a
     // migrated library. Existing artists that have no albums yet are MERGED (albums added).
+    let trackCount = 0;
     const albums = (sourceId != null ? (snapshot.albumsByArtistId.get(sourceId) ?? []) : []).map(
       (album) => {
         const albumSourceId = num(album.id);
-        const tracks = (
-          albumSourceId != null ? (snapshot.tracksByAlbumId.get(albumSourceId) ?? []) : []
-        ).map((t) => ({
-          disc: num(t.mediumNumber) ?? 1,
-          track: num(t.absoluteTrackNumber) ?? Number.parseInt(str(t.trackNumber) ?? "0", 10) ?? 0,
-          title: str(t.title) ?? "",
-          recordingId: str(t.foreignRecordingId),
-          trackId: str(t.foreignTrackId),
-          durationSeconds:
-            num(t.duration) != null ? Math.round((num(t.duration) as number) / 1000) : null,
-          monitored: t.monitored !== false,
-        }));
+        const sourceTracks = albumSourceId != null ? (snapshot.tracksByAlbumId.get(albumSourceId) ?? []) : [];
+        trackCount += sourceTracks.length;
+        // An album the scan already holds travels with only what the import adds to it: the
+        // recording of a track it has, and the tracks it lacks.
+        const held = albumSourceId != null ? library.albums.get(albumSourceId) : undefined;
+        const tracks = sourceTracks.flatMap((t) => {
+          const trackSourceId = num(t.id);
+          const existingTrackId = held && trackSourceId != null ? held.tracks.get(trackSourceId) : undefined;
+          const recordingId = str(t.foreignRecordingId);
+          if (held && !(existingTrackId ? recordingId : trackSourceId != null && held.missing.has(trackSourceId)))
+            return [];
+          return [{
+            ...lidarrTrackPosition(t),
+            title: str(t.title) ?? "",
+            recordingId,
+            trackId: str(t.foreignTrackId),
+            durationSeconds:
+              num(t.duration) != null ? Math.round((num(t.duration) as number) / 1000) : null,
+            monitored: t.monitored !== false,
+            ...(existingTrackId ? { existingTrackId } : {}),
+          }];
+        });
         const releaseDate = str(album.releaseDate);
         const secondary = Array.isArray(album.secondaryTypes)
           ? album.secondaryTypes.map((entry: unknown) =>
@@ -1379,36 +1451,94 @@ export async function planFromArr(
             : "album") as "album" | "ep" | "single" | "compilation" | "live",
           monitored: album.monitored !== false,
           tracks,
+          ...(held ? { existingAlbumId: held.albumId, existingEditionId: held.editionId } : {}),
         };
       }
     );
-    const trackCount = albums.reduce((n, a) => n + a.tracks.length, 0);
     const known = !!mbId && existing.musicbrainzArtists.has(mbId);
+    const adopted = !known && sourceId != null ? library.artists.get(sourceId) : undefined;
+    if (!known && sourceId != null && library.unclear.has(sourceId)) {
+      conflicts.push({
+        area: "artist",
+        name,
+        reason: "An artist with this name is already in the library, but none of its files are the ones Lidarr lists. Link that artist to MusicBrainz on its page, then preview again.",
+      });
+      items.push({
+        kind: "artist",
+        name,
+        action: "skip-exists",
+        detail: "Not imported: review the artist with the same name first.",
+        provenance: `${src}: /artist "${name}"`,
+        payload: { name, musicbrainzId: mbId, monitored: artist.monitored !== false, albums: [] },
+      });
+      continue;
+    }
+    // A kept Lidarr keeps adding releases: merge the albums the library does not have yet.
+    const newAlbums = albums.filter(
+      (album) => album.musicbrainzId && !existing.musicbrainzAlbums.has(album.musicbrainzId)
+    );
     const action = known
       ? existing.musicbrainzArtistsWithAlbums.has(mbId)
-        ? "skip-exists"
+        ? newAlbums.length > 0
+          ? "merge"
+          : "skip-exists"
         : albums.length > 0
           ? "merge"
           : "skip-exists"
-      : "create";
+      : adopted
+        ? "merge"
+        : "create";
+    const heldAlbums = albums.filter((album) => album.existingAlbumId);
+    const addedTracks = heldAlbums.reduce(
+      (n, album) => n + album.tracks.filter((track) => !track.existingTrackId).length,
+      0
+    );
     items.push({
       kind: "artist",
       name,
       action,
-      detail: `${albums.length} albums, ${trackCount} tracks`,
+      ...(adopted ? { existingIdentityId: adopted.artistId } : {}),
+      detail: [
+        `${albums.length} albums, ${trackCount} tracks`,
+        ...(adopted ? [`linked to the artist in the library through ${adopted.sharedFiles} shared files`] : []),
+        ...(heldAlbums.length
+          ? [`${heldAlbums.length} albums are already in the library`, `${addedTracks} missing tracks are added to them`]
+          : []),
+      ].join("; "),
       provenance: `${src}: /artist "${name}" (+${albums.length} albums)`,
       payload: { name, musicbrainzId: mbId, monitored: artist.monitored !== false, albums },
     });
   }
 
+  if (snapshot.source.app === "lidarr") planLidarrFollows(snapshot, src, items, unsupported);
+
   for (const author of snapshot.authors) {
     const name = str(author.authorName) ?? str(author.name) ?? "unnamed";
+    const authorId = num(author.id);
+    const books = (authorId != null ? (snapshot.booksByAuthorId?.get(authorId) ?? []) : []).map((book) => {
+      const releaseDate = str(book.releaseDate);
+      return {
+        title: str(book.title) ?? "untitled",
+        goodreadsId: str(book.foreignBookId),
+        year: releaseDate ? Number.parseInt(releaseDate.slice(0, 4), 10) || null : null,
+        seriesName: str(book.seriesTitle),
+        monitored: book.monitored !== false,
+      };
+    });
+    const knownTitles = existing.authorWorkTitles.get(name.toLowerCase());
+    const newBooks = books.filter((book) => !knownTitles?.has(book.title.toLowerCase()));
+    const action = !existing.authorNames.has(name.toLowerCase())
+      ? "create"
+      : newBooks.length > 0
+        ? "merge"
+        : "skip-exists";
     items.push({
       kind: "author",
       name,
-      action: existing.authorNames.has(name.toLowerCase()) ? "skip-exists" : "create",
-      provenance: `${src}: /author "${name}"`,
-      payload: { name, monitored: author.monitored !== false },
+      action,
+      ...(books.length ? { detail: `${books.length} books` } : {}),
+      provenance: `${src}: /author "${name}"${books.length ? ` (+${books.length} books)` : ""}`,
+      payload: { name, monitored: author.monitored !== false, books },
     });
   }
 
@@ -1447,17 +1577,45 @@ export async function planFromArr(
   // Bazarr assigns a profile per series/movie. Per domain the most-used profile becomes a
   // proposed Mediarr domain default (after its language-profile item, so apply finds it); ties,
   // unmappable profiles and existing different defaults are conflicts, the rest counted notes.
+  // With the per-item list, every item off its domain default keeps its profile as a per-item
+  // assignment (slice 6, owner decision 2026-12-16).
   if (snapshot.source.app === "bazarr") {
+    const languageProfileItems = items.filter((item) => item.kind === "language-profile");
+    const perItem = Array.isArray(snapshot.languageProfileItems)
+      ? snapshot.languageProfileItems
+      : null;
     const defaults = planBazarrSubtitleDefaults({
       usage: snapshot.languageProfileUsage,
       bazarrProfiles: snapshot.languageProfiles,
-      languageProfileItems: items.filter((item) => item.kind === "language-profile"),
+      languageProfileItems,
       existingDefaults: existing.subtitleDefaults,
       provenance: src,
+      perItem: perItem !== null && snapshot.languageProfileUsage !== null,
     });
     items.push(...defaults.items);
     unsupported.push(...defaults.unsupported);
     conflicts.push(...defaults.conflicts);
+    if (perItem && snapshot.languageProfileUsage !== null) {
+      const defaultName = (domain: SubtitleDefaultDomain): string | null => {
+        const planned = defaults.items.find(
+          (item) => (item.payload as SubtitleDefaultPayload).domain === domain
+        );
+        if (planned) return (planned.payload as SubtitleDefaultPayload).profileName;
+        const current = existing.subtitleDefaults[domain];
+        return current.state === "set" ? current.profileName : null;
+      };
+      const assignments = planBazarrItemAssignments({
+        items: perItem,
+        bazarrProfiles: snapshot.languageProfiles,
+        languageProfileItems,
+        domainDefaults: { movie: defaultName("movie"), series: defaultName("series") },
+        state: await loadBazarrAssignmentState(db),
+        provenance: src,
+      });
+      items.push(...assignments.items);
+      unsupported.push(...assignments.unsupported);
+      conflicts.push(...assignments.conflicts);
+    }
   }
 
   if (assignments.some((a) => !boundKeys.has(a.source.key)))
@@ -1476,7 +1634,9 @@ export async function planFromArr(
     unsupported,
     conflicts,
     ...(options ? { options } : {}),
-    ...(Array.isArray(snapshot.notifications) && !options?.arrPolicyRepair
+    ...(Array.isArray(snapshot.notifications) && snapshot.notifications.length <= ARR_CONNECTION_LIMIT &&
+      snapshot.notifications.every(row => typeof row?.implementation === "string" && row.implementation.trim()) &&
+      !options?.arrPolicyRepair
       ? { connections: summarizeArrConnections(snapshot.notifications) } : {}),
     ...(arrImportMinFreeBytes(snapshot.mediaManagement) !== null && !options?.arrPolicyRepair
       ? { importMinFreeBytes: arrImportMinFreeBytes(snapshot.mediaManagement)! } : {}),
@@ -1780,6 +1940,11 @@ export function isHiddenSecret(value: string | null | undefined): boolean {
   return typeof value === "string" && /^\*{3,}$/.test(value.trim());
 }
 
+/** The site an indexer searches: Prowlarr adds " (Prowlarr)" to the names it hands to the *arr apps. */
+export function indexerSiteName(name: string): string {
+  return name.replace(/\s*\(prowlarr\)\s*$/i, "").trim().toLowerCase();
+}
+
 /** One indexer endpoint, compared without case in scheme and host and without trailing slashes. */
 export function indexerEndpointKey(url: string): string {
   const trimmed = url.trim().replace(/\/+$/, "");
@@ -1819,4 +1984,151 @@ function delayProfileProblem(profile: Record<string, unknown>): string | null {
   if ([profile.torrentDelay, profile.usenetDelay].some((value) => typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 10080))
     return "Both donor delays must be whole numbers from 0 to 10080 minutes; invalid or missing values are not imported.";
   return null;
+}
+
+/**
+ * Lidarr keeps the album folder inside its track format ("{Album Title} ({Release Year})/…").
+ * Mediarr splits it into an album folder and a track file template; both halves must map, or
+ * neither is written. Lidarr's colon setting is not carried: Mediarr has no music colon setting,
+ * and writing it to the episode key would rename TV files.
+ */
+function planLidarrNaming(
+  config: Record<string, unknown>,
+  existingTemplates: Map<string, string>,
+  src: string,
+  items: PlanItem[],
+  conflicts: PlanNote[],
+  unsupported: PlanNote[]
+): void {
+  const push = (targetKey: string, template: string, sourceKey: string, substitutions: string[]) => {
+    const existingTemplate = existingTemplates.get(targetKey);
+    if (existingTemplate !== undefined && existingTemplate !== template)
+      conflicts.push({ area: "naming", name: targetKey, reason: "The existing Mediarr template differs and will be kept." });
+    items.push({
+      kind: "naming",
+      name: targetKey,
+      action: existingTemplate === undefined ? "create" : "skip-exists",
+      ...(substitutions.length > 0 ? { detail: substitutions.join("; ") } : {}),
+      provenance: `${src}: /config/naming#${sourceKey}`,
+      payload: { settings: { [targetKey]: template } },
+    });
+  };
+  const reject = (name: string, reason: string) => unsupported.push({ area: "naming", name, reason });
+
+  const artistFormat = str(config.artistFolderFormat);
+  if (artistFormat) {
+    const mapped = mapMusicNamingFormat(artistFormat);
+    if (artistFormat.includes("/")) reject("artistFolderFormat", "the artist folder spans several folders — Mediarr default kept");
+    else if (!mapped.template)
+      reject("artistFolderFormat", `unmapped tokens ${mapped.unsupported.join(", ")} — Mediarr default kept`);
+    else push("naming.artistFolder", mapped.template, "artistFolderFormat", mapped.substitutions);
+  }
+
+  const trackFormat = str(config.standardTrackFormat);
+  if (trackFormat) {
+    const parts = trackFormat.split("/");
+    const album = parts.length === 2 ? mapMusicNamingFormat(parts[0]!) : null;
+    const track = parts.length === 2 ? mapMusicNamingFormat(parts[1]!) : null;
+    if (!album || !track)
+      reject(
+        "standardTrackFormat",
+        "Mediarr always files tracks in one album folder (album/track); this format has a different shape — Mediarr defaults kept"
+      );
+    else if (!album.template || !track.template)
+      reject(
+        "standardTrackFormat",
+        `unmapped tokens ${[...album.unsupported, ...track.unsupported].join(", ")} — Mediarr defaults kept`
+      );
+    else if (!/\{Track(:0+)?\}/.test(track.template))
+      reject("standardTrackFormat", "the track file name has no track number — Mediarr defaults kept");
+    else {
+      push("naming.albumFolder", album.template, "standardTrackFormat", album.substitutions);
+      push("naming.trackFile", track.template, "standardTrackFormat", track.substitutions);
+    }
+  }
+
+  // Lidarr's multi-disc format is album/[disc folder/]track; Mediarr keeps the album folder from
+  // the standard format and takes the rest as its multi-disc template.
+  const multiDisc = str(config.multiDiscTrackFormat);
+  if (multiDisc && multiDisc !== trackFormat) {
+    const parts = multiDisc.split("/");
+    const standardAlbum = trackFormat ? trackFormat.split("/")[0] : null;
+    const rest = parts.length === 2 || parts.length === 3 ? parts.slice(1) : null;
+    const mapped = rest?.map((part) => mapMusicNamingFormat(part)) ?? null;
+    if (!rest || !mapped || parts[0] !== standardAlbum)
+      reject(
+        "multiDiscTrackFormat",
+        "the multi-disc format must use the same album folder as the standard track format, with at most one disc folder — Mediarr uses the track file format for albums with several discs"
+      );
+    else if (mapped.some((part) => !part.template))
+      reject(
+        "multiDiscTrackFormat",
+        `unmapped tokens ${mapped.flatMap((part) => part.unsupported).join(", ")} — Mediarr uses the track file format for albums with several discs`
+      );
+    else if (!/\{Track(:0+)?\}/.test(mapped[mapped.length - 1]!.template!))
+      reject("multiDiscTrackFormat", "the track file name has no track number — Mediarr uses the track file format");
+    else
+      push(
+        "naming.multiDiscTrackFile",
+        mapped.map((part) => part.template).join("/"),
+        "multiDiscTrackFormat",
+        mapped.flatMap((part) => part.substitutions)
+      );
+  }
+
+  if (config.colonReplacementFormat !== undefined && config.colonReplacementFormat !== null)
+    reject(
+      "colonReplacementFormat",
+      "Mediarr has no separate colon setting for music; music names replace a colon with \" - \""
+    );
+}
+
+const LIDARR_PRIMARY = new Set(["Album", "EP", "Single", "Broadcast", "Other"]);
+const LIDARR_SECONDARY = new Set([
+  "Compilation", "Soundtrack", "Spokenword", "Interview", "Audiobook", "Audio drama",
+  "Live", "Remix", "DJ-mix", "Mixtape/Street", "Demo", "Field recording",
+]);
+
+/**
+ * Lidarr "Monitor new items: all" → Mediarr follows the artist; the metadata profile those
+ * artists use → which release types a follow adds. Lidarr's release-status filter has no Mediarr
+ * equivalent (MusicBrainz groups have no status) and is reported, not guessed.
+ */
+function planLidarrFollows(snapshot: ArrSnapshot, src: string, items: PlanItem[], unsupported: PlanNote[]): void {
+  const followed = snapshot.artists.filter((artist) => str(artist.monitorNewItems)?.toLowerCase() === "all" && artist.monitored !== false);
+  const mbids = [...new Set(followed.map((artist) => str(artist.foreignArtistId)?.toLowerCase()).filter((id): id is string => !!id && /^[0-9a-f-]{36}$/.test(id)))];
+  if (mbids.length === 0) return;
+  const counts = new Map<number, number>();
+  for (const artist of followed) {
+    const id = Number(artist.metadataProfileId);
+    if (Number.isInteger(id)) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  const [profileId] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0] ?? [];
+  if (counts.size > 1)
+    unsupported.push({ area: "music", name: "metadataProfile", reason: "followed artists use different metadata profiles; Mediarr has one policy, so the most used profile is carried" });
+  const profile = (snapshot.metadataProfiles ?? []).find((row) => Number(row.id) === profileId);
+  let types: { primary: string[]; secondary: string[] } | null = null;
+  if (profile) {
+    const allowedNames = (key: string, field: string) =>
+      (Array.isArray(profile[key]) ? (profile[key] as Record<string, unknown>[]) : [])
+        .filter((entry) => entry.allowed === true)
+        .map((entry) => str((entry[field] as Record<string, unknown> | undefined)?.name))
+        .filter((name): name is string => !!name);
+    const primary = allowedNames("primaryAlbumTypes", "albumType").filter((name) => LIDARR_PRIMARY.has(name));
+    const secondary = allowedNames("secondaryAlbumTypes", "albumType").filter((name) => LIDARR_SECONDARY.has(name));
+    types = { primary, secondary };
+    const statuses = allowedNames("releaseStatuses", "releaseStatus");
+    if (statuses.length > 0 && !(statuses.length === 1 && statuses[0] === "Official"))
+      unsupported.push({ area: "music", name: "releaseStatuses", reason: `Lidarr also allows ${statuses.join(", ")} releases; Mediarr follows release groups, which have no status` });
+  } else {
+    unsupported.push({ area: "music", name: "metadataProfile", reason: "the metadata profile could not be read; Mediarr's default types (albums and EPs, studio only) apply" });
+  }
+  items.push({
+    kind: "music-follow",
+    name: "Monitor new albums",
+    action: "create",
+    detail: `${mbids.length} artist(s)${types ? `; types: ${[...types.primary, ...types.secondary].join(", ") || "none"}` : ""}`,
+    provenance: `${src}: /artist monitorNewItems=all${profile ? `, /metadataprofile "${str(profile.name) ?? profileId}"` : ""}`,
+    payload: { artistMbids: mbids, ...(types ? { types } : {}) },
+  });
 }

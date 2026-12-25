@@ -39,8 +39,9 @@ describe("Sonarr review inside the saved report", () => {
     const html = render(true);
     expect(html).toContain("Source from this report: http://sonarr.local:8989");
     expect(html).toContain('aria-label="Review action for ' + path + '"');
-    expect(html).toContain(missingPath);
-    expect(html).not.toContain('aria-label="Review action for ' + missingPath + '"');
+    // A file Sonarr assigns nowhere can only be settled as it is or taken off its episode.
+    const unassigned = html.split('aria-label="Review action for ' + missingPath + '"')[1]!.split("</select>")[0]!;
+    expect([...unassigned.matchAll(/<option value="([^"]*)"/g)].map((option) => option[1])).toEqual(["", "accept", "detach"]);
     expect(html).toMatch(/<button[^>]*disabled[^>]*>[^<]*Preview provider review/);
     expect(html).not.toContain('type="password" name="radarr-key"');
   });

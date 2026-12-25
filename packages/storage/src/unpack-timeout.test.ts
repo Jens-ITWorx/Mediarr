@@ -22,7 +22,7 @@ beforeEach(() => {
       stdout: new EventEmitter(),
       stderr: new EventEmitter(),
       kill: vi.fn(() => {
-        queueMicrotask(() => child.emit("exit", null));
+        queueMicrotask(() => child.emit("close", null));
         return true;
       }),
     });

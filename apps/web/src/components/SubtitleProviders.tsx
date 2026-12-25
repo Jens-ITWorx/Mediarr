@@ -1,4 +1,5 @@
 import { cookieExpiryState, dateTimeLocalToIso } from "../lib/cookie-expiry.js";
+import { providerAccountPatch } from "../lib/subtitle-provider-account.js";
 import { movePriority, priorityOrder } from "../lib/indexer-admin.js";
 import { DirtyFormActions } from "./DirtyFormActions.js";
 import { useState } from "react";
@@ -69,6 +70,8 @@ interface Provider {
   usage: ProviderUsage;
   defaultPriority: number;
   defaultBaseUrl?: string;
+  /** the provider also takes an optional account (OpenSubtitles login) */
+  optionalAccount?: boolean;
   configured: boolean;
   enabled: boolean;
   priority: number;
@@ -81,6 +84,8 @@ interface Provider {
 }
 interface ProviderAccess {
   proxy: { url?: string | null; authConfigured?: boolean; configured?: boolean } | null;
+  /** only whether an account is stored; the username and password are never returned */
+  account?: { configured: boolean };
   cookie: {
     configured: boolean;
     updatedAt?: string | null;
@@ -157,6 +162,7 @@ function Cap({ on, children }: { on: boolean; children: string }) {
 interface SaveRequest {
   clearKey?: boolean;
   clearProxy?: boolean;
+  clearAccount?: boolean;
   clearCookie?: boolean;
   clearExpiry?: boolean;
 }
@@ -193,6 +199,8 @@ function ProviderSettings({ provider }: { provider: Provider }) {
   const [proxyUrl, setProxyUrl] = useState(storedProxy);
   const [proxyUser, setProxyUser] = useState("");
   const [proxyPassword, setProxyPassword] = useState("");
+  const [accountUser, setAccountUser] = useState("");
+  const [accountPassword, setAccountPassword] = useState("");
   const [cookie, setCookie] = useState("");
   const [expiry, setExpiry] = useState("");
   const expiryIso = dateTimeLocalToIso(expiry);
@@ -217,6 +225,8 @@ function ProviderSettings({ provider }: { provider: Provider }) {
                   },
                 }
               : {}),
+          // the account is write-only: sent when typed, null when removed, otherwise kept
+          ...providerAccountPatch(accountUser, accountPassword, request.clearAccount === true),
           ...(request.clearCookie
             ? { cookie: "" }
             : cookie.trim()
@@ -237,6 +247,8 @@ function ProviderSettings({ provider }: { provider: Provider }) {
       setExpiry("");
       setProxyUser("");
       setProxyPassword("");
+      setAccountUser("");
+      setAccountPassword("");
       if (request.clearProxy) setProxyUrl("");
       void qc.invalidateQueries({ queryKey: ["subtitles", "providers"] });
     },
@@ -252,6 +264,7 @@ function ProviderSettings({ provider }: { provider: Provider }) {
   const needsKey = provider.auth === "api-key";
   const cookieState = provider.access?.cookie;
   const proxyState = provider.access?.proxy;
+  const accountState = provider.access?.account;
   return (
     <details className="mt-2 text-xs">
       <summary className="cursor-pointer text-accent">{t("subtitleProviders.configure", { label: provider.label })}</summary>
@@ -287,6 +300,43 @@ function ProviderSettings({ provider }: { provider: Provider }) {
             </label>
           )}
         </div>
+
+        {provider.optionalAccount && (
+          <fieldset className="flex flex-col gap-2 rounded-control border border-rule-strong p-2">
+            <legend className="px-1 text-ink-2">{t("subtitleProviders.accountOptional")}</legend>
+            <p className="text-ink-3">{t("subtitleProviders.accountHint", { label: provider.label })}</p>
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="flex flex-col gap-1">
+                {accountState?.configured ? t("subtitleProviders.replaceAccountUsername") : t("subtitleProviders.accountUsername")}
+                <TextInput
+                  autoComplete="off"
+                  value={accountUser}
+                  onChange={(event) => setAccountUser(event.target.value)}
+                />
+              </label>
+              <label className="flex flex-col gap-1">{t("subtitleProviders.accountPassword")}<SecretInput
+                  autoComplete="new-password"
+                  value={accountPassword}
+                  onChange={(event) => setAccountPassword(event.target.value)}
+                />
+              </label>
+              {accountState?.configured && (
+                <Button
+                  type="button"
+                  disabled={save.isPending}
+                  onClick={() => save.mutate({ clearAccount: true })}
+                >{t("subtitleProviders.removeAccount")}</Button>
+              )}
+            </div>
+            <p className="text-ink-2">
+              {accountState?.configured ? (
+                <StateChip tone="success">{t("subtitleProviders.accountConfigured")}</StateChip>
+              ) : (
+                <StateChip tone="neutral">{t("subtitleProviders.noAccount")}</StateChip>
+              )}
+            </p>
+          </fieldset>
+        )}
 
         <fieldset className="flex flex-col gap-2 rounded-control border border-rule-strong p-2">
           <legend className="px-1 text-ink-2">{t("subtitleProviders.proxyOptional")}</legend>
@@ -386,7 +436,7 @@ function ProviderSettings({ provider }: { provider: Provider }) {
         </fieldset>
 
         <div className="flex flex-wrap items-center gap-3">
-          <DirtyFormActions dirty={enabled !== provider.enabled || priority !== String(provider.priority) || proxyUrl !== storedProxy || !!apiKey || !!cookie || !!expiry || !!proxyUser || !!proxyPassword} busy={save.isPending} label={provider.label} onCancel={() => { setEnabled(provider.enabled); setPriority(String(provider.priority)); setProxyUrl(storedProxy); setApiKey(""); setCookie(""); setExpiry(""); setProxyUser(""); setProxyPassword(""); save.reset(); }} className="flex flex-wrap gap-2"><Button type="submit" disabled={!validPriority || save.isPending}>
+          <DirtyFormActions dirty={enabled !== provider.enabled || priority !== String(provider.priority) || proxyUrl !== storedProxy || !!apiKey || !!cookie || !!expiry || !!proxyUser || !!proxyPassword || !!accountUser || !!accountPassword} busy={save.isPending} label={provider.label} onCancel={() => { setEnabled(provider.enabled); setPriority(String(provider.priority)); setProxyUrl(storedProxy); setApiKey(""); setCookie(""); setExpiry(""); setProxyUser(""); setProxyPassword(""); setAccountUser(""); setAccountPassword(""); save.reset(); }} className="flex flex-wrap gap-2"><Button type="submit" disabled={!validPriority || save.isPending}>
             {save.isPending ? t("subtitleProviders.saving") : t("subtitleProviders.saveProvider")}
           </Button></DirtyFormActions>
           {needsKey && provider.credentialPresent && (

@@ -220,7 +220,7 @@ function SeriesLibraryPage({ scope, role }: { scope: readonly [string, boolean];
           </div>
         </div>
         {showAdvanced && (
-          <div className="mb-3 rounded-panel border border-rule bg-raised/40 p-3">
+          <div className="mb-3 border-t border-rule py-4">
             <VideoLibraryFilters key={JSON.stringify([...scope, role, effective])} path="/series" search={effective} scope={scope} role={role} onLabel={rememberFacetLabel} openFamilies={openFacets} onOpenFamilies={setOpenFacets} busy={list.query.isRefetching || list.query.isPlaceholderData || list.query.isPending} unavailable={list.query.isError} onChange={setSearch} />
           </div>
         )}

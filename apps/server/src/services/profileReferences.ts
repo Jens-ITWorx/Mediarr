@@ -106,6 +106,9 @@ const PLAN_KINDS = new Set([
   "release-restriction",
   "naming",
   "language-profile",
+  "subtitle-default",
+  "subtitle-assignment",
+  "music-follow",
 ]);
 
 async function migrationReferences(

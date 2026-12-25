@@ -10,7 +10,7 @@ export interface NormalizedText {
 }
 
 export function normalizeToUtf8(input: Uint8Array): NormalizedText {
-  const buf = Buffer.from(input);
+  const buf = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
 
   if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
     return { text: buf.subarray(3).toString("utf8"), detected: "utf-8-bom" };
@@ -37,24 +37,13 @@ export function normalizeToUtf8(input: Uint8Array): NormalizedText {
       return { text: swapBytes(buf).toString("utf16le"), detected: "utf-16be" };
   }
 
-  if (isValidUtf8(buf)) return { text: buf.toString("utf8"), detected: "utf-8" };
-  return { text: new TextDecoder("windows-1252").decode(buf), detected: "windows-1252" };
+  try {
+    return { text: new TextDecoder("utf-8", { fatal: true }).decode(buf), detected: "utf-8" };
+  } catch {
+    return { text: new TextDecoder("windows-1252").decode(buf), detected: "windows-1252" };
+  }
 }
 
 function swapBytes(buf: Buffer): Buffer {
-  const out = Buffer.alloc(buf.length - (buf.length % 2));
-  for (let i = 0; i + 1 < buf.length; i += 2) {
-    out[i] = buf[i + 1]!;
-    out[i + 1] = buf[i]!;
-  }
-  return out;
-}
-
-function isValidUtf8(buf: Buffer): boolean {
-  try {
-    new TextDecoder("utf-8", { fatal: true }).decode(buf);
-    return true;
-  } catch {
-    return false;
-  }
+  return Buffer.from(buf.subarray(0, buf.length - (buf.length % 2))).swap16();
 }

@@ -32,6 +32,18 @@ export interface MovieReconstructionSelection {
   candidateId: string;
   representationProfileId: string;
   slotKey: string;
+  /**
+   * Library import (owner decision 2026-12-16): the operator confirmed this TMDB movie for a folder
+   * without an NFO. When set, the identity comes from TMDB instead of a local NFO.
+   */
+  tmdbId?: string;
+}
+
+/** What TMDB says about a confirmed movie id; looked up before any write fence is taken. */
+export interface MovieTmdbIdentity {
+  title: string;
+  year: number | null;
+  imdbId: string | null;
 }
 
 export interface MovieReconstructionAlias {
@@ -53,9 +65,9 @@ export interface MovieReconstructionPreview {
     rootFolderId: string;
     qualityProfileId: string | null;
   };
-  source: { rootId: string; relativePath: string; nfoRelativePath: string };
+  source: { rootId: string; relativePath: string; nfoRelativePath: string | null };
   mediaSha256: string;
-  nfoSha256: string;
+  nfoSha256: string | null;
   previewToken: string;
   mediaBytesMutated: false;
 }
@@ -66,22 +78,22 @@ export interface MovieReconstructionResult {
   selection: MovieReconstructionPreview["selection"];
   source: MovieReconstructionPreview["source"];
   mediaSha256: string;
-  nfoSha256: string;
+  nfoSha256: string | null;
   mediaBytesMutated: false;
 }
 
 interface LiveEvidence {
   root: RegisteredRoot;
   mediaPath: string;
-  nfoRelativePath: string;
+  nfoRelativePath: string | null;
   mediaIdentity: StatIdentity;
-  nfoIdentity: StatIdentity;
+  nfoIdentity: StatIdentity | null;
   existingFileAssetIds: string[];
   identity: MovieReconstructionPreview["identity"];
   slot: RepresentationSlot;
   rootFolderId: string;
   mediaSha256: string;
-  nfoSha256: string;
+  nfoSha256: string | null;
 }
 
 export class MovieReconstructionError extends Error {
@@ -97,12 +109,39 @@ export class MovieReconstructionService {
   constructor(
     private readonly db: Db,
     private readonly roots: () => RegisteredRoot[],
-    private readonly databaseDriver: "sqlite" | "postgres" = "sqlite"
+    private readonly databaseDriver: "sqlite" | "postgres" = "sqlite",
+    private readonly tmdbMovie?: (tmdbId: string) => Promise<MovieTmdbIdentity>
   ) {}
 
   async preview(input: MovieReconstructionSelection): Promise<MovieReconstructionPreview> {
-    const evidence = await this.#evidence(input);
+    const confirmed = await this.#confirmedTmdbIdentity(input);
+    const evidence = await this.#evidence(input, false, this.db, confirmed);
     return this.#publicPreview(input, evidence);
+  }
+
+  /** The TMDB identity the operator confirmed, or null when the local NFO is the authority. */
+  async #confirmedTmdbIdentity(
+    input: MovieReconstructionSelection
+  ): Promise<MovieReconstructionPreview["identity"] | null> {
+    if (input.tmdbId === undefined) return null;
+    if (!/^[1-9][0-9]{0,15}$/.test(input.tmdbId))
+      throw new MovieReconstructionError("Choose a valid TMDB movie.");
+    if (!this.tmdbMovie)
+      throw new MovieReconstructionError("TMDB lookup is not available for library import.");
+    const found = await this.tmdbMovie(input.tmdbId).catch((error: unknown) => {
+      if (error instanceof MovieReconstructionError) throw error;
+      throw new MovieReconstructionError("TMDB could not confirm this movie right now; try again.");
+    });
+    const title = found.title.trim();
+    if (!title || found.year === null || !Number.isSafeInteger(found.year))
+      throw new MovieReconstructionError(
+        "TMDB has no title and release year for this movie, so it cannot be matched safely."
+      );
+    const aliases: MovieReconstructionAlias[] = [
+      { provider: "tmdb", namespace: "movie", value: input.tmdbId },
+    ];
+    if (found.imdbId) aliases.push({ provider: "imdb", namespace: "movie", value: found.imdbId });
+    return { title, year: found.year, aliases: aliases.sort(compareAliases) };
   }
 
   async apply(
@@ -112,6 +151,8 @@ export class MovieReconstructionService {
       correlationId?: string | null;
     }
   ): Promise<MovieReconstructionResult> {
+    // TMDB is read before the writer fence: no network call happens inside the transaction.
+    const confirmed = await this.#confirmedTmdbIdentity(input);
     return this.#serializeWriter(async () => {
       const execute = async (db: Db): Promise<MovieReconstructionResult> => {
         const transaction = db.transaction();
@@ -133,7 +174,7 @@ export class MovieReconstructionService {
 
           // Re-read the directory, NFO, object identities and complete hashes only after the writer
           // fence is held. The reviewed token therefore fences exactly the evidence being committed.
-          const evidence = await this.#evidence(input, true, trx);
+          const evidence = await this.#evidence(input, true, trx, confirmed);
           const reviewed = this.#publicPreview(input, evidence);
           if (reviewed.previewToken !== input.previewToken)
             throw new MovieReconstructionError(
@@ -159,7 +200,9 @@ export class MovieReconstructionService {
             const prior = await this.#idempotentResult(trx, reviewed, evidence, aliasRows);
             if (prior) return prior;
             throw new MovieReconstructionError(
-              "An authoritative NFO provider identity is already registered to different evidence."
+              confirmed
+                ? "This TMDB movie is already in the library; bind the file to it instead."
+                : "An authoritative NFO provider identity is already registered to different evidence."
             );
           }
           if (evidence.existingFileAssetIds.length > 0)
@@ -289,7 +332,8 @@ export class MovieReconstructionService {
             mediaSha256: reviewed.mediaSha256,
             nfoSha256: reviewed.nfoSha256,
             mediaEvidence: identityFence(evidence.mediaIdentity),
-            nfoEvidence: identityFence(evidence.nfoIdentity),
+            nfoEvidence: evidence.nfoIdentity ? identityFence(evidence.nfoIdentity) : null,
+            identitySource: confirmed ? "tmdb" : "nfo",
             mediaBytesMutated: false,
           };
           await trx
@@ -328,7 +372,8 @@ export class MovieReconstructionService {
   async #evidence(
     input: MovieReconstructionSelection,
     allowExistingAliases = false,
-    db: Db = this.db
+    db: Db = this.db,
+    confirmed: MovieReconstructionPreview["identity"] | null = null
   ): Promise<LiveEvidence> {
     const root = this.roots().find(
       (candidate) =>
@@ -387,31 +432,41 @@ export class MovieReconstructionService {
       throw new MovieReconstructionError(
         "Reconstruction requires exactly one video in the candidate directory."
       );
-    const nfoNames = directoryEntries
-      .filter((entry) => path.extname(entry.name).toLowerCase() === ".nfo")
-      .map((entry) => entry.name);
-    if (nfoNames.length !== 1)
-      throw new MovieReconstructionError(
-        "Reconstruction requires exactly one authoritative NFO in the candidate directory."
-      );
-    const expectedNames = new Set([
-      "movie.nfo",
-      `${path.basename(contained.realPath, path.extname(contained.realPath))}.nfo`.toLowerCase(),
-    ]);
-    if (!expectedNames.has(nfoNames[0]!.toLowerCase()))
-      throw new MovieReconstructionError(
-        "The authoritative NFO must be movie.nfo or share the video's basename."
-      );
+    let nfoContained: Awaited<ReturnType<typeof containPath>> | null = null;
+    let nfoIdentity: StatIdentity | null = null;
+    let nfoText: { sha256: string } | null = null;
+    let identity: MovieReconstructionPreview["identity"];
+    if (confirmed) {
+      // Library import: the operator confirmed a TMDB movie; a local NFO is neither needed nor read.
+      identity = confirmed;
+    } else {
+      const nfoNames = directoryEntries
+        .filter((entry) => path.extname(entry.name).toLowerCase() === ".nfo")
+        .map((entry) => entry.name);
+      if (nfoNames.length !== 1)
+        throw new MovieReconstructionError(
+          "Reconstruction requires exactly one authoritative NFO in the candidate directory."
+        );
+      const expectedNames = new Set([
+        "movie.nfo",
+        `${path.basename(contained.realPath, path.extname(contained.realPath))}.nfo`.toLowerCase(),
+      ]);
+      if (!expectedNames.has(nfoNames[0]!.toLowerCase()))
+        throw new MovieReconstructionError(
+          "The authoritative NFO must be movie.nfo or share the video's basename."
+        );
 
-    const nfoPath = path.join(path.dirname(contained.realPath), nfoNames[0]!);
-    const nfoContained = await containPath(nfoPath, [root]).catch(() => null);
-    if (!nfoContained || nfoContained.root.id !== root.id)
-      throw new MovieReconstructionError("NFO containment changed; rescan the root.");
-    const nfoIdentity = await regularFileIdentity(nfoContained.realPath, "Movie NFO");
-    if (nfoIdentity.sizeBytes > MAX_NFO_BYTES)
-      throw new MovieReconstructionError("Movie NFO exceeds the 256 KiB safety limit.");
-    const nfoSnapshot = await boundedNfoSnapshot(nfoContained.realPath, nfoIdentity);
-    const identity = parseMovieNfo(nfoSnapshot.text);
+      const nfoPath = path.join(path.dirname(contained.realPath), nfoNames[0]!);
+      nfoContained = await containPath(nfoPath, [root]).catch(() => null);
+      if (!nfoContained || nfoContained.root.id !== root.id)
+        throw new MovieReconstructionError("NFO containment changed; rescan the root.");
+      nfoIdentity = await regularFileIdentity(nfoContained.realPath, "Movie NFO");
+      if (nfoIdentity.sizeBytes > MAX_NFO_BYTES)
+        throw new MovieReconstructionError("Movie NFO exceeds the 256 KiB safety limit.");
+      const nfoSnapshot = await boundedNfoSnapshot(nfoContained.realPath, nfoIdentity);
+      identity = parseMovieNfo(nfoSnapshot.text);
+      nfoText = nfoSnapshot;
+    }
 
     const profile = await new RepresentationProfileRepository(db).get(
       input.representationProfileId
@@ -477,7 +532,9 @@ export class MovieReconstructionService {
         .execute();
       if (!allowExistingAliases && existing.length > 0)
         throw new MovieReconstructionError(
-          "An authoritative NFO provider identity is already registered; use normal recovery."
+          confirmed
+            ? "This TMDB movie is already in the library; bind the file to it instead."
+            : "An authoritative NFO provider identity is already registered; use normal recovery."
         );
     }
 
@@ -491,9 +548,12 @@ export class MovieReconstructionService {
     });
     const [confirmedMedia, confirmedNfo] = await Promise.all([
       regularFileIdentity(contained.realPath, "Movie source"),
-      regularFileIdentity(nfoContained.realPath, "Movie NFO"),
+      nfoContained ? regularFileIdentity(nfoContained.realPath, "Movie NFO") : null,
     ]);
-    if (!sameIdentity(mediaIdentity, confirmedMedia) || !sameIdentity(nfoIdentity, confirmedNfo))
+    if (
+      !sameIdentity(mediaIdentity, confirmedMedia) ||
+      (nfoIdentity && (!confirmedNfo || !sameIdentity(nfoIdentity, confirmedNfo)))
+    )
       throw new MovieReconstructionError(
         "Movie or NFO evidence changed while hashing; retry preview."
       );
@@ -501,7 +561,7 @@ export class MovieReconstructionService {
     return {
       root,
       mediaPath: contained.realPath,
-      nfoRelativePath: normalizeRelative(nfoContained.relativePath),
+      nfoRelativePath: nfoContained ? normalizeRelative(nfoContained.relativePath) : null,
       mediaIdentity,
       nfoIdentity,
       existingFileAssetIds,
@@ -509,7 +569,7 @@ export class MovieReconstructionService {
       slot,
       rootFolderId: rootFolder.id,
       mediaSha256: mediaSnapshot.sha256,
-      nfoSha256: nfoSnapshot.sha256,
+      nfoSha256: nfoText?.sha256 ?? null,
     };
   }
 
@@ -529,7 +589,9 @@ export class MovieReconstructionService {
       nfoRelativePath: evidence.nfoRelativePath,
       identity: evidence.identity,
       media: { sha256: evidence.mediaSha256, ...identityFence(evidence.mediaIdentity) },
-      nfo: { sha256: evidence.nfoSha256, ...identityFence(evidence.nfoIdentity) },
+      nfo: evidence.nfoIdentity
+        ? { sha256: evidence.nfoSha256, ...identityFence(evidence.nfoIdentity) }
+        : null,
     };
     const previewToken = createHash("sha256").update(JSON.stringify(fenced)).digest("base64url");
     return {
@@ -595,7 +657,10 @@ export class MovieReconstructionService {
         !sameJson(payload.selection, reviewed.selection) ||
         !sameJson(payload.source, reviewed.source) ||
         !sameJson(payload.mediaEvidence, identityFence(evidence.mediaIdentity)) ||
-        !sameJson(payload.nfoEvidence, identityFence(evidence.nfoIdentity))
+        !sameJson(
+          payload.nfoEvidence,
+          evidence.nfoIdentity ? identityFence(evidence.nfoIdentity) : null
+        )
       )
         return null;
     } catch {

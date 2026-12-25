@@ -57,6 +57,19 @@ export function mergeSettings(
   );
 }
 
+/**
+ * An explicit `null` in UI-posted settings removes that stored setting (e.g. clearing an optional
+ * field such as a download client's imported category); omitted keys stay as stored.
+ */
+export function withoutClearedSettings(
+  merged: Record<string, unknown>,
+  incoming: Record<string, unknown>
+): Record<string, unknown> {
+  const next = { ...merged };
+  for (const [key, value] of Object.entries(incoming)) if (value === null) delete next[key];
+  return next;
+}
+
 /** Encrypt a single dedicated secret column (e.g. download_clients.password); null/empty pass through. */
 export function sealColumn(value: string | null, cipher: SecretBox | undefined): string | null {
   if (!cipher || value === null || value === "") return value;

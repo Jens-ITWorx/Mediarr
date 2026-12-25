@@ -67,6 +67,8 @@ export const JOB_EFFECTS: Record<string, EffectClass> = {
   "updates.auto-check": "EXTERNAL_MUTATION",
   // Pushes the active bandwidth window's speed limits into download clients.
   "clients.bandwidth": "EXTERNAL_MUTATION",
+  // pushes each open seed contract's ratio/seed-time goal into its torrent client (never removes)
+  "downloads.seed-handoff": "EXTERNAL_MUTATION",
   "download-clients.speed-mode": "EXTERNAL_MUTATION",
   // FE010: reads media-server live sessions and records the verdict in Mediarr's own settings; the
   // lower limit itself is pushed only by clients.bandwidth above, through EXTERNAL_MUTATION.
@@ -87,6 +89,8 @@ export const JOB_EFFECTS: Record<string, EffectClass> = {
   // OM095 (owner decision 2026-11-11): opt-in public box-art lookup at thumbnails.libretro.com,
   // cached in Mediarr's own metadata like library.enrich; a no-op until the operator enables it.
   "games.libretro-boxart": "EXTERNAL_READ",
+  // asks an optional RomM server to rescan the platform folders Mediarr just registered games in
+  "romm.scan": "EXTERNAL_MUTATION",
   // FE092: reads the linked Trakt account's watch history into Mediarr's own table (presentation)
   "trakt.watched-sync": "EXTERNAL_READ",
   // FE094: writes the collection to Trakt; an external mutation, so DENY_ALL/Observe refuses it
@@ -98,6 +102,9 @@ export const JOB_EFFECTS: Record<string, EffectClass> = {
   "collections.acquire-series": "ACQUISITION",
   "music.resolve-tracks": "EXTERNAL_READ",
   "music.catalog-page": "EXTERNAL_READ",
+  // Lidarr "monitor new items": the sweep starts catalog scans; adopt adds monitored albums.
+  "music.follow-sweep": "EXTERNAL_READ",
+  "music.follow-adopt": "DB_MUTATE",
   // Explicit metadata proposals require current write authority; Observe can inspect existing ones.
   "music.metadata-review": "DB_MUTATE",
   "music.add-verify": "DB_MUTATE",
@@ -121,6 +128,9 @@ export const JOB_EFFECTS: Record<string, EffectClass> = {
   "music.title-copy-recover": "DB_MUTATE",
   "music.title-copy-retire": "DB_MUTATE",
   "series.sync-episodes": "EXTERNAL_READ",
+  // Series library import: preview reads and hashes files; apply registers approved files in place
+  // (metadata only, no media byte moves). Its registration step re-authorizes workbench.video.register.
+  "library.import-series-folder": "DB_MUTATE",
   "series.refresh-sweep": "EXTERNAL_READ",
   // FE007: widens a trial series' monitoring through the reviewed reapply once season 1 was watched
   "series.trial-follow": "DB_MUTATE",
@@ -136,8 +146,14 @@ export const JOB_EFFECTS: Record<string, EffectClass> = {
   // Observe/DENY_ALL — where an operator must be able to prove Mediarr sees the same files as the
   // donors before any cutover. Preview mode persists only the report.
   "library.reconcile-donor-files": "EXTERNAL_READ",
+  // Owner decision 2026-12-16: the kept-source sync reads opted-in donors and repeats only the
+  // reviewed configuration import, whose recovery snapshot (migration.arr.backup) and apply
+  // (migration.arr.apply) are authorized inside the handler exactly like the Migration Center route.
+  "migration.source-sync": "EXTERNAL_READ",
   // Registered-root file inspection and internal identity links only; no source writes or acquisition.
   "library.scan-existing": "EXTERNAL_READ",
+  // Queues that same scan again for every folder it already registered files in.
+  "library.scan-sweep": "EXTERNAL_READ",
   // P0E download-client observation: connection test + job LIST for every enabled client, recorded
   // as Mediarr-side health/queue truth. It never adds, pauses, removes or re-labels anything on the
   // client, so like the other observation jobs it stays available under Observe/DENY_ALL — Shadow
@@ -161,6 +177,8 @@ export const JOB_EFFECTS: Record<string, EffectClass> = {
   "periodicals.archive-retention": "DB_MUTATE",
   "download-clients.vpn-observe": "EXTERNAL_READ",
   "subtitles.sweep": "FILESYSTEM_WRITE",
+  // import-triggered search for the files one import placed (same effect as the sweep)
+  "subtitles.search-files": "FILESYSTEM_WRITE",
   "subtitles.place": "FILESYSTEM_WRITE",
   "subtitles.sync": "FILESYSTEM_WRITE",
   "subtitles.extract": "FILESYSTEM_WRITE",
@@ -176,6 +194,7 @@ export const JOB_EFFECTS: Record<string, EffectClass> = {
   "backup.create": "MAINTENANCE",
   // db-mutating maintenance/analysis (blocked under DENY_ALL)
   "comics.library-scan": "DB_MUTATE",
+  "comics.adopt": "DB_MUTATE",
   "ownership.reconcile": "DB_MUTATE",
   // S13: bounded orphan walk; reads the filesystem and the ownership graph, stores only its job result
   "ownership.orphans": "READ",
@@ -187,6 +206,10 @@ export const JOB_EFFECTS: Record<string, EffectClass> = {
   "series.scene-mappings": "DB_MUTATE",
   // re-searches wanted adult items (TODO 258); inert while the adult domain is disabled
   "adult.search-wanted": "ACQUISITION",
+  // Lidarr parity: the music wanted sweep queues album rounds; each round searches indexers, grabs
+  // through the acquisition pipeline or hands over to Soulseek (all re-authorized inside)
+  "music.wanted-sweep": "ACQUISITION",
+  "music.album-acquire": "ACQUISITION",
   // reads Plex/Jellyfin/Emby played state and records it as local retention evidence
   "mediaserver.play-state": "DB_MUTATE",
   // subscribes/unsubscribes at the public WebSub hub

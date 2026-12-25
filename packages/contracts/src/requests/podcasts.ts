@@ -15,6 +15,11 @@ export const postPodcastsByIdEpisodesByEpisodeIdSkipBodySchema = z.object({
   skip: z.boolean().default(true),
 });
 
+/** Publish one downloaded episode to an Audiobookshelf podcast library. */
+export const postPodcastsByIdEpisodesByEpisodeIdPublishBodySchema = z.object({
+  integrationId: z.string().min(1).max(200),
+});
+
 export const putTranscriptionSettingsBodySchema = z.object({
   // credentials never live in the URL (an optional key comes from WHISPER_API_KEY)
   endpoint: z

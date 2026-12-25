@@ -3,7 +3,7 @@ import type { LanguageProfilesTable } from "./types.js";
 
 /**
  * ST072 — per-domain default subtitle language profile. The ONE resolution order every subtitle
- * reader uses: slot `subtitleProfileId` → domain default → the first language profile
+ * reader uses: per-item assignment → slot `subtitleProfileId` → domain default → the first language profile
  * (`created_at`, `id`). A domain default that points at a deleted profile or holds a malformed
  * value is reported as invalid and is never silently replaced by the first profile.
  */
@@ -22,7 +22,7 @@ export type SubtitleDomainDefault =
   | { state: "invalid"; profileId: string | null; reason: "profile-missing" | "malformed" };
 
 export type SubtitleProfileResolution =
-  | { source: "slot" | "domain" | "first"; profileId: string }
+  | { source: "item" | "slot" | "domain" | "first"; profileId: string }
   /** The domain default is unreadable or points at a deleted profile: callers report it, never replace it. */
   | { source: "domain-invalid"; profileId: string | null }
   | { source: "none"; profileId: null };
@@ -69,15 +69,55 @@ export async function readSubtitleDomainDefaults(
   return Object.fromEntries(entries) as Record<SubtitleDefaultDomain, SubtitleDomainDefault>;
 }
 
+/** Who set a per-item assignment. Only "bazarr" rows follow a kept Bazarr source. */
+export const SUBTITLE_ASSIGNMENT_SOURCE_BAZARR = "bazarr";
+
+/** `movie:<identity>` or `series:<identity>`; an episode uses its series' ref. */
+export const subtitleAssignmentRef = (domain: SubtitleDefaultDomain, identityId: string): string =>
+  `${domain}:${identityId}`;
+
+export interface SubtitleProfileAssignment {
+  resourceRef: string;
+  profileId: string;
+  source: string;
+}
+
 /**
- * Resolves which language profile applies. `slotProfileId` is returned as-is (the caller already
- * owns the slot policy and decides what a missing slot profile means); `domain` may be null when
- * the item's domain is unknown, which skips straight to the first-profile fallback.
+ * The per-item assignment of one movie or series, only when its profile still exists. A row
+ * naming a deleted profile is ignored, so the item continues down the shared order.
+ */
+export async function readSubtitleProfileAssignment(
+  db: Db,
+  resourceRef: string
+): Promise<SubtitleProfileAssignment | null> {
+  const row = await db
+    .selectFrom("subtitle_profile_assignments as a")
+    .innerJoin("language_profiles as p", "p.id", "a.language_profile_id")
+    .select(["a.resource_ref", "a.language_profile_id", "a.source"])
+    .where("a.resource_ref", "=", resourceRef)
+    .executeTakeFirst();
+  return row ? { resourceRef: row.resource_ref, profileId: row.language_profile_id, source: row.source } : null;
+}
+
+/**
+ * Resolves which language profile applies: item assignment → slot → domain default → first.
+ * `resourceRef` (`movie:<id>` / `series:<id>`, the series for an episode) selects the per-item
+ * assignment. `slotProfileId` is returned as-is (the caller already owns the slot policy and
+ * decides what a missing slot profile means); `domain` may be null when the item's domain is
+ * unknown, which skips straight to the first-profile fallback.
  */
 export async function resolveSubtitleProfileId(
   db: Db,
-  input: { domain?: SubtitleDefaultDomain | null; slotProfileId?: string | null }
+  input: {
+    domain?: SubtitleDefaultDomain | null;
+    slotProfileId?: string | null;
+    resourceRef?: string | null;
+  }
 ): Promise<SubtitleProfileResolution> {
+  if (input.resourceRef) {
+    const assigned = await readSubtitleProfileAssignment(db, input.resourceRef);
+    if (assigned) return { source: "item", profileId: assigned.profileId };
+  }
   if (input.slotProfileId) return { source: "slot", profileId: input.slotProfileId };
   if (input.domain) {
     const configured = await readSubtitleDomainDefault(db, input.domain);

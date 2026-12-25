@@ -5,6 +5,7 @@ import { AppError, ErrorCode } from "@mediarr/contracts";
 import { nowIso, type Db } from "@mediarr/database";
 import path from "node:path";
 import { listBackups, readRestorability, verifyBackup } from "./backup.js";
+import { hideAdultRef, hidePrivateCorrelation, hidePrivateIncident } from "./adultScope.js";
 import { readCutoverClientPaths, type CutoverPathValidator } from "./cutoverClientPaths.js";
 import { assessDownloadQueueEvidence, isFreshEvidence, readDownloadQueueEvidence } from "./downloadReadiness.js";
 export { isFreshEvidence } from "./downloadReadiness.js";
@@ -22,6 +23,7 @@ import {
   requiresFileReconciliation,
 } from "./migrationSourceEvidence.js";
 import { sourceReadiness } from "./migrationSourceReadiness.js";
+import { captureLibraryProof, connectionsCondition, type LibraryProbe } from "./cutoverConnections.js";
 export {
   applyResultSucceeded,
   CONFIGURATION_EVIDENCE_MAX_AGE_MS,
@@ -83,13 +85,39 @@ function conflict(message: ConstructorParameters<typeof AppError>[1]): never {
   throw new AppError(ErrorCode.CONFLICT, message, 409);
 }
 
+/**
+ * An empty client inventory cannot prove whether an uncertain dispatch reached the client.
+ * The durable grab and the operator's incident are independent: resolving the notification
+ * does not settle a grab, and a later client verdict does not acknowledge the notification.
+ * Shared cutover screens expose only counts within the ordinary library privacy boundary.
+ */
+export async function readCutoverDownloadIncidents(db: Db) {
+  const incidents = await db
+    .selectFrom("attention_incidents")
+    .select((eb) => eb.fn.countAll().as("total"))
+    .where("kind", "=", "download-reconciliation")
+    .where("severity", "=", "critical")
+    .where("state", "in", ["open", "snoozed"])
+    .where(hidePrivateIncident("attention_incidents.privacy_scope"))
+    .executeTakeFirstOrThrow();
+  const grabs = await db
+    .selectFrom("grabs")
+    .select((eb) => eb.fn.countAll().as("total"))
+    .where("status", "in", ["dispatch_unknown", "reconciliation_required"])
+    .where(hideAdultRef("grabs.resource_ref"))
+    .where(hidePrivateCorrelation("grabs.correlation_id"))
+    .executeTakeFirstOrThrow();
+  return { criticalIncidents: Number(incidents.total), unreconciledGrabs: Number(grabs.total) };
+}
+
 /** Control plane only: never touches donor settings, downloads, media files or import journals. */
 export class MigrationTakeoverService {
   constructor(
     private readonly db: Db,
     private readonly config?: Pick<AppConfig, "dataDir" | "database"> &
       Partial<Pick<AppConfig, "mediaRoots">>,
-    private readonly validateClientPaths?: CutoverPathValidator
+    private readonly validateClientPaths?: CutoverPathValidator,
+    private readonly probe?: LibraryProbe
   ) {}
 
   async evidenceChoices() {
@@ -218,7 +246,8 @@ export class MigrationTakeoverService {
     target: TakeoverMode,
     evidence: TakeoverEvidence,
     state: TakeoverState,
-    reviewedPaths?: CutoverPathProof
+    reviewedPaths?: CutoverPathProof,
+    probe: LibraryProbe | undefined = this.probe
   ): Promise<{ blockers: string[]; evidenceHash: string; scope?: MigrationScope; paths?: CutoverPathProof }> {
     const blockers: string[] = [];
     if (evidence.scope?.newMovie !== undefined && target !== "partial")
@@ -351,6 +380,12 @@ export class MigrationTakeoverService {
           );
       // The visible checklist and the committing transition read the same donor review.
       const readiness = await sourceReadiness(this.db);
+      const connections = await connectionsCondition(this.db, readiness.apps, Date.now(), probe);
+      if (connections.status === "unknown")
+        blockers.push("Refresh donor configuration imports to check media server updates before Full takeover");
+      if (connections.status === "fail")
+        blockers.push("Configure and test the matching media server integrations before Full takeover");
+      records.push(connections);
       if (readiness.truncated)
         blockers.push("The donor readiness inventory is incomplete");
       for (const { app, instances } of readiness.apps) {
@@ -359,6 +394,10 @@ export class MigrationTakeoverService {
           if (instance.openConflicts.length > 0)
             blockers.push(`Review ${instance.openConflicts.length} open migration conflict(s) for ${source}`);
           for (const blocker of instance.blockers) {
+            if (blocker.code === "mylar_issues_incomplete")
+              blockers.push(`Reconcile ${blocker.count} incomplete comic series for ${source}`);
+            if (blocker.code === "mylar_files_missing")
+              blockers.push(`Check ${blocker.count} Mylar downloads without a current comic file for ${source}`);
             if (blocker.code === "prowlarr_reconcile_missing")
               blockers.push(`Run a fresh Prowlarr reconciliation after the latest apply for ${source}`);
             if (blocker.code === "prowlarr_indexers_missing")
@@ -374,6 +413,12 @@ export class MigrationTakeoverService {
           });
         }
       }
+      // Recheck both ledgers inside the committing transaction, independently of client health.
+      const incidents = await readCutoverDownloadIncidents(this.db);
+      if (incidents.criticalIncidents)
+        blockers.push(`Review and resolve critical download incidents in Attention before Full takeover (${incidents.criticalIncidents})`);
+      if (incidents.unreconciledGrabs)
+        blockers.push(`Check unreconciled downloads against the client before Full takeover (${incidents.unreconciledGrabs})`);
       const { clients, observed } = await readDownloadQueueEvidence(this.db);
       if (clients.length === 0)
         blockers.push("At least one enabled, freshly observed download client is required");
@@ -448,11 +493,12 @@ export class MigrationTakeoverService {
       conflict(applicationMessage("apiMessage.takeover_preview_is_changed_stale_8462ed05d2"));
     const state = await this.state();
     if (state.version !== expectedVersion) conflict(applicationMessage("apiMessage.takeover_state_changed_preview_again_f590f1f59e"));
-    const checked = await this.check(preview.target, preview.evidence, state);
+    const proof = this.probe ? captureLibraryProof(this.probe) : undefined;
+    const checked = await this.check(preview.target, preview.evidence, state, undefined, proof?.check);
     if (checked.blockers.length) conflict(checked.blockers.join("; "));
     if (checked.evidenceHash !== preview.evidenceHash)
       conflict(applicationMessage("apiMessage.takeover_evidence_changed_since_preview_dc9a8a9ba4"));
-    return this.commit(preview.target, expectedVersion, reportId, correlationId, preview, checked.paths);
+    return this.commit(preview.target, expectedVersion, reportId, correlationId, preview, checked.paths, proof?.replay);
   }
 
   async rollback(expectedVersion: number, correlationId: string): Promise<TakeoverState> {
@@ -465,7 +511,8 @@ export class MigrationTakeoverService {
     previewReportId: string | null,
     correlationId: string,
     preview?: Preview,
-    paths?: CutoverPathProof
+    paths?: CutoverPathProof,
+    replay?: LibraryProbe
   ): Promise<TakeoverState> {
     const transaction = this.db.transaction();
     // PostgreSQL uses a serializable snapshot; SQLite's write transaction fails rather than
@@ -490,7 +537,8 @@ export class MigrationTakeoverService {
           target,
           preview.evidence,
           currentState,
-          paths
+          paths,
+          replay
         );
         if (checked.blockers.length) conflict(checked.blockers.join("; "));
         if (checked.evidenceHash !== preview.evidenceHash)
@@ -534,6 +582,8 @@ export class MigrationTakeoverService {
             oc.column("key").doUpdateSet({ value: value!, updated_at: updatedAt })
           )
           .execute();
+      // Owner decision 2026-12-16: full takeover ends the source sync and forgets every kept key.
+      if (target === "full") await trx.deleteFrom("source_links").execute();
       await trx
         .insertInto("migration_reports")
         .values({

@@ -3,6 +3,7 @@ import path from "node:path";
 import { lstat, realpath } from "node:fs/promises";
 import type { Db } from "@mediarr/database";
 import { AppError, ErrorCode } from "@mediarr/contracts";
+import { nativeMusic } from "@mediarr/storage/native-media";
 import { sourceContentSnapshot } from "@mediarr/storage";
 import type { RegisteredRoot } from "@mediarr/workbench";
 import { adultEnabled, adultNotFound } from "./adultScope.js";
@@ -189,6 +190,12 @@ export async function scanMusicDuplicates(
     }
     report.checked++;
     await progress?.(report.checked);
+  }
+  signal?.throwIfAborted();
+  const native = nativeMusic(report.candidates);
+  if (native) {
+    report.groups = native;
+    return report;
   }
   const buckets = new Map<string, MusicDedupCandidate[]>();
   for (const candidate of report.candidates) {

@@ -102,7 +102,7 @@ export function ProfileBulkAssign({ profileId, profileName, disabled }: { profil
   });
 
   return (
-    <details className="mt-4 rounded-panel border border-rule bg-raised p-3 text-ui" onToggle={(event) => setOpen((event.target as HTMLDetailsElement).open)}>
+    <details className="mt-4 border-t border-rule py-4 text-ui" onToggle={(event) => setOpen((event.target as HTMLDetailsElement).open)}>
       <summary className="flex min-h-11 cursor-pointer items-center font-medium text-ink-2 md:min-h-0">{t("st017.title", { name: profileName })}</summary>
       <p className="mt-1 text-meta text-ink-3">{t("st017.description")}</p>
       <fieldset disabled={disabled || run.isPending} className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">

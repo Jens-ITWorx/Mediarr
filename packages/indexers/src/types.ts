@@ -32,11 +32,13 @@ export interface IndexerQuery {
   categories?: number[];
   offset?: number;
   limit?: number;
+  /** Raw comic issue identifier ("66", "1.5", "Annual 1"); only issue-aware sources use it. */
+  issue?: string;
 }
 
 export interface RawRelease {
   /** Declared transport from indexer configuration/definition; absent legacy feed JSON is unknown. */
-  protocol?: "torrent" | "usenet" | "unknown";
+  protocol?: "torrent" | "usenet" | "direct" | "unknown";
   indexerId: string;
   indexerName: string;
   title: string;
@@ -55,11 +57,12 @@ export interface RawRelease {
   attributes?: Record<string, string[]>;
 }
 
-export type ReleaseProtocol = "torrent" | "usenet" | "unknown";
+/** "direct": a web page Mediarr's own built-in downloader fetches (e.g. GetComics). */
+export type ReleaseProtocol = "torrent" | "usenet" | "direct" | "unknown";
 
 /** Never infer transport from a magnet, hash, seed count, URL, or persisted legacy shape. */
 export function releaseProtocol(release: RawRelease): ReleaseProtocol {
-  return release.protocol === "torrent" || release.protocol === "usenet"
+  return release.protocol === "torrent" || release.protocol === "usenet" || release.protocol === "direct"
     ? release.protocol
     : "unknown";
 }
@@ -78,7 +81,15 @@ export class IndexerRequestError extends Error {
   }
 }
 
+/** What a release link turned out to be at grab time. */
+export type ResolvedDownload = { content: Uint8Array } | { magnetUrl: string } | { rejected: string };
+
 export interface IndexerClient {
   fetchCapabilities(signal?: AbortSignal): Promise<IndexerCapabilities>;
   search(query: IndexerQuery, signal?: AbortSignal): Promise<RawRelease[]>;
+  /**
+   * Opens one release link the way this site needs it: with the login session, or through the
+   * release's own page. Absent when a plain request to the link is enough.
+   */
+  resolveDownload?(url: string, signal?: AbortSignal): Promise<ResolvedDownload>;
 }

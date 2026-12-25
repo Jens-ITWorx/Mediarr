@@ -1023,14 +1023,28 @@ for (const dialect of await testDialects())
         const f = await fixture(db);
         const sidecar = f.source.replace(/\.mkv$/, ".en.srt");
         writeFileSync(sidecar, "1\n00:00:00,000 --> 00:00:01,000\nProof\n");
+        // Every known companion travels with the film: subtitles in other formats and flags, the
+        // NFO and the film's own Kodi artwork. A file Mediarr does not know stays where it is,
+        // listed in the review, never dropped.
+        const companions = [".nl.forced.srt", ".en.sdh.ass", ".nfo", "-thumb.jpg", "-fanart.png"].map(
+          (suffix) => f.source.replace(/\.mkv$/, suffix)
+        );
+        const unknown = f.source.replace(/\.mkv$/, ".edl");
+        writeFileSync(unknown, "0 10 0");
+        for (const companion of companions) writeFileSync(companion, `companion ${companion}`);
         const { review, planId } = await prepareMove(f);
-        expect(review.files).toHaveLength(2);
+        expect(review.files).toHaveLength(2 + companions.length);
         expect(await f.service.execute(planId)).toEqual({ planId, status: "completed" });
         expect(existsSync(f.source)).toBe(false);
         expect(existsSync(sidecar)).toBe(false);
+        for (const companion of companions) expect(existsSync(companion)).toBe(false);
+        for (const moved of review.files.slice(1))
+          expect(existsSync(moved.targetPath), moved.targetPath).toBe(true);
+        expect(readFileSync(unknown, "utf8")).toBe("0 10 0");
         const target = review.files[0]!.targetPath;
         expect(readFileSync(target, "utf8")).toBe("synthetic root move bytes");
-        expect(readFileSync(review.files[1]!.targetPath, "utf8")).toContain("Proof");
+        const subtitle = review.files.find((file) => file.targetPath.endsWith(".en.srt"))!;
+        expect(readFileSync(subtitle.targetPath, "utf8")).toContain("Proof");
         expect((await statIdentity(target)).inode).toBe(f.identity.inode);
         const file = await db
           .selectFrom("file_assets")

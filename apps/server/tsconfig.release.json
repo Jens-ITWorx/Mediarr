@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.build.json",
+  "compilerOptions": {
+    "sourceMap": false
+  },
+  "include": ["src", "../../packages/*/src"],
+  "exclude": ["**/*.test.ts", "../../packages/**/*.test.ts", "../../packages/**/__fixtures__/**", "../../packages/**/*.mts"]
+}

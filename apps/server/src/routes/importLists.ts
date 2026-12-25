@@ -18,8 +18,14 @@ import {
   postImportListsBodySchema_b9c9,
   putImportListsByIdBodySchema,
 } from "@mediarr/contracts/requests/importLists";
-import { lockQualityProfileReferences, nowIso, type Db } from "@mediarr/database";
-import { ListPreviewService, ListSyncEngine, TombstoneService, letterboxdWatchlistProfile } from "@mediarr/metadata";
+import { lockQualityProfileReferences, nowIso, sql, type Db } from "@mediarr/database";
+import {
+  ListPreviewService,
+  ListSyncEngine,
+  TombstoneService,
+  letterboxdWatchlistProfile,
+  listRoutingProblem,
+} from "@mediarr/metadata";
 import { BlockedTargetError, HttpRequestError } from "@mediarr/networking";
 import type { FastifyInstance } from "fastify";
 import { randomUUID } from "node:crypto";
@@ -28,6 +34,7 @@ import { requireAdmin } from "../plugins/auth.js";
 import { isAdultRef, mentionsAdultText, privacyScope } from "../services/adultScope.js";
 import type { Runtime } from "../services/runtime.js";
 import { latestImportListOutcomes } from "../services/importListOutcomes.js";
+import { validateBookProfileAssignment } from "../services/policy.js";
 import {
   LIST_REMOVAL_CHOICES,
   listRemovedItems,
@@ -54,6 +61,22 @@ function validatePublicListSource(kind: string, domain: string, url: unknown): v
   }
   try { letterboxdWatchlistProfile(url); }
   catch { throw new AppError(ErrorCode.VALIDATION_FAILED, "Use an unfiltered https://letterboxd.com/member/watchlist/ URL", 400); }
+}
+
+/** A list may only point at a folder and profile that its new titles can really be given. */
+async function assertListRouting(
+  db: Db,
+  domain: string,
+  targetRoot: string | null | undefined,
+  qualityProfileId: string | null | undefined
+): Promise<void> {
+  const problem = await listRoutingProblem(db, {
+    domain,
+    target_root: targetRoot ?? null,
+    quality_profile_id: qualityProfileId ?? null,
+  });
+  if (problem) throw new AppError(ErrorCode.CONFLICT, problem, 409);
+  if (domain === "book" && qualityProfileId) await validateBookProfileAssignment(db, qualityProfileId);
 }
 
 export function registerImportListRoutes(app: FastifyInstance, db: Db, runtime: Runtime): void {
@@ -164,6 +187,7 @@ export function registerImportListRoutes(app: FastifyInstance, db: Db, runtime: 
         );
       }
       validatePublicListSource(b.kind, b.domain, b.url);
+      await assertListRouting(db, b.domain, b.targetRoot, b.qualityProfileId);
       const id = await engine.createSource({
         name: b.name,
         kind: b.kind,
@@ -171,7 +195,7 @@ export function registerImportListRoutes(app: FastifyInstance, db: Db, runtime: 
         ...(b.url ? { url: b.url } : {}),
         intervalMinutes: b.intervalMinutes,
         monitorMode: b.monitorMode,
-        targetRoot: b.targetRoot ?? null,
+        targetRoot: b.targetRoot || null,
         qualityProfileId: b.qualityProfileId ?? null,
         filters: b.filters,
         tags: b.tags,
@@ -227,13 +251,27 @@ export function registerImportListRoutes(app: FastifyInstance, db: Db, runtime: 
       if (b.maxAdditionsPerRun !== undefined) patch.max_additions_per_run = b.maxAdditionsPerRun;
       if (b.monitorMode !== undefined) patch.monitor_mode = b.monitorMode;
       if (b.onRemoval !== undefined) patch.on_removal = b.onRemoval;
-      if (b.targetRoot !== undefined) patch.target_root = b.targetRoot;
+      if (b.targetRoot !== undefined) patch.target_root = b.targetRoot || null;
       if (b.qualityProfileId !== undefined) patch.quality_profile_id = b.qualityProfileId;
       if (b.filters !== undefined) patch.filters = JSON.stringify(b.filters);
       if (b.tags !== undefined) patch.tags = JSON.stringify(b.tags);
       await db.transaction().execute(async (trx) => {
+        // Same lock order as a list run: the list first, then the profile it points at.
+        await trx
+          .updateTable("list_sources")
+          .set({ name: sql.ref("name") })
+          .where("id", "=", id)
+          .execute();
         const current = await trx.selectFrom("list_sources").select(["kind", "domain", "url"]).where("id", "=", id).executeTakeFirst();
-        if (current) validatePublicListSource(current.kind, current.domain, b.url === undefined ? current.url : b.url);
+        if (current) {
+          validatePublicListSource(current.kind, current.domain, b.url === undefined ? current.url : b.url);
+          await assertListRouting(
+            trx,
+            current.domain,
+            b.targetRoot as string | null | undefined,
+            b.qualityProfileId as string | null | undefined
+          );
+        }
         await lockQualityProfileReferences(trx, [b.qualityProfileId as string | null | undefined]);
         const result = await trx
           .updateTable("list_sources")

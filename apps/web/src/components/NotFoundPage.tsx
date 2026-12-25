@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { openPaletteWith } from "./CommandPalette.js";
 import { notFoundSearchTerm } from "../lib/palette-query.js";
 import { t } from "../i18n/messages.js";
+import { BrandMark } from "./BrandMark.js";
 import { UiIcon } from "./UiIcon.js";
 import { Button } from "./ui/index.js";
 
@@ -21,8 +22,8 @@ const DESTINATIONS = [
 export function NotFoundPage() {
   return (
     <div className="mx-auto grid max-w-2xl justify-items-center gap-4 px-4 py-16 text-center">
-      <UiIcon name="explore_off" className="text-heading text-ink-3" />
-      <h1 className="text-heading font-semibold">{t("notFound.title")}</h1>
+      <BrandMark className="h-14 w-14 opacity-60" />
+      <h1 className="text-heading font-light">{t("notFound.title")}</h1>
       <p className="max-w-lg text-ui text-ink-2">{t("notFound.body")}</p>
       <Button
         variant="primary"

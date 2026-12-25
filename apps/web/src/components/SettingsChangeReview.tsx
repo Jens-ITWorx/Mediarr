@@ -14,6 +14,7 @@ export function SettingsChangeReview({
   confirmLabel,
   cancelLabel,
   unchangedLabel,
+  notice,
 }: {
   changes: SettingsChange[];
   onConfirm: () => void;
@@ -22,6 +23,7 @@ export function SettingsChangeReview({
   confirmLabel: string;
   cancelLabel: string;
   unchangedLabel: string;
+  notice?: string | undefined;
 }) {
   return (
     <WorkspaceDialog
@@ -38,6 +40,7 @@ export function SettingsChangeReview({
         </div>
       }
     >
+      {notice && <p className="text-ui text-warning">{notice}</p>}
       <ul className="mt-4 max-h-[55dvh] divide-y divide-rule overflow-auto">
         {changes.map((change, index) => (
           <li
@@ -70,6 +73,7 @@ export function useSettingsChangeReview({
   confirmLabel,
   cancelLabel,
   unchangedLabel,
+  notice,
   authority,
 }: {
   baseline: object;
@@ -83,6 +87,7 @@ export function useSettingsChangeReview({
   confirmLabel: string;
   cancelLabel: string;
   unchangedLabel: string;
+  notice?: string | undefined;
 }) {
   const qc = useQueryClient();
   const authorized = () => {
@@ -127,6 +132,7 @@ export function useSettingsChangeReview({
         confirmLabel={confirmLabel}
         cancelLabel={cancelLabel}
         unchangedLabel={unchangedLabel}
+        notice={notice}
       />
     ) : null;
   return { requestReview, dialog };

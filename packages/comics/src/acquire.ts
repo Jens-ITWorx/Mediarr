@@ -50,8 +50,16 @@ export interface ParsedComicRelease {
 
 const PACK_TOKENS =
   /\b(tpb|hc|hardcover|omnibus|collection|collected|complete|vol(?:ume)?\s*\d+)\b/i;
-const RANGE_RE = /(?:#\s*)?(\d{1,4})\s*-\s*(\d{1,4})\b/;
-const ISSUE_RE = /(?:^|\s|#\s*)(?:issue\s+)?(-?\d+(?:\.\d+)?)(?=\s|$)/gi;
+const RANGE_RE = /(?:^|\s|#\s*)(\d{1,4})\s*[-–]\s*#?\s*(\d{1,4})(?=\s|$)/;
+const COLLECTION_TAG = /[([{]\s*(tpb|hc|hardcover|omnibus)\s*[)\]}]/i;
+const COLLECTION_LABEL = /\b(?:vol(?:ume)?\s*\d+|(?:tpb|hc|hardcover|omnibus)\b(?:\s*\d+)?|collection|collected|complete)\b/gi;
+
+function collectionSeries(text: string): string {
+  return text.replace(COLLECTION_LABEL, " ").replace(/[\s#-]+$/, "").replace(/\s+/g, " ").trim();
+}
+// Consume the limited-series count with its issue so "2 of 6" never supplies
+// a second candidate when we take the last issue token after a numeric title.
+const ISSUE_RE = /(?:^|\s|#\s*)(?:issue\s+)?(-?\d+(?:\.\d+)?)(?:\s+of\s+\d+)?(?=\s|$)/gi;
 const LANG_RE = /\b(fr|de|es|it|pt|jp|ja|kr|cn|nl|ru)\b/i;
 
 /** Parses a comic release title into series + issue/pack + edition semantics (best effort). */
@@ -81,19 +89,22 @@ export function parseComicRelease(rawTitle: string): ParsedComicRelease {
 
   const annual = /\bannual\b/i.test(withoutTags);
   const oneShot = /\bone[- ]?shot\b/i.test(withoutTags);
-  const isCollected = PACK_TOKENS.test(withoutTags);
+  const taggedEdition = COLLECTION_TAG.exec(cleaned)?.[1];
+  const isCollected = !!taggedEdition || PACK_TOKENS.test(withoutTags);
+  const editionLabel = `${withoutTags} ${taggedEdition ?? ""}`;
+  const editionType = /\bomnibus\b/i.test(editionLabel) ? "omnibus"
+    : /\b(?:hc|hardcover)\b/i.test(editionLabel) ? "hardcover"
+    : isCollected ? "tpb" : "single";
 
   // issue range -> pack
   const range = RANGE_RE.exec(withoutTags);
   if (range && !annual) {
     const lo = Number(range[1]);
     const hi = Number(range[2]);
-    const series = withoutTags
-      .slice(0, range.index)
-      .replace(/[\s#-]+$/, "")
-      .trim();
+    const series = collectionSeries(withoutTags.slice(0, range.index));
+    const looksLikeYears = lo >= 1900 && hi <= 2099 && !range[0].includes("#");
     const packIssues =
-      hi >= lo && hi - lo < 1000
+      !looksLikeYears && hi >= lo && hi - lo < 1000
         ? Array.from({ length: hi - lo + 1 }, (_, i) => String(lo + i))
         : [];
     return {
@@ -102,25 +113,21 @@ export function parseComicRelease(rawTitle: string): ParsedComicRelease {
       issueIdentifier: null,
       isPack: true,
       packIssues,
-      editionType: editionFor(isCollected, false, false),
+      editionType,
       language: langMatch?.[0] ?? null,
     };
   }
 
   if (isCollected) {
     // a collected edition (TPB/HC/Omnibus/"complete") — pack with unknown concrete issue list
-    const series = withoutTags
-      .replace(PACK_TOKENS, " ")
-      .replace(/\bvol(?:ume)?\s*\d+\b/i, " ")
-      .replace(/\s+/g, " ")
-      .trim();
+    const series = collectionSeries(withoutTags);
     return {
       series,
       year,
       issueIdentifier: null,
       isPack: true,
       packIssues: [],
-      editionType: editionFor(true, false, false),
+      editionType,
       language: langMatch?.[0] ?? null,
     };
   }
@@ -175,20 +182,11 @@ export function parseComicRelease(rawTitle: string): ParsedComicRelease {
   };
 }
 
-function editionFor(
-  collected: boolean,
-  annual: boolean,
-  oneShot: boolean
-): ParsedComicRelease["editionType"] {
-  if (annual) return "annual";
-  if (oneShot) return "one-shot";
-  return collected ? "tpb" : "single";
-}
-
 const normalizeSeries = (s: string): string =>
   s
+    .normalize("NFC")
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
     .trim();
 
 /** Series-title equivalence (normalized, prefix-tolerant like the shared title matcher). */

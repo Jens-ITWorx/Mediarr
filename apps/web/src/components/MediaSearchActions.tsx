@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { isReadOnlyRole } from "../lib/read-only-role.js";
@@ -16,6 +16,8 @@ import { ConceptIcon } from "./ConceptIcon.js";
 import { useObserveMode } from "../lib/observe-mode.js";
 import { t } from "../i18n/messages.js";
 import { requireAcquisitionAuthority } from "../lib/acquisition-action-authority.js";
+import { noteAcquisitionSettled, releaseAcquisitionFence, watchAcquisitionReview } from "../lib/acquisition-fence.js";
+import { confirmAction } from "./ConfirmHost.js";
 
 function searchOutcomeText(outcome: AcquisitionSearchOutcome, compact: boolean): string {
   if (outcome.status === "no_match") {
@@ -39,11 +41,14 @@ export function MediaSearchActions({
   resourceRef,
   label = "item",
   compact = false,
+  quiet = false,
   onOutcome,
 }: {
   resourceRef: string;
   label?: string;
   compact?: boolean;
+  /** Another action is the main one now, such as resolving a stuck import. */
+  quiet?: boolean;
   /** Called with the classified result of an automatic search started here. */
   onOutcome?: (outcome: AcquisitionSearchOutcome) => void;
 }) {
@@ -57,6 +62,7 @@ export function MediaSearchActions({
       resourceRef={resourceRef}
       label={label}
       compact={compact}
+      quiet={quiet}
       {...(onOutcome ? { onOutcome } : {})}
     />
   );
@@ -67,12 +73,14 @@ function ResourceSearchActions({
   scope,
   label = "item",
   compact = false,
+  quiet = false,
   onOutcome,
 }: {
   resourceRef: string;
   scope: readonly [string, boolean];
   label?: string;
   compact?: boolean;
+  quiet?: boolean;
   onOutcome?: (outcome: AcquisitionSearchOutcome) => void;
 }) {
   // In-app navigation keeps the loaded app and its cached data; a full reload would not.
@@ -105,6 +113,7 @@ function ResourceSearchActions({
     },
     onSuccess: (data) => { if (currentScope()) onOutcome?.(classifyAcquisitionResponse(data)); },
     onSettled: () => {
+      noteAcquisitionSettled(mutationKey);
       if (!currentScope()) return;
       void qc.invalidateQueries({ queryKey: ["attempts", resourceRef] });
       void qc.invalidateQueries({ queryKey: ["decisions", resourceRef] });
@@ -113,13 +122,26 @@ function ResourceSearchActions({
   const lastResult = history.filter(entry => entry.status === "success").at(-1);
   const result = search.isSuccess ? search.data : lastResult?.data;
   const outcome = search.isSuccess || lastResult ? classifyAcquisitionResponse(result) : null;
-  const repeatNeedsReview = search.isError || hasAcquisitionRepeatFence(history);
+  // The fence lifts once the title's current state was shown again, or on an explicit go-ahead.
+  const [reviewedAt, setReviewedAt] = useState(0);
+  const fenceKey = JSON.stringify(mutationKey);
+  useEffect(
+    () => watchAcquisitionReview(qc, resourceRef, JSON.parse(fenceKey) as unknown[], () => setReviewedAt(Date.now())),
+    [qc, resourceRef, fenceKey]
+  );
+  const allowNewSearch = async () => {
+    if (!(await confirmAction(t("mediaSearchActions.allowNewSearchQuestion")))) return;
+    releaseAcquisitionFence(qc, mutationKey);
+    setReviewedAt(Date.now());
+  };
+  const repeatNeedsReview =
+    (search.isError && !(reviewedAt > 0 && search.submittedAt <= reviewedAt)) || hasAcquisitionRepeatFence(history);
   const pending = search.isPending || history.some(entry => entry.status === "pending");
   const slots = (search.isSuccess || lastResult) && !compact ? acquisitionSearchSlotEvidence(result) : [];
   // AU-E08/F01: compact rows keep the manual and automatic search buttons side by side
   return (
     <div
-      className={`flex flex-wrap items-center ${compact ? "min-w-0 max-w-xs gap-1" : "gap-2"}`}
+      className={`flex flex-wrap items-center ${compact ? "min-w-0 max-w-xs justify-end gap-1" : "gap-2"}`}
     >
       <Button
         variant="secondary"
@@ -136,7 +158,7 @@ function ResourceSearchActions({
       </Button>
       {/* SN103: a viewer never gets the automatic search as a dead button */}
       {!readOnly && <Button
-        variant="primary"
+        variant={compact || quiet ? "secondary" : "primary"}
         className={compact ? "px-2 text-meta" : ""}
         aria-label={t("mediaSearchActions.automaticallySearch", { label })}
         disabled={disabled || pending || repeatNeedsReview}
@@ -150,9 +172,6 @@ function ResourceSearchActions({
         <ConceptIcon concept="autoSearch" />
         {pending ? t("mediaSearchActions.searching") : compact ? t("mediaSearchActions.auto") : t("mediaSearchActions.automaticSearch")}
       </Button>}
-      {!compact && !readOnly && (
-        <p className="w-full text-xs text-ink-3">{t("mediaSearchActions.searchesEveryEligibleConfiguredIndexer")}</p>
-      )}
       {mode.data?.observe && !compact && (
         <span className="text-xs text-ink-3">{t("mediaSearchActions.automaticAcquisitionPausedInObserve")}</span>
       )}
@@ -176,6 +195,11 @@ function ResourceSearchActions({
         </p>
       ))}
       {repeatNeedsReview && <p role="status" className="w-full text-meta text-ink-3">{t("mediaSearchActions.reviewCurrentState")}</p>}
+      {repeatNeedsReview && !readOnly && !disabled && !pending && (
+        <Button variant="ghost" className="px-2 text-meta" onClick={() => void allowNewSearch()}>
+          {t("mediaSearchActions.allowNewSearch")}
+        </Button>
+      )}
       {search.isError && (
         <p
           role="alert"

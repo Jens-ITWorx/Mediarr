@@ -1,14 +1,15 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import * as localSetup from "./services/localPlexSetup.js";
 import { loadConfig } from "@mediarr/config";
 import { createSqliteTestDb, type TestDbContext } from "@mediarr/database/testing";
 import { RootFolderRepository } from "@mediarr/domain";
 import { buildApp } from "./app.js";
 import { createRuntime, type Runtime } from "./services/runtime.js";
 
-it("stages only the reviewed daily-use configuration in Observe", async () => {
+it.each([false, true])("stages only the reviewed daily-use configuration in Observe, local Plex %s", async local => {
   const dir = await mkdtemp(path.join(tmpdir(), "mediarr-daily-services-"));
   const ctx: TestDbContext = await createSqliteTestDb();
   const db = ctx.handle.db;
@@ -36,10 +37,26 @@ it("stages only the reviewed daily-use configuration in Observe", async () => {
     expect((await submit({ ...plex, pathMappings: [{ mediarrPath: "/unknown", serverPath: "/Media" }] })).statusCode).toBe(409);
     expect((await submit({ ...ntfy, url: "http://ntfy.example" })).statusCode).toBe(400);
     expect((await submit({ ...ntfy, tlsCertificate: "invalid certificate" })).statusCode).toBe(400);
-    for (const payload of [plex, subtitles, ntfy]) {
+    let setupPayload: object & { kind: string } = plex;
+    if (local) {
+      const localFile = localSetup.parseLocalPlexSetup(Buffer.from(JSON.stringify(plex)))!;
+      const reader = vi.spyOn(localSetup, "readLocalPlexSetup").mockResolvedValue(localFile);
+      expect((await app.inject({ method: "GET", url: url + "/plex" })).statusCode).toBe(401);
+      const view = await app.inject({ method: "GET", url: url + "/plex", headers: { cookie } });
+      expect(view.statusCode).toBe(200);
+      expect(view.body).not.toContain(plex.token);
+      expect(view.json().review).toEqual({ origin: plex.url, pathMappings: plex.pathMappings, revision: localFile.review.revision });
+      setupPayload = { kind: "local-plex", ...{ expectedRevision: localFile.review.revision, confirm: true } };
+      expect((await submit({ ...setupPayload, confirm: false })).statusCode).toBe(400);
+      expect((await submit({ ...setupPayload, expectedRevision: "0".repeat(64) })).statusCode).toBe(409);
+      reader.mockResolvedValueOnce(localFile).mockResolvedValueOnce(null);
+      expect((await submit(setupPayload)).statusCode).toBe(409);
+      expect(await db.selectFrom("integrations").selectAll().execute()).toEqual([]);
+    }
+    for (const payload of [setupPayload, subtitles, ntfy]) {
       const applied = await submit(payload);
       expect(applied.statusCode, applied.body).toBe(201);
-      expect(applied.json()).toMatchObject({ kind: payload.kind, backup: expect.any(String) });
+      expect(applied.json()).toMatchObject({ kind: payload.kind === "local-plex" ? "plex" : payload.kind, backup: expect.any(String) });
       expect(applied.body).not.toContain("fixture-");
       expect((await submit(payload)).statusCode).toBe(409);
     }
@@ -60,6 +77,7 @@ it("stages only the reviewed daily-use configuration in Observe", async () => {
     expect((await runtime.mode.observeStatus()).observe).toBe(true);
     expect(await db.selectFrom("jobs").select("id").execute()).toEqual([]);
   } finally {
+    vi.restoreAllMocks();
     await runtime.stop();
     await app.close();
     await ctx.cleanup();

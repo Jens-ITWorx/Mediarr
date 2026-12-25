@@ -377,6 +377,46 @@ async function gameArtworkFixture(directory: string | null, fileAssetId: string 
   return id;
 }
 
+it("shows the first page of a .cbr by its content, and scales a page that is too large for a cover", async () => {
+  const comics = new ComicRepository(ctx.handle.db);
+  const series = await comics.createSeries({ title: "Packed" });
+  const issueWith = async (name: string, bytes: Buffer) => {
+    const file = path.join(dir, "comic", name);
+    await writeFile(file, bytes);
+    const issue = await comics.upsertIssue(series, { issueIdentifier: name });
+    await comics.linkIssueFile(issue, await asset(file));
+    return issue;
+  };
+  const zip = new AdmZip();
+  zip.addFile("2.png", png);
+  // A ZIP that is named .cbr opens as a ZIP, without the RAR reader.
+  const renamed = await issueWith("Packed 001.cbr", zip.toBuffer());
+  const refuse = async () => {
+    throw new Error("the RAR reader must not be used for a ZIP");
+  };
+  expect(
+    await resolveLocalArtwork(ctx.handle.db, renamed, roots, { comicEntryReader: refuse })
+  ).toMatchObject({ bytes: png, source: "comic-first-page" });
+
+  const rar = await issueWith("Packed 002.cbr", Buffer.from("Rar!\x1a\x07\x01\x00", "latin1"));
+  const pages = ["__MACOSX/0.png", "info.txt", "10.png", "2.png"];
+  const reader = async (_file: string, choose: (paths: string[]) => string | undefined) =>
+    choose(pages) === "2.png" ? png : null;
+  expect(
+    await resolveLocalArtwork(ctx.handle.db, rar, roots, { comicEntryReader: reader })
+  ).toMatchObject({ bytes: png, source: "comic-first-page" });
+  expect(
+    await resolveLocalArtwork(ctx.handle.db, rar, roots, { comicEntryReader: async () => null })
+  ).toBeNull();
+
+  const scan = Buffer.concat([png, Buffer.alloc(5 * 1024 ** 2)]);
+  expect(
+    await resolveLocalArtwork(ctx.handle.db, rar, roots, {
+      comicEntryReader: async () => scan,
+      pageScaler: async (page) => (page === scan ? png : page),
+    })
+  ).toMatchObject({ bytes: png });
+});
 it("reads only registered game directory sidecars inside the configured game root", async () => {
   const root = {
     id: "library:rom",

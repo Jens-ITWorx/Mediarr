@@ -2,14 +2,15 @@ import type { AppConfig } from "@mediarr/config";
 import type { Db } from "@mediarr/database";
 import { backupFreshness, listBackups, readRestorability } from "./backup.js";
 import { readCutoverClientPaths, type CutoverPathValidator } from "./cutoverClientPaths.js";
+import { connectionsCondition, type LibraryProbe } from "./cutoverConnections.js";
 export type { EnabledClient } from "./cutoverClientPaths.js";
-import { MigrationTakeoverService, type TakeoverState } from "./migrationTakeover.js";
+import { MigrationTakeoverService, readCutoverDownloadIncidents, type TakeoverState } from "./migrationTakeover.js";
 import { sourceReadiness } from "./migrationSourceReadiness.js";
 export { ARR_APPS, sourceReadiness } from "./migrationSourceReadiness.js";
 
 export type ChecklistStatus = "pass" | "fail" | "unknown";
 export interface ChecklistCondition {
-  id: "backup" | "client_paths" | "source_apps" | "connections" | "conflicts" | "takeover_mode";
+  id: "backup" | "client_paths" | "download_incidents" | "source_apps" | "connections" | "conflicts" | "takeover_mode";
   status: ChecklistStatus;
   /** Where the operator fixes this condition (an in-app route with anchor). */
   fixAt: string;
@@ -31,7 +32,8 @@ export async function cutoverChecklist(
   db: Db,
   config: Pick<AppConfig, "dataDir" | "database"> & Partial<Pick<AppConfig, "mediaRoots">>,
   validateClient: CutoverPathValidator,
-  now: number = Date.now()
+  now: number = Date.now(),
+  probe?: LibraryProbe
 ): Promise<CutoverChecklist> {
   const conditions: ChecklistCondition[] = [];
 
@@ -71,6 +73,15 @@ export async function cutoverChecklist(
     detail: { clients: paths.checked, truncated: paths.truncated },
   });
 
+  // An empty active queue does not prove that every dispatch was accounted for.
+  const incidents = await readCutoverDownloadIncidents(db);
+  conditions.push({
+    id: "download_incidents",
+    status: incidents.criticalIncidents || incidents.unreconciledGrabs ? "fail" : "pass",
+    fixAt: "/operations#attention",
+    detail: incidents,
+  });
+
   // 3 + 4. Every donor app that was used for migration is ready, and no conflict is left open.
   const readiness = await sourceReadiness(db, now);
   // Opt-in: only apps with at least one applied instance are part of the cutover.
@@ -97,7 +108,7 @@ export async function cutoverChecklist(
   // 3b. What the donors still do on import has a Mediarr replacement: a media-server library update
   // from Radarr/Sonarr/Lidarr Connect needs an enabled Mediarr integration of that kind. Webhooks
   // are listed for review; their donor payload format is not something Mediarr can stand in for.
-  conditions.push(await connectionsCondition(db, used));
+  conditions.push(await connectionsCondition(db, used, now, probe));
 
   const previews = used.flatMap((app) =>
     app.instances.filter((instance) => instance.optedIn).map((instance) => ({ app: app.app, instance }))
@@ -138,54 +149,5 @@ export async function cutoverChecklist(
     generatedAt: new Date(now).toISOString(),
     ready: conditions.every((condition) => condition.status === "pass"),
     conditions,
-  };
-}
-
-type UsedApps = Awaited<ReturnType<typeof sourceReadiness>>["apps"];
-const CONNECT_APPS = new Set(["radarr", "sonarr", "lidarr"]);
-
-async function connectionsCondition(db: Db, used: UsedApps): Promise<ChecklistCondition> {
-  const sources = used.filter((app) => CONNECT_APPS.has(app.app)).flatMap((app) =>
-    app.instances.flatMap((instance) => instance.optedIn && instance.configApply
-      ? [{ app: app.app, location: instance.location, reportId: instance.configApply.reportId }] : []));
-  const reports = sources.length
-    ? await db.selectFrom("migration_reports").select(["id", "plan"])
-      .where("id", "in", sources.map((source) => source.reportId)).execute()
-    : [];
-  const plans = new Map(reports.map((row) => [row.id, row.plan]));
-  const enabled = await db.selectFrom("integrations").select("kind").where("enabled", "=", 1).execute();
-  const replaced = (kind: string) => kind === "plex"
-    ? enabled.some((row) => row.kind === "plex")
-    : enabled.some((row) => row.kind === "emby" || row.kind === "jellyfin");
-  const notChecked: { app: string; location: string }[] = [];
-  const mediaServers: { app: string; name: string; kind: string; host: string | null; replaced: boolean }[] = [];
-  const otherConnections: { app: string; name: string; implementation: string; host: string | null }[] = [];
-  for (const source of sources) {
-    let connections: unknown;
-    try {
-      connections = (JSON.parse(plans.get(source.reportId) ?? "null") as { connections?: unknown } | null)?.connections;
-    } catch {
-      connections = undefined;
-    }
-    // Reports from before this check carry no Connect evidence: unknown, never "nothing to replace".
-    if (!Array.isArray(connections)) {
-      notChecked.push({ app: source.app, location: source.location });
-      continue;
-    }
-    for (const entry of connections.slice(0, 64) as Record<string, unknown>[]) {
-      if (!entry || entry.onImport !== true) continue;
-      const name = String(entry.name ?? "").slice(0, 120);
-      const host = typeof entry.host === "string" ? entry.host.slice(0, 260) : null;
-      if (entry.kind === "plex" || entry.kind === "emby")
-        mediaServers.push({ app: source.app, name, kind: entry.kind, host, replaced: replaced(entry.kind) });
-      else
-        otherConnections.push({ app: source.app, name, implementation: String(entry.implementation ?? "").slice(0, 60), host });
-    }
-  }
-  return {
-    id: "connections",
-    status: mediaServers.some((server) => !server.replaced) ? "fail" : notChecked.length ? "unknown" : "pass",
-    fixAt: "/integrations#media-servers",
-    detail: { mediaServers, otherConnections, notChecked },
   };
 }

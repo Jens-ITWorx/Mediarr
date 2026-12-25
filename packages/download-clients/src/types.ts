@@ -259,6 +259,9 @@ export interface AddDownloadInput {
   /** V3-H9 — the Mediarr correlation id (grab id). Adapters that support it attach it as a tag/label so
    * a dispatch_unknown download is adoptable by correlation, never by an ambiguous title. */
   correlationId?: string;
+  /** The seeding goal of this grab, for clients that only accept seed limits when a torrent is
+   * added (aria2). Clients with per-torrent limits receive it through applySeedGoal instead. */
+  seedGoal?: SeedGoal;
 }
 
 export interface AddDownloadResult {
@@ -401,6 +404,17 @@ export interface DownloadClientAdapter {
     externalId: string,
     policy: SeedPolicyUpdate
   ): Promise<void>;
+  /**
+   * Hand a grab's seeding goal (ratio and/or seed time from the indexer or profile) to the client
+   * so it holds while Mediarr is down. Never removes a torrent; the client either stops at the goal
+   * or keeps seeding when it cannot express the goal exactly, and Mediarr's cleanup gate decides.
+   */
+  applySeedGoal?(
+    cap: EffectCapability,
+    config: ClientConfig,
+    externalId: string,
+    goal: SeedGoal
+  ): Promise<SeedHandoffResult>;
   /** Detailed tracker state — announce status per tracker, for diagnosing a stalled download. */
   getTrackers?(config: ClientConfig, externalId: string): Promise<ClientTracker[]>;
   /** Ask the client to re-announce now (recovers a stalled/unregistered-looking torrent). */
@@ -465,6 +479,23 @@ export interface SeedPolicyUpdate {
   stopRatio?: number | null;
   /** when the ratio is reached, REMOVE rather than merely stop — destructive, so never defaulted */
   removeAtRatio?: boolean;
+}
+
+/** A grab's seeding goal; a null dimension is not required. At least one dimension is set. */
+export interface SeedGoal {
+  minRatio: number | null;
+  minSeedTimeSeconds: number | null;
+}
+
+export interface SeedHandoffResult {
+  /**
+   * `stops-at-goal`: the client stops seeding exactly when the goal is met. `keeps-seeding`: the
+   * client cannot express the goal (for example ratio AND time together), so its own stop limits
+   * were lifted for this torrent and Mediarr's cleanup gate ends seeding once both are met.
+   */
+  enforcement: "stops-at-goal" | "keeps-seeding";
+  /** the native per-torrent settings sent, for the handoff receipt (no secrets) */
+  native: Record<string, string | number | boolean>;
 }
 
 export interface ClientTracker {

@@ -42,7 +42,7 @@ function ScopedProfileComparison({ scope, role }: { scope: readonly [string, boo
     if (typeof value === "number") return formatNumber(value);
     return value || t("profileCompare.none");
   };
-  return <details className="mb-4 rounded-panel border border-rule bg-raised p-4" onToggle={event => setOpen(event.currentTarget.open)}>
+  return <details className="mb-4 border-t border-rule py-4" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary className="cursor-pointer text-ui font-semibold">{t("profileCompare.title")}</summary>
     {open && <div className="mt-3 space-y-3">
       <p className="text-meta text-ink-3">{t("profileCompare.description")}</p>

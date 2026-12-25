@@ -343,7 +343,10 @@ export class SeriesRepository {
     return { assigned };
   }
 
-  /** One file can satisfy multiple episodes (multi-episode file) — mappings, not ownership. */
+  /**
+   * One file can satisfy multiple episodes (multi-episode file) — mappings, not ownership. An
+   * existing mapping stays (a same-path upgrade reuses the file's inventory row).
+   */
   async mapFileToEpisodes(fileAssetId: string, episodeIdentityIds: string[]): Promise<void> {
     if (episodeIdentityIds.length === 0) return;
     await this.db
@@ -354,6 +357,7 @@ export class SeriesRepository {
           file_asset_id: fileAssetId,
         }))
       )
+      .onConflict((oc) => oc.columns(["episode_identity_id", "file_asset_id"]).doNothing())
       .execute();
   }
 

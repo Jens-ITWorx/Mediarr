@@ -186,6 +186,8 @@ const DOMAIN_LINKS: Record<string, (id: string) => string> = {
   "audiobook-edition": (id) => `/audiobooks/${id}`,
   "podcast-episode": () => "/podcasts",
   "comic-issue": () => "/comics",
+  "periodical-issue": () => "/periodicals",
+  "creator-media": () => "/creators",
   // SN087: an incident opens its own row in the attention list, which lights up on arrival
   attention: (id) => `/operations#attention-${id}`,
 };

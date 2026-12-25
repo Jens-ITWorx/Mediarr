@@ -12,6 +12,7 @@ import {
 import { SafeHttpClient } from "@mediarr/networking";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { requireAdmin } from "../plugins/auth.js";
 import { createBackup, verifyBackup } from "../services/backup.js";
 import { beginMigrationConfigRestorePoint } from "../services/configRestorePoints.js";
 import { currentAdminArrPolicyRepair } from "../services/currentAdminDatabaseWrite.js";
@@ -21,13 +22,16 @@ import {
   applySonarrProviderAliases,
   applySonarrProviderRebinds,
   planSonarrProviderLinks,
+  recordSonarrLinkDecisions,
   resolveSonarrProviderSelection,
+  sonarrTitleVerifiedLookup,
   SONARR_PROVIDER_REVIEW_FILES,
   verifySonarrMetadataOwners,
   type SonarrProviderRefusal,
   type SonarrProviderSelection,
 } from "../services/sonarrProviderLinks.js";
 import { applySonarrLinks, planSonarrLinks } from "../services/sonarrReviewedLinks.js";
+import { keptSourceKey } from "../services/sourceLinks.js";
 import { inspectFile } from "./radarrLinksRules.js";
 
 const route = "/migration/sonarr/links-rules";
@@ -37,21 +41,28 @@ const refreshPaths = z.array(z.string().min(1).max(4096)).min(1).max(25)
   .refine((paths) => new Set(paths).size === paths.length, "Choose each path once.");
 const providerSelection = z.array(z.strictObject({
   path: z.string().min(1).max(4096),
-  disposition: z.enum(["link", "retain", "rebind"]),
+  disposition: z.enum(["link", "retain", "rebind", "release", "accept", "detach"]),
 })).min(1).max(SONARR_PROVIDER_REVIEW_FILES)
   .refine((rows) => new Set(rows.map((row) => row.path)).size === rows.length, "Choose each path once.");
 const previewSchema = z.strictObject({
   url: z.string().url().max(512),
-  apiKey: key,
+  apiKey: key.optional(),
   refreshMetadataPaths: refreshPaths.optional(),
   verifyMetadataWithProvider: z.literal(true).optional(),
   providerReview: providerSelection.optional(),
 }).refine((body) => !(body.refreshMetadataPaths && body.providerReview), "Choose one review mode.")
   .refine((body) => !body.verifyMetadataWithProvider || body.refreshMetadataPaths, "Select metadata paths for provider verification.");
-const applySchema = z.strictObject({ reportId: z.string().uuid(), apiKey: key });
+const applySchema = z.strictObject({ reportId: z.string().uuid(), apiKey: key.optional() });
 
 function conflict(message: string): never {
   throw new AppError(ErrorCode.CONFLICT, message, 409);
+}
+
+/** A typed key, or else the sealed key of this Sonarr's kept source link. */
+async function donorKey(db: Db, runtime: Runtime, url: string, typed: string | undefined): Promise<string> {
+  const apiKey = typed ?? await keptSourceKey(db, runtime.secretBox, "sonarr", url);
+  if (!apiKey) conflict("Enter the Sonarr API key, or keep this Sonarr as a source first.");
+  return apiKey;
 }
 
 export function registerSonarrLinksRules(
@@ -119,9 +130,10 @@ export function registerSonarrLinksRules(
     return { snapshot, rules };
   }
 
-  const lookup = (tvdbId: string) =>
+  // TMDB's TVDB cross-reference, checked against the unique episode title in Mediarr's TMDB catalogue.
+  const lookup = sonarrTitleVerifiedLookup(db, (tvdbId: string) =>
     runtime.metadataGovernor.schedule("tmdb", "foreground",
-      () => runtime.tmdb.episodeIdentityByTvdb(tvdbId));
+      () => runtime.tmdb.episodeIdentityByTvdb(tvdbId)));
   // A provider review holds the files it cannot verify, so one refusal does not sink a large batch.
   const resolve = async (snapshot: Awaited<ReturnType<typeof source>>["snapshot"], selection: SonarrProviderSelection[]) => {
     const refused: SonarrProviderRefusal[] = [];
@@ -129,8 +141,9 @@ export function registerSonarrLinksRules(
     return { selected, refused };
   };
 
+  // A file the provider cannot verify gets no owner, so the plan holds that file and not the whole review.
   const reviewMetadata = (snapshot: Awaited<ReturnType<typeof source>>["snapshot"], paths: string[]) =>
-    resolveSonarrProviderSelection(snapshot, paths.map((path) => ({ path, disposition: "retain" })), lookup);
+    resolveSonarrProviderSelection(snapshot, paths.map((path) => ({ path, disposition: "retain" })), lookup, []);
 
   async function prepare(
     connection: Db,
@@ -185,7 +198,7 @@ export function registerSonarrLinksRules(
       const scope = await currentAdminReadScope(req, db);
       const { url, apiKey, refreshMetadataPaths, providerReview, verifyMetadataWithProvider } =
         req.body as z.infer<typeof previewSchema>;
-      const donor = await source(url, apiKey, Boolean(refreshMetadataPaths || providerReview));
+      const donor = await source(url, await donorKey(db, runtime, url, apiKey), Boolean(refreshMetadataPaths || providerReview));
       const providerEvidence = providerReview ? await resolve(donor.snapshot, providerReview) : undefined;
       const metadataEvidence = verifyMetadataWithProvider && refreshMetadataPaths
         ? await reviewMetadata(donor.snapshot, refreshMetadataPaths) : undefined;
@@ -209,8 +222,9 @@ export function registerSonarrLinksRules(
         })),
         held: plan.held,
         rules: donor.rules.items.map((item) => item.payload),
-        ...(provider ? { providerReviewed: provider.reviewed.map(({ path, disposition, episodeIds, previousEpisodeId }) =>
-          ({ path, disposition, episodeIds, ...(previousEpisodeId ? { previousEpisodeId } : {}) })) } : {}),
+        ...(provider ? { providerReviewed: provider.reviewed.map(({ path, disposition, episodeIds, previousEpisodeId, previousEpisodeIds }) =>
+          ({ path, disposition, episodeIds,
+            ...(previousEpisodeId ? { previousEpisodeId, previousEpisodeIds } : {}) })) } : {}),
         ...(refreshMetadataPaths ? {
           metadataRefreshes: plan.metadataRefreshes.map(({ file, seriesId, before, evidence, targets }) => ({
             path: file.donorPath,
@@ -270,7 +284,7 @@ export function registerSonarrLinksRules(
         : providerSelection.parse(reviewedPlan.providerReview);
       if (providerReview && reviewedPlan.summary.held.length)
         conflict("Remove the held files from the selection and preview again.");
-      const donor = await source(review.source_location, apiKey, Boolean(refreshMetadataPaths || providerReview));
+      const donor = await source(review.source_location, await donorKey(db, runtime, review.source_location, apiKey), Boolean(refreshMetadataPaths || providerReview));
       const providerEvidence = providerReview ? await resolve(donor.snapshot, providerReview) : undefined;
       const metadataEvidence = reviewedPlan.verifyMetadataWithProvider === true && refreshMetadataPaths
         ? await reviewMetadata(donor.snapshot, refreshMetadataPaths) : undefined;
@@ -296,6 +310,8 @@ export function registerSonarrLinksRules(
           const applied = await applySonarrLinks(locked, plan, inspectFile);
           const linksRebound = provider ? await applySonarrProviderRebinds(locked, provider.reviewed) : 0;
           const aliasesVerified = provider ? await applySonarrProviderAliases(locked, provider.reviewed) : 0;
+          const decisionsRecorded = provider
+            ? await recordSonarrLinkDecisions(locked, provider.reviewed, requireAdmin(req).id) : 0;
           const rules = refreshMetadataPaths || provider
             ? { failed: [], merged: 0, created: 0, skipped: 0 }
             : await applyPlan(locked, donor.rules, runtime.secretBox, {
@@ -326,7 +342,7 @@ export function registerSonarrLinksRules(
             rulesCreated: rules.created,
             rulesAlreadyPresent: rules.skipped,
             ...(refreshMetadataPaths ? { assetsRefreshed: applied.assetsRefreshed } : {}),
-            ...(provider ? { retainedConfirmed: retained.length, aliasesVerified, linksRebound } : {}),
+            ...(provider ? { retainedConfirmed: retained.length, aliasesVerified, linksRebound, decisionsRecorded } : {}),
           };
           await locked
             .updateTable("migration_reports")

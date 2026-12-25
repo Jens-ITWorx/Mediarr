@@ -18,7 +18,9 @@ The canonical model lives on the **identity graph** (migration 0018, replacing t
 - **Story arcs** and **reading lists** (incl. imported `.cbl`) use a resolved-or-descriptor
   membership: an item points at an issue identity, or carries a `(series, issue identifier)`
   descriptor so a collection is complete before every issue exists — descriptors resolve to
-  identities as issues appear.
+  identities as issues appear. CBL reading lists retain a four-digit Volume as the series
+  start year across edits and repeated imports. Issue publication Year cannot substitute
+  for it. Ambiguous matches and non-year volumes stay unresolved for manual review.
 
 ComicVine ids are recorded as **external aliases (evidence)**, never the primary identity. Manga is
 a **separate** domain path (AniList-preferred) and is untouched by M23.
@@ -55,8 +57,10 @@ durable cursor.
 ## Archives — safe, journaled, non-destructive (composition: File Operation Journal)
 
 `archive.ts` handles **CBZ** natively (adm-zip) and **CBR** by delegating extraction to an
-**external `unrar`/`7z`** via an injectable `RarExtractor` — Mediarr bundles **no** RAR code
-(licensing), and degrades gracefully (a clear result, never a crash) when no tool is configured.
+**external tool** via an injectable `RarExtractor` — the image ships `bsdtar` (libarchive, BSD) and
+Mediarr bundles **no** RARLAB/unRAR code (licensing). It degrades gracefully (a clear result, never a
+crash) when no tool can read the file: solid RAR archives need an operator's own 7-Zip
+(`MEDIARR_7Z_PATH`), and a downloaded `.cbr` that cannot be opened waits for review.
 
 - `validateArchive` — integrity: opens, rejects unsafe entries (zip-slip), decompresses image
   pages to catch corruption, confirms ≥1 page.
@@ -83,6 +87,31 @@ durable cursor.
 - **Durable recovery**: acquisition + import reuse the JobEngine's lease/retry/recovery and the
   journal's crash-safe execution — failed downloads and interrupted imports recover through the same
   machinery as every other domain.
+
+## Comics without Mylar
+
+Mediarr can follow series from the library without a running Mylar instance. Importing Mylar's
+per-issue choices requires its API. Keep the donor available until its library and pending
+downloads have been reconciled.
+
+The migration recognises ComicVine volume links from both folder scans and API imports. A repeat
+import adds missing issues and preserves local monitoring choices, metadata and file links. A
+conflicting volume or issue match needs review. When Mylar reports a newly imported issue as
+Downloaded or Snatched, Mediarr places an acquisition exclusion on it to prevent a duplicate
+request. Linking the file clears only that automatic exclusion. If the original download was lost,
+check the client before clearing the exclusion manually.
+
+The migration checklist rechecks the applied issue inventory against registered files. Empty
+issue lists, ambiguous matches and outstanding downloads without a current file block full
+takeover. A registered file is evidence of a library attachment. It does not certify the contents
+of an archive or establish that a remote client has finished its queue.
+
+The takeover starts only once Mediarr can write into the comic library root. Until then `comics.adopt` reports that it is waiting, because a download could not be imported and would pile up in the data directory.
+
+- **Linking and following.** Mylar leaves a `cvinfo` file (the ComicVine volume URL) in every series folder it follows. The `comics.adopt` job runs every six hours and after each comic library scan. It links each series that has no ComicVine id yet to that volume and follows it. Only a newly linked series is switched to followed, so a series the owner stops following stays unfollowed. A volume that another series already holds is left alone and counted as a conflict.
+- **New and missing issues.** Each followed, linked series has one `comic-series` monitor source (`auto_future`, checked every six hours, new sources start one minute apart for ComicVine's rate limit). It follows newly discovered issues and leaves existing issue preferences intact. Following or unfollowing a series creates, resumes or pauses its source.
+- **Searching.** Once any series is followed, Mediarr adds one Hunt campaign, "Missing comics" (type `missing`, domain `comics`). It searches the monitored issues the library lacks, as Mylar searched its Wanted list. It is added only once, so a campaign the owner pauses or deletes stays that way.
+- **Downloading.** On its first start, Mediarr adds the GetComics indexer and the GetComics download client once (`builtinGetComics.ts`). The client downloads into `<data dir>/downloads/getcomics`. A later deletion or change by the owner is kept.
 
 ## API
 

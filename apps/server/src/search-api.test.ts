@@ -1031,6 +1031,40 @@ describe("indexer + search API", () => {
     expect(await dbCtx.handle.db.selectFrom("grabs").select("id").execute()).toHaveLength(
       grabsBefore.length
     );
+
+    // "Grab anyway" only holds for the exact reasons the operator saw.
+    const wrongReasons = await app.inject({
+      method: "POST",
+      url: "/api/v1/search/acquire-candidate",
+      headers: { cookie },
+      payload: {
+        resourceRef: duneRef,
+        groupKey: evaluated.candidates[0]!.groupKey,
+        attemptId: evaluated.attemptId,
+        override: { reasons: ["some other reason"] },
+      },
+    });
+    expect(wrongReasons.statusCode).toBe(409);
+    expect(await dbCtx.handle.db.selectFrom("grabs").select("id").execute()).toHaveLength(grabsBefore.length);
+
+    const anyway = await app.inject({
+      method: "POST",
+      url: "/api/v1/search/acquire-candidate",
+      headers: { cookie },
+      payload: {
+        resourceRef: duneRef,
+        groupKey: evaluated.candidates[0]!.groupKey,
+        attemptId: evaluated.attemptId,
+        override: { reasons: evaluated.candidates[0]!.rejections },
+      },
+    });
+    expect(anyway.statusCode).toBe(200);
+    expect(anyway.json()).toMatchObject({ status: "grabbed" });
+    expect(await dbCtx.handle.db.selectFrom("grabs").select("id").execute()).toHaveLength(grabsBefore.length + 1);
+    const recorded = await dbCtx.handle.db.selectFrom("events").select("payload")
+      .where("type", "=", "search.interactive_override").execute();
+    expect(recorded).toHaveLength(1);
+    expect(JSON.parse(recorded[0]!.payload).reasons).toEqual(evaluated.candidates[0]!.rejections);
   });
 
   it("surfaces an active acquisition fence in interactive search and refuses selection", async () => {

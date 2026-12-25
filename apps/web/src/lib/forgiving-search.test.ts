@@ -11,6 +11,13 @@ describe("SN035 forgiving search", () => {
     expect(editDistance("abc", "xyzabc", 2)).toBe(3);
   });
 
+  it("keeps the previous two bands for insertions followed by transpositions", () => {
+    expect(editDistance("abcdefgh", "xabcdegfh", 2)).toBe(2);
+    expect(editDistance("xabcdegfh", "abcdefgh", 2)).toBe(2);
+    expect(editDistance("ab", "", 2)).toBe(2);
+    expect(editDistance("a".repeat(8192), "a".repeat(8191) + "b", 1)).toBe(1);
+  });
+
   it("finds typos and missing accents, but not short nonsense", () => {
     expect(forgivingMatch("Downloads", "dowloads")).toBe(true);
     expect(forgivingMatch("Le fabuleux destin d'Amélie Poulain", "amelie")).toBe(true);

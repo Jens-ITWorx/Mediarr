@@ -7,6 +7,7 @@ import { createTraktWatchlistAccess } from "./traktWatchlistAccess.js";
 import { createTraktWatchlistService, runTraktWatchlistSweep, runTraktWatchlistImport, runTraktWatchlistPublish, currentTraktWatchlistWitness, type TraktWatchlistEnqueue } from "./traktWatchlist.js";
 import { createHomeAssistantMqtt, type HomeAssistantMqttApi } from "./homeAssistantMqtt.js";
 import { containPublicVideoSource,registerExistingVideoFile,videoReviewRevision } from "./videoExistingRegistration.js";
+import { runSeriesFolderImport } from "./seriesImport.js";
 import { renameRequiresMessage, renameRemainsMessage, effectAdmissionMessage } from "./runtimePresentation.js";
 import { successDescriptor } from "@mediarr/contracts/success-messages";
 import { applicationMessage } from "@mediarr/contracts/api-messages";
@@ -19,15 +20,20 @@ import type { MusicListeningGapReads } from "./musicListeningGaps.js";
 import { resolveBuildInfo } from "./build-info.js";
 import { z } from "zod";
 import { createMusicCatalogService } from "./musicCatalog.js";
+import { adoptFollowedReleases, sweepFollowedArtists } from "./musicFollow.js";
 import { executeMusicMetadataRefresh } from "./musicMetadataRefresh.js";
 import { executeVerifiedMusicAdd, readCommittedVerifiedMusicAdd } from "./musicVerifiedAdd.js";
 import { executeMusicAudioAnalysis } from "./musicTrackFiles.js";
 import { runAudiobookAudioAnalysis } from "./audiobookAudioAnalysis.js";
 import type { SeriesEpisodeOrderProvider } from "./seriesEpisodeOrder.js";
+import { downloadFailureText } from "./downloadFailureText.js";
+import { recoverSupersededDownloadFailures } from "./supersededDownloadFailures.js";
+import { deliverToNotificationTarget, notificationScriptsDir } from "./notificationTargetDelivery.js";
 import { loadSeriesSyncStructure } from "./seriesSyncIdentity.js";
 import { ClientSpeedModes } from "./clientSpeedMode.js";
 import { DownloadMoveCompletedService } from "./downloadMoveCompleted.js";
 import { ComicIssueCreators } from "./comicIssueCreators.js";
+import { adoptComicSeriesFromCvinfo, comicLibraryWritable, ensureComicsHuntCampaign, syncComicSeriesMonitorSources } from "./comicAdoption.js";
 import { comicCreatorIndexPayload, comicCreatorRootsRevision, executeComicCreatorIndex } from "./comicCreatorIndexJob.js";
 import { createMusicPlaylistNativeFactory } from "./musicPlaylistNative.js";
 import { createMusicPlaylistService, runMusicPlaylistPublish, runMusicPlaylistPolicySweep, runMusicPlaylistObservations, type MusicPlaylistService } from "./musicPlaylists.js";
@@ -83,6 +89,7 @@ import {
 } from "@mediarr/storage";
 import {
   EXISTING_SCAN_CURSOR_INVALID,
+  existingDomains,
   scanExistingLibrary,
   type ExistingLibraryReport,
 } from "./existing-library.js";
@@ -114,15 +121,38 @@ import {
 import { syncAnimeIdMappings } from "./animeIdMappings.js";
 import { YtDlpUpdateService } from "./ytdlpUpdate.js";
 import { scanExistingGames } from "./existing-games.js";
+import { mergeDiscFolderEditions, reportHeldDiscFolders } from "./musicDiscFolders.js";
 import { MigrationExecution } from "./migrationExecution.js";
 import { verifyCaptainPilotGrab } from "./captainPilotTransfer.js";
-import { randomUUID } from "node:crypto";
-import { scanLibraryRoots } from "./libraryScan.js";
+import { createHash, randomUUID } from "node:crypto";
+import { integrityInventory } from "./integrityInventory.js";
+import { scanIntegrityRoots } from "./libraryScan.js";
 import { refreshRenumberedDevices } from "./fileDeviceRefresh.js";
 import { libraryDeviceDrifted } from "./deviceDriftCheck.js";
 import { postImportHandoffPaths } from "./representationLifecycle.js";
 import { resolveSubtitleSearchContext } from "./subtitleSearchContext.js";
-import { dispatchPostImport, recoveredPostImportPaths } from "./postImportDispatch.js";
+import {
+  SUBTITLE_IMPORT_ANALYSIS_RETRY_MS,
+  SUBTITLE_IMPORT_ANALYSIS_WAIT_MS,
+  SUBTITLE_IMPORT_SEARCH_DELAY_MS,
+  SUBTITLE_IMPORT_SEARCH_MAX_FILES,
+  SUBTITLE_RECENT_EVALUATION_MS,
+  SUBTITLE_SWEEP_BATCH,
+  importedVideoFileAssetIds,
+  readSubtitleWanted,
+  recordSubtitleEvaluation,
+  selectSubtitleSweepBatch,
+  type SubtitleSearchTrigger,
+} from "./subtitleSearchState.js";
+import {
+  dispatchDirectPostImport,
+  dispatchPostImport,
+  presentImportedPaths,
+  recoveredPostImportPaths,
+} from "./postImportDispatch.js";
+import { completedTorrentOf } from "./crossSeed.js";
+import { applyImportedCategory } from "./importedCategory.js";
+import { runSeedHandoff } from "./seedHandoff.js";
 import { recordPodcastFeedState } from "./podcastFeedState.js";
 import { materializeListSource } from "./listMaterialization.js";
 import { createListBookAuthorResolver } from "./listBookAuthors.js";
@@ -174,12 +204,13 @@ import {
 } from "@mediarr/contracts";
 import { monitoredUnderMode, seasonMonitoredUnderMode } from "./seriesMonitoringReapply.js";
 import { unmonitorDeletedAfterMissing } from "./unmonitorDeleted.js";
-import { HttpRequestError, SafeHttpClient, type HttpRequester } from "@mediarr/networking";
+import { HttpRequestError, SafeHttpClient, sanitizeForEgress, type HttpRequester } from "@mediarr/networking";
 import {
   readDonorFiles,
   reconcileDonorFiles,
   type ReconcileFinding,
   type PathMapping as DonorPathMapping,
+  type PlanItem,
 } from "@mediarr/migration";
 import { observeDownloadClients } from "./downloadObservation.js";
 import {
@@ -194,13 +225,14 @@ import {
   QBittorrentAdapter,
   Aria2Adapter,
   RealDebridAdapter,
+  GetComicsAdapter,
   FloodAdapter,
   SabnzbdAdapter,
   TransmissionAdapter,
   toClientConfig,
   type DownloadClientAdapter,
 } from "@mediarr/download-clients";
-import type { IndexerClient } from "@mediarr/indexers";
+import { indexersForDomain, type IndexerClient } from "@mediarr/indexers";
 import type {
   PlaceResult as SubtitlePlaceResult,
   ScoredCandidate as ScoredSubtitleCandidate,
@@ -230,7 +262,7 @@ import {
   fillMissingLibraryYear,
 } from "@mediarr/domain";
 import { CommandService, type RepresentationRetentionJobInput } from "./commands.js";
-import { readDigitalReleaseSettings, sweepDigitalReleaseReminders } from "./digitalReleaseReminders.js";
+import { sweepDigitalReleaseReminders } from "./digitalReleaseReminders.js";
 import { NavidromePlayCountClient, LastFmListeningClient, type MusicPlayCountRead } from "@mediarr/integrations";
 import { SecretsKeyService, type SecretsKeyStatus } from "./secretsKey.js";
 import { SoulseekService } from "./soulseek.js";
@@ -266,7 +298,6 @@ import {
   type UnpackReconciliation,
   isWithin,
   policyFor,
-  supportsUnregisteredMediaPath,
   unregisteredMediaDomainForRoot,
 } from "@mediarr/workbench";
 import {
@@ -286,6 +317,8 @@ import {
   PROVIDER_DESCRIPTORS,
   providerCacheTtlMs,
   METADATA_REFRESH_CHAINS,
+  MetadataNoMatchError,
+  ProviderIdentityConflictError,
   type MetadataProvider,
 } from "@mediarr/metadata";
 import { MonitorEngine, type MonitorProvider } from "@mediarr/monitoring";
@@ -332,7 +365,7 @@ import {
   type FfmpegRunner,
 } from "@mediarr/audiobooks";
 import { AudiobookshelfPublisher, ReadingProgressClient, type AbsMediaType, type AbsAudibleMetadata, type ReaderAccount, type ReaderItem } from "@mediarr/integrations";
-import { AcquisitionOrchestrator, ReleasePushService, RecoveryService } from "@mediarr/acquisition";
+import { AcquisitionOrchestrator, isStorageProblem, ReleasePushService, RecoveryService } from "@mediarr/acquisition";
 import { BookImporter, BookMonitoringService, readBookImportTemplates, assertBookImportTemplates,
   readBookSeriesNamingContext, applyBookSeriesNamingContext, assertBookSeriesNamingContext, bookSeriesNamingRevision,
   bookImportNamingRevision, bookImportPath, identifyBook, matchBook, BookImportNamingError,
@@ -370,7 +403,7 @@ import {
   statIdentity,
   Quarantine,
   scanPayload,
-  SystemSevenZipTool,
+  SystemArchiveTool,
   UnpackOperationJournal,
   RemotePathMapper,
   type FfprobeRunner,
@@ -378,9 +411,12 @@ import {
   type Recycler,
 } from "@mediarr/storage";
 import { NAMING_COLON_KEYS, NAMING_MULTI_EPISODE_KEY, NamingEngine, namingOptionsFromSettings } from "@mediarr/naming";
-import { createBackup, pruneBackups } from "./backup.js";
+import { createBackup, ensureBackupSpace, pruneBackups, pruneSourceSyncBackups } from "./backup.js";
+import { beginMigrationConfigRestorePoint } from "./configRestorePoints.js";
+import { storeProwlarrComparison, syncSourceLinks } from "./sourceLinks.js";
 import { fetchAvailableRelease, readAutoCheck } from "./updates.js";
 import { timedScan } from "./mediaServerScans.js";
+import { handOverToRomm, recordRommHandoff } from "./rommHandoff.js";
 import { alignBackupSchedule, readBackupPolicy } from "./backupPolicy.js";
 import { automaticRestoreDrill } from "./automaticRestoreDrill.js";
 import { uploadAfterBackup } from "./offsiteBackup.js";
@@ -410,10 +446,11 @@ import { lstat, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import {
   compactNotificationMessage,
-  deliverNotification,
   notificationMessageFormat,
   MediaServerClient,
   TdarrClient,
+  CrossSeedClient,
+  RommClient,
   type NotificationMessage,
 } from "@mediarr/integrations";
 import { recordMediaServerPlayStates, toServerPath, type MediaServerPathMapping } from "./mediaServerDrift.js";
@@ -436,14 +473,19 @@ import {
 } from "./adultScope.js";
 import { deleteExpiredSessions } from "./sessions.js";
 import { ensureDefaultPolicies, loadDefaultPolicy, loadPolicyById } from "./policy.js";
+import { createMusicAlbumAcquisitionPorts } from "./musicAlbumAcquisition.js";
+import { acquireMusicAlbumStep, sweepMusicWanted } from "./musicWantedSweep.js";
 import { admitRelaxedSearch, finishRelaxedSearch } from "./qualityRelaxation.js";
 import {
   pauseStalledClientJob,
+  queueRehuntOnce,
   redownloadFailedApplies,
   REDOWNLOAD_FAILURE_REASON,
   replaceStalledDownload,
   stallAutoReplaceEnabled,
 } from "./stalledDownloadReplace.js";
+import { rehuntDispatchFor } from "./rehuntDispatch.js";
+import { ensureLibraryHuntCampaigns } from "./libraryHuntCampaigns.js";
 import { applyNewItemRules, newItemRulesMayApply } from "./newItemRules.js";
 import { resumeAcquisitionDelays } from "./acquisition-delays.js";
 import { applyListRemovals } from "./listRemovals.js";
@@ -451,6 +493,7 @@ import { ensureDefaultRepresentations } from "./representations.js";
 import { createIndexerServices, type IndexerServices } from "../routes/indexers.js";
 import { buildIntegrationClient } from "../routes/integrations.js";
 import { openSettings } from "./secret-fields.js";
+import { deliverReaderLibraryRefresh, postImportIntegrations, READER_LIBRARY_REFRESH_TOPIC } from "./readerLibraryRefresh.js";
 import { applyBandwidthSchedules } from "./bandwidthSchedule.js";
 import {
   recordRemoteStreamApplied,
@@ -468,8 +511,42 @@ import {
 /** A2: job types whose suppressed execution is re-queued later instead of recorded as succeeded. */
 const DEFER_WHEN_SUPPRESSED = new Set(["import.grab"]);
 const SUPPRESSED_DEFER_MS = 15 * 60_000;
+/** An import the storage refuses (rights, space, a lost disk) is tried again this much later, until it works. */
+const STORAGE_RETRY_MS = 30 * 60_000;
 /** A2: max `download.outcome_failed` diagnostics recorded per poll run. */
 const OUTCOME_FAILURE_EVENTS = 5;
+
+/**
+ * The Attention detail of a failed or held import, saying what Mediarr actually does next. A
+ * recovery verdict is quoted only when something acts on it: once the import job has ended nothing
+ * acts on "retry" or "wait", so the grab's real state is described instead.
+ */
+async function importFailureDetail(
+  db: Db,
+  grabId: string,
+  result: { status: string; reason: string | null },
+  decision: { action: string; why: string } | null,
+  retriesExhausted: number | null
+): Promise<string> {
+  const reason = result.reason ?? result.status;
+  if (retriesExhausted !== null)
+    return `${reason}
+
+Mediarr tried this import ${retriesExhausted} times and stopped. The grab is marked failed and this exact release is blocklisted for the item, so a later search picks a different release.`;
+  if (!decision) return reason;
+  if (decision.action !== "retry" && decision.action !== "wait")
+    return `${reason}
+
+Recovery: ${decision.action.toUpperCase()} — ${decision.why}`;
+  const grab = await db.selectFrom("grabs").select("status").where("id", "=", grabId).executeTakeFirst();
+  return grab?.status === "failed"
+    ? `${reason}
+
+Nothing retries this release: the grab is marked failed and the release is blocklisted for the item, so a later search picks a different one.`
+    : `${reason}
+
+Nothing retries this import automatically; it waits here for a decision.`;
+}
 
 /** A short, secret-free classifier for an error: its `code` or class name, never its message. */
 function errorCode(error: unknown): string {
@@ -520,6 +597,8 @@ export interface SubtitleProviderAccessService {
 
 export interface Runtime {
   engine: JobEngine;
+  /** custom notification scripts run only from this folder */
+  notificationScriptsDir: string;
   scheduler: Scheduler;
   homeAssistantMqtt: HomeAssistantMqttApi;
   traktWatchlist: ReturnType<typeof createTraktWatchlistService>;
@@ -731,6 +810,11 @@ const subtitlePlaceJobSchema = z
       .strict(),
   })
   .strict();
+const subtitleSearchFilesJobSchema = z
+  .object({
+    fileAssetIds: z.array(z.string().min(1).max(200)).min(1).max(SUBTITLE_IMPORT_SEARCH_MAX_FILES),
+  })
+  .strict();
 const subtitleTranslateJobSchema = z
   .object({
     artifactId: z.string().uuid(),
@@ -876,6 +960,14 @@ export function createRuntime(
       async () => (await effectBroker.authorize("FILESYSTEM_WRITE", "download.debrid.fetch")).granted
     )
   );
+  // GetComics (Mylar's DDL source): Mediarr downloads the comic itself from public file hosts, a
+  // filesystem write that runs only while the broker grants FILESYSTEM_WRITE (closed in observe).
+  registerDownloadAdapter(
+    new GetComicsAdapter(
+      publicHttp,
+      async () => (await effectBroker.authorize("FILESYSTEM_WRITE", "download.getcomics.fetch")).granted
+    )
+  );
   if (options.testDownloadAdapter) clientRegistry.register(options.testDownloadAdapter); // V3-C3 E2E fake
   const clientRouter = new ClientRouter(db, clientRegistry, secretBox);
   const migrationExecution = new MigrationExecution(db, undefined, options.appConfig?.captainPilotWrites === true);
@@ -894,7 +986,7 @@ export function createRuntime(
     options.testIndexerClient
   );
   const dataDir = options.dataDir ?? "./data";
-  const sevenZip = new SystemSevenZipTool();
+  const archiveTool = new SystemArchiveTool();
   // §28/§29/§30 — download recovery, quarantine and the pre-import payload gate.
   const recovery = new RecoveryService(db);
   const bookMonitoring = new BookMonitoringService(db);
@@ -2119,6 +2211,14 @@ export function createRuntime(
       );
     return result;
   });
+  const musicAlbumAcquisition = createMusicAlbumAcquisitionPorts(db, {
+    musicLibraryRoot,
+    authorizeWrite: authorizeFilesystemWrite,
+    authorizeMutate: (transaction) => authorizeDatabaseMutation(transaction ?? db, "music.import.fulfill"),
+    verifyTarget: (targetPath) => migrationExecution.verifyScopedTarget(targetPath),
+    verifyImportResources: (resources) => migrationExecution.allowsScopedImportResources(resources),
+    ...(options.ffprobeRunner ? { ffprobeRunner: options.ffprobeRunner } : {}),
+  });
   const orchestrator = new AcquisitionOrchestrator({
     db,
     // MediaInfo naming tokens (Radarr/Sonarr "{MediaInfo Simple}"): probed only when a template uses them
@@ -2138,8 +2238,12 @@ export function createRuntime(
       return (await mutationGuard.authorize(op, "acquire")).allowed;
     },
     filesystemWriteCapability: authorizeFilesystemWrite,
+    // Music albums through indexers (Lidarr parity): wanted state + the journaled music import that
+    // Soulseek transfers use, under the same write and mutation authority.
+    musicAlbum: musicAlbumAcquisition,
     domainImportMetadataCapability: transaction => authorizeDatabaseMutation(transaction, "domain.import.complete"),
     domainImportStageRoot: path.join(dataDir, "staging", "domain-imports"),
+    comicArchiveTool: archiveTool,
     bookImportMetadataCapability: (transaction) =>
       authorizeDatabaseMutation(transaction ?? db, "books.import.fulfill"),
     audiobookImportMetadataCapability: authorizeAudiobookMetadata,
@@ -2209,9 +2313,26 @@ export function createRuntime(
     clientRouter,
     events,
     fetchReleaseFile: async (url, options) => {
+      const indexer = await db
+        .selectFrom("indexers")
+        .selectAll()
+        .where("id", "=", options.indexerId)
+        .executeTakeFirst();
+      const client = indexer ? await indexerServices.clientFor(indexer).catch(() => null) : null;
+      if (client?.resolveDownload) {
+        try {
+          const resolved = await client.resolveDownload(url);
+          return "content" in resolved ? resolved.content : resolved;
+        } catch (err) {
+          // Nothing but this indexer's own session can open the link: a download client cannot.
+          return {
+            rejected: `The indexer did not supply the release (${sanitizeForEgress((err as Error).message).value}); no torrent was added.`,
+          };
+        }
+      }
       let response;
       try {
-        response = await clientHttp.request(url, options?.captureMagnet ? { redirect: "capture-magnet" } : {});
+        response = await clientHttp.request(url, options.captureMagnet ? { redirect: "capture-magnet" } : {});
       } catch (err) {
         // The indexer answered with an error status: the download client would get the same answer.
         // Transport and policy failures still fall back to a client-side URL fetch.
@@ -2221,7 +2342,7 @@ export function createRuntime(
       }
       const location = response.headers["location"];
       if (response.statusCode >= 300 && response.statusCode < 400) {
-        if (options?.captureMagnet && typeof location === "string" && /^magnet:/i.test(location))
+        if (options.captureMagnet && typeof location === "string" && /^magnet:/i.test(location))
           return { magnetUrl: location };
         if (typeof location !== "string" || location.trim() === "")
           return { rejected: "The torrent provider returned an empty redirect; no torrent was added." };
@@ -2277,7 +2398,7 @@ export function createRuntime(
         stagingRoot: path.join(dataDir, "staging", "unpack"),
         authorizeWrite: async () =>
           (await migrationExecution.partial()) ? null : authorizeFilesystemWrite(),
-        externalTool: sevenZip,
+        externalTool: archiveTool,
         reservation: () =>
           UnpackOperationJournal.begin(db, {
             grabId,
@@ -2323,6 +2444,7 @@ export function createRuntime(
       return { failClosed: true, reason };
     },
     loadPolicyForProfile: (profileId, policyDb = db) => loadPolicyById(policyDb, profileId),
+    loadDefaultPolicy: (policyDb = db) => loadDefaultPolicy(policyDb),
     loadCurrentBookPolicy: (profileId) => loadPolicyById(db, profileId),
   });
 
@@ -2363,6 +2485,7 @@ export function createRuntime(
       artistFolder: "music",
       albumFolder: "music",
       trackFile: "music",
+      multiDiscTrackFile: "music",
       authorFolder: "book",
       bookFile: "book",
     };
@@ -2424,7 +2547,11 @@ export function createRuntime(
         return message.slice(0, 500);
       },
     });
+    // Observe denies downloads.poll, so close answered download failures here as well: this only
+    // resolves Attention items and touches no download, file or client.
+    const recoveredFailures = await recoverSupersededDownloadFailures(db, attention).catch(() => 0);
     return {
+      recoveredFailures,
       clients: observations.length,
       healthy: observations.filter((o) => o.state === "healthy").length,
       failed: observations.filter((o) => o.state === "failed").length,
@@ -2433,11 +2560,12 @@ export function createRuntime(
     };
   });
 
+  // A failed import journal retries the same import after a minute, then after two (3 attempts).
   const enqueueGrabImport = (grabId: string, correlationId: string) =>
     engine.enqueue(
       "import.grab",
       { grabId },
-      { idempotencyKey: `import:${grabId}`, correlationId }
+      { idempotencyKey: `import:${grabId}`, correlationId, backoffBaseMs: 60_000 }
     );
   const downloadProgressThrottle = new DownloadProgressThrottle();
   engine.registerHandler("downloads.poll", async (ctx) => {
@@ -2506,7 +2634,7 @@ export function createRuntime(
                 : reason.includes("unprovable")
                   ? `${grab?.release_title ?? "Download"} requires reconciliation`
                   : `${grab?.release_title ?? "Download"} failed`,
-            detail: reason,
+            detail: downloadFailureText(reason),
             source: "download-recovery",
             affected: {
               activityId: `grab:${outcome.grabId}`,
@@ -2553,6 +2681,8 @@ export function createRuntime(
       enqueued: [] as string[],
       failed: [{ grabId: "*", error: "reconcile query failed" }],
     }));
+    // A failure the same title and version has since been imported past no longer needs attention.
+    await recoverSupersededDownloadFailures(db, attention).catch(() => 0);
     if (pollError) throw pollError;
     return {
       checked: outcomes.length,
@@ -2568,12 +2698,13 @@ export function createRuntime(
     return replaceStalledDownload(db, grabId, {
       recovery,
       pause: (id) => pauseStalledClientJob(db, id, { clientRegistry, effectBroker, secretBox }),
-      enqueueSearch: ({ resourceRef, representationSlot, grabId: stalledGrabId }) =>
-        engine.enqueue(
+      enqueueSearch: async ({ resourceRef, representationSlot, grabId: stalledGrabId }, tx) =>
+        (await engine.enqueueInTransaction(
+          tx,
           "acquire.search",
           { resourceRef, ...(representationSlot ? { representationSlot } : {}) },
           { resourceRef, correlationId: ctx.correlationId, idempotencyKey: `stall-replace-search:${stalledGrabId}` }
-        ),
+        )).id,
       log: async (payload, resourceRef) => {
         await events.append("download.stall_replaced", { correlationId: ctx.correlationId, jobId: ctx.jobId, resourceRef, payload });
       },
@@ -2662,6 +2793,73 @@ export function createRuntime(
     return result;
   });
 
+  /**
+   * The post-import plan for files an import placed (TODO 209/212/213): the built-in processors and
+   * the owner-installed plugins, with every processor failure recorded as an event. Shared by grab
+   * imports and direct imports (podcast episodes, periodical issues, creator media).
+   */
+  const planImportFollowUps = async (
+    ctx: JobContext,
+    importedFiles: readonly string[],
+    torrent: Awaited<ReturnType<typeof completedTorrentOf>> | null,
+    source: Record<string, string>
+  ) => {
+    const postImportContext = {
+      importedFiles,
+      handoff: await postImportHandoffPaths(db, importedFiles),
+      integrations: await postImportIntegrations(db, secretBox),
+      partialMigration: await migrationExecution.partial(),
+    };
+    // cross-seed (optional) gets only the infohash of a torrent Mediarr grabbed itself; it is
+    // handed to the built-in processors only, never to owner-installed plugins.
+    const plan = planPostImport({ ...postImportContext, torrent }, BUILT_IN_POST_PROCESSORS);
+    // owner-installed plugins (TODO 212/213) plan in isolated processes; their steps are
+    // validated against what the built-ins may plan before anything is enqueued
+    try {
+      const pluginFiles = await discoverPluginFiles(options.appConfig?.pluginDir);
+      if (pluginFiles.length > 0) {
+        const external = await planExternalPostImport(postImportContext, pluginFiles);
+        plan.steps.push(...external.steps);
+        plan.failed.push(...external.failed);
+      }
+    } catch (error) {
+      // the import already succeeded; a plugin host failure never undoes or fails it
+      plan.failed.push({
+        processor: "plugin-host",
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    for (const failure of plan.failed) {
+      await events.append("postprocessor.failed", {
+        correlationId: ctx.correlationId,
+        payload: { processor: failure.processor, error: failure.error.slice(0, 300), ...source },
+      });
+    }
+    return plan;
+  };
+
+  /**
+   * Media Truth, Tdarr, media-server and reader-library follow-ups for an import that did not run
+   * through a grab (audit 2026-12-24, finding 3). Bookkeeping around a finished import: a failure
+   * here is recorded and never fails the import itself.
+   */
+  const runDirectPostImport = async (ctx: JobContext, resourceRef: string, files: readonly (string | null | undefined)[]) => {
+    try {
+      const present = await presentImportedPaths(db, files.filter((file): file is string => typeof file === "string"));
+      if (present.length === 0) return { dispatched: false };
+      const plan = await planImportFollowUps(ctx, present, null, { resourceRef });
+      return await dispatchDirectPostImport(ctx, engine, { resourceRef }, plan);
+    } catch (error) {
+      ctx.signal.throwIfAborted();
+      await events.append("postprocessor.failed", {
+        correlationId: ctx.correlationId,
+        resourceRef,
+        payload: { processor: "post-import-dispatch", error: (error instanceof Error ? error.message : String(error)).slice(0, 300) },
+      });
+      return { dispatched: false };
+    }
+  };
+
   engine.registerHandler("import.grab", async (ctx) => {
     const { grabId } = ctx.payload as { grabId: string };
     // C1/B6: importing places files (a filesystem side effect). Under the deny-all (Observe) profile
@@ -2711,6 +2909,50 @@ export function createRuntime(
         );
       throw error;
     }
+    // The journal failed while the grab stayed active. Earlier attempts retry the same import with
+    // the job's backoff; the last one fails the grab, which blocklists this exact release. A storage
+    // problem says nothing about the release: the download is kept and tried until the storage works.
+    let retriesExhausted: number | null = null;
+    if (result.status === "failed" && result.retryable) {
+      const attempt = ctx.attempt ?? 1;
+      const maxAttempts = ctx.maxAttempts ?? 1;
+      const title =
+        (await db.selectFrom("grabs").select("release_title").where("id", "=", grabId).executeTakeFirst())
+          ?.release_title ?? "Download";
+      const storage = attempt >= maxAttempts && isStorageProblem(result.reason);
+      if (attempt < maxAttempts || storage) {
+        await attention.raise({
+          fingerprint: `activity:grab:${grabId}:import-retrying`,
+          kind: "import-failed",
+          severity: "warning",
+          title: `${title} import failed; retrying automatically`,
+          detail: `${result.reason ?? "import failed"}
+
+${storage
+  ? `The library or download storage refuses this import. The download is kept, nothing is blocklisted, and Mediarr tries again every ${STORAGE_RETRY_MS / 60_000} minutes until the storage works.`
+  : `Mediarr retries this import automatically (attempt ${attempt} of ${maxAttempts} failed).`}`,
+          source: "import-recovery",
+          affected: { activityId: `grab:${grabId}`, grabId, planId: result.planId },
+          actions: ["resolve"],
+        });
+        if (storage)
+          throw new JobDeferredError(
+            new Date(Date.now() + STORAGE_RETRY_MS).toISOString(),
+            `import waits for storage: ${result.reason ?? "import failed"}`
+          );
+        throw new Error(`import attempt ${attempt} of ${maxAttempts} failed: ${result.reason ?? "import failed"}`);
+      }
+      await orchestrator.failGrabImport(
+        grabId,
+        `${result.reason ?? "import failed"} (after ${maxAttempts} attempts)`
+      );
+      retriesExhausted = maxAttempts;
+    }
+    // the retried import has ended: no stale "retrying" notice stays behind
+    const retrying = await db.selectFrom("attention_incidents").select("id")
+      .where("fingerprint", "=", `activity:grab:${grabId}:import-retrying`)
+      .where("state", "in", ["open", "snoozed"]).execute();
+    for (const incident of retrying) await attention.resolve(incident.id);
     if (result.status === "failed" || result.status === "needs_review") {
       await UnpackOperationJournal.retainForReview(db, grabId, result.reason ?? result.status);
     }
@@ -2720,40 +2962,38 @@ export function createRuntime(
     if (result.status === "imported" && postImportFiles.length > 0) {
       // post-processors (TODO 209): Media Truth analysis, Tdarr scan, media-server refresh. Each
       // plans durable steps; one that throws is skipped and never affects the import.
-      const postImportContext = {
-          importedFiles: postImportFiles,
-          handoff: await postImportHandoffPaths(db, postImportFiles),
-          integrations: await db
-            .selectFrom("integrations")
-            .select(["id", "kind"])
-            .where("enabled", "=", 1)
-            .execute(),
-          partialMigration: await migrationExecution.partial(),
-        };
-      const plan = planPostImport(postImportContext, BUILT_IN_POST_PROCESSORS);
-      // owner-installed plugins (TODO 212/213) plan in isolated processes; their steps are
-      // validated against what the built-ins may plan before anything is enqueued
-      try {
-        const pluginFiles = await discoverPluginFiles(options.appConfig?.pluginDir);
-        if (pluginFiles.length > 0) {
-          const external = await planExternalPostImport(postImportContext, pluginFiles);
-          plan.steps.push(...external.steps);
-          plan.failed.push(...external.failed);
-        }
-      } catch (error) {
-        // the import already succeeded; a plugin host failure never undoes or fails it
-        plan.failed.push({
-          processor: "plugin-host",
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-      for (const failure of plan.failed) {
-        await events.append("postprocessor.failed", {
-          correlationId: ctx.correlationId,
-          payload: { processor: failure.processor, error: failure.error.slice(0, 300), grabId },
-        });
-      }
+      const plan = await planImportFollowUps(
+        ctx,
+        postImportFiles,
+        await completedTorrentOf(db, clientRegistry, grabId),
+        { grabId }
+      );
       await dispatchPostImport(ctx, engine, grabId, result.planId, plan);
+      // New video files get their subtitles now, not when the sweep reaches them (audit finding 1).
+      await queueImportSubtitleSearchSafely(ctx, { paths: postImportFiles }, `grab:${grabId}:${result.planId ?? "none"}`);
+    }
+    if (result.status === "imported") {
+      // Radarr/Sonarr "category after import": the finished torrent keeps seeding under its own label.
+      const moved = await applyImportedCategory({
+        db,
+        adapterFor: (kind) => {
+          try {
+            return clientRegistry.get(kind);
+          } catch {
+            return null;
+          }
+        },
+        configFor: (client) => toClientConfig(client, secretBox),
+        authorize: async () => {
+          const grant = await effectBroker.authorize("EXTERNAL_MUTATION", "download.setCategory");
+          return grant.granted ? grant.capability : null;
+        },
+      }, grabId).catch((error: unknown) => ({ status: "failed" as const, clientId: "", reason: String(error).slice(0, 300) }));
+      if (moved.status !== "skipped")
+        await events.append(moved.status === "applied" ? "download.category-moved" : "download.category-move-failed", {
+          correlationId: ctx.correlationId,
+          payload: { grabId, ...moved },
+        });
     }
     if (result.status === "failed" || result.status === "needs_review") {
       const grab = await db
@@ -2828,11 +3068,7 @@ export function createRuntime(
             : "import-failed",
         severity: result.status === "needs_review" ? "critical" : "warning",
         title: `${grab?.release_title ?? "Download"} import ${result.status === "needs_review" ? "requires review" : "failed"}`,
-        detail: recoveryDecision
-          ? `${result.reason ?? result.status}
-
-Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
-          : (result.reason ?? result.status),
+        detail: await importFailureDetail(db, grabId, result, recoveryDecision, retriesExhausted),
         source: "import-recovery",
         affected: {
           activityId: `grab:${grabId}`,
@@ -3009,8 +3245,32 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
     },
     { concurrency: 1 }
   );
-  engine.registerHandler("hunt.tick", async (ctx) => hunt.tick(ctx.signal));
+  engine.registerHandler("hunt.tick", async (ctx) => {
+    // Books and audiobooks get their built-in "Missing …" campaign once something is wanted, as
+    // comics do on adoption (audit 2026-12-24, finding 5). Seeding never fails the tick itself.
+    await ensureLibraryHuntCampaigns(db, hunt).catch(async (error: unknown) => {
+      ctx.signal.throwIfAborted();
+      await events.append("hunt.campaign-seed-failed", {
+        correlationId: ctx.correlationId,
+        payload: { reason: (error instanceof Error ? error.message : String(error)).slice(0, 300) },
+      });
+    });
+    return hunt.tick(ctx.signal);
+  });
   engine.registerHandler("series.search", (ctx) => seriesSearch.dispatch(ctx));
+  // Series library import (owner decision 2026-12-16): preview maps a show folder's files to
+  // episodes; apply registers the approved files in place through the canonical registration fence.
+  engine.registerHandler("library.import-series-folder", (ctx) =>
+    runSeriesFolderImport(
+      {
+        db,
+        roots: () => workbenchRegisteredRoots,
+        orchestrator,
+        authorizeRegistration: (trx) => authorizeDatabaseMutation(trx, "workbench.video.register"),
+      },
+      ctx
+    )
+  );
   engine.registerHandler("series.search-recover", (ctx) => seriesSearch.recover(ctx));
 
   // Series structure (master TODO 077/082/083): a series added from TMDB gets its seasons and
@@ -3061,13 +3321,60 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
           "Episode metadata binding is held by the current runtime mode"
         );
     };
-    const structure = await loadSeriesSyncStructure(db, seriesId, tmdbId, {
-      readTmdb: (id) =>
-        metadataGovernor.schedule("tmdb", "background", () => tmdb.seriesStructure(id, ctx.signal), ctx.signal),
-      readByTvdb: (id) =>
-        metadataGovernor.schedule("tmdb", "background", () => tmdb.seriesStructureByTvdb(id, ctx.signal), ctx.signal),
-      authorize: authorizeEpisodeMetadata,
-    });
+    // A TMDB title match that TheTVDB contradicts (or cannot confirm) is held for the operator's
+    // review: the job finishes, one Attention item names the series, and it clears after a sync
+    // that passes. Retrying hourly cannot change the answer and only fills the failed-jobs list.
+    const identityReviewFingerprint = `series-identity-review:${seriesId}`;
+    let structure: Awaited<ReturnType<typeof loadSeriesSyncStructure>>;
+    try {
+      structure = await loadSeriesSyncStructure(db, seriesId, tmdbId, {
+        readTmdb: (id) =>
+          metadataGovernor.schedule("tmdb", "background", () => tmdb.seriesStructure(id, ctx.signal), ctx.signal),
+        readByTvdb: (id) =>
+          metadataGovernor.schedule("tmdb", "background", () => tmdb.seriesStructureByTvdb(id, ctx.signal), ctx.signal),
+        readSeason: (id, season) =>
+          metadataGovernor.schedule("tmdb", "background", () => tmdb.seasonEpisodes(id, season, ctx.signal), ctx.signal),
+        authorize: authorizeEpisodeMetadata,
+      });
+    } catch (error) {
+      if (
+        !(error instanceof EpisodeOrderNeedsReviewError) &&
+        !(error instanceof ProviderIdentityConflictError) &&
+        !(error instanceof MetadataNoMatchError)
+      )
+        throw error;
+      const series = await db.selectFrom("series").select("title").where("identity_id", "=", seriesId).executeTakeFirst();
+      const title = series?.title ?? "A series";
+      if (error instanceof MetadataNoMatchError) {
+        // TMDB removed the entry or never had this series: an answer, not an outage to retry.
+        await attention.raise({
+          fingerprint: identityReviewFingerprint,
+          kind: "series-identity-review",
+          severity: "warning",
+          title: `${title}: not found on TMDB`,
+          detail: `TMDB has no entry for ${title} (entry ${tmdbId}, or the one its TheTVDB link points to), so Mediarr cannot add new episodes for it. The episodes and files it already has stay as they are; Mediarr checks again on the next refresh.`,
+          source: "series.sync-episodes",
+          affected: [`series:${seriesId}`],
+          actions: ["resolve"],
+        });
+        return { held: "tmdb entry missing" };
+      }
+      await attention.raise({
+        fingerprint: identityReviewFingerprint,
+        kind: "series-identity-review",
+        severity: "warning",
+        title: `${title}: TMDB match needs review`,
+        detail: `${title} was matched to TMDB entry ${tmdbId} by title, and TheTVDB does not confirm that entry, so Mediarr does not update its episodes. Open the series, then Episode order → TMDB entry to correct the match.`,
+        source: "series.sync-episodes",
+        affected: [`series:${seriesId}`],
+        actions: ["resolve"],
+      });
+      return {
+        held: "series identity review",
+        reasons: error instanceof EpisodeOrderNeedsReviewError ? error.reasons : ["provider-identity-conflict"],
+      };
+    }
+    await attention.recover(identityReviewFingerprint);
     const repo = new SeriesRepository(db);
     const existingSeasons = new Map(
       (
@@ -3335,6 +3642,12 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
       .parse(ctx.payload);
     return musicCatalog.processPage(payload, ctx.signal);
   });
+  engine.registerHandler("music.follow-sweep", async () =>
+    sweepFollowedArtists(db, (artistId) => musicCatalog.start(artistId))
+  );
+  engine.registerHandler("music.follow-adopt", async (ctx) =>
+    adoptFollowedReleases(db, ctx.payload, `job:${ctx.jobId}`)
+  );
   engine.registerHandler("music.resolve-tracks", async (ctx) => {
     const { albumId, releaseGroupMbid } = ctx.payload as {
       albumId: string;
@@ -3381,6 +3694,49 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
       };
     });
   });
+
+  /**
+   * A newly imported podcast episode is published to every enabled Audiobookshelf integration's
+   * podcast library (audit 2026-12-24, finding 6): `podcasts.publish` existed but nothing queued it.
+   * Publishing is a follow-up of a finished import: admission is checked by the job's own effect
+   * class, and a refusal is recorded without failing the import.
+   */
+  const queuePodcastPublish = async (ctx: JobContext, episodeId: string, file: string | null | undefined) => {
+    if (typeof file !== "string" || !path.isAbsolute(file)) return [];
+    const targets = await db
+      .selectFrom("integrations")
+      .select("id")
+      .where("kind", "=", "audiobookshelf")
+      .where("enabled", "=", 1)
+      .orderBy("id")
+      .execute();
+    const folder = path.dirname(file);
+    const queued: string[] = [];
+    for (const target of targets) {
+      try {
+        queued.push(await ctx.enqueueChild(
+          "podcasts.publish",
+          { episodeId, integrationId: target.id, folder },
+          {
+            idempotencyKey: `podcast-publish:${episodeId}:${target.id}:${createHash("sha256").update(file).digest("hex").slice(0, 16)}`,
+            correlationId: ctx.correlationId,
+            resourceRef: `podcast-episode:${episodeId}`,
+          }
+        ));
+      } catch (error) {
+        ctx.signal.throwIfAborted();
+        await events.append("podcast.publish.skipped", {
+          correlationId: ctx.correlationId,
+          resourceRef: `podcast-episode:${episodeId}`,
+          payload: {
+            integrationId: target.id,
+            note: (error instanceof Error ? error.message : String(error)).slice(0, 300),
+          },
+        });
+      }
+    }
+    return queued;
+  };
 
   // Podcast episode acquisition (M38): download the enclosure → Media Truth → journaled import →
   // link → apply the show's retention window. Composes Download + Media Truth + Naming + Journal +
@@ -3462,6 +3818,8 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
         resourceRef: `podcast-episode:${episodeId}`,
         payload: { file: result.file },
       });
+      await runDirectPostImport(ctx, resourceRef, [result.file]);
+      await queuePodcastPublish(ctx, episodeId, result.file);
     } else {
       // durable, per-episode reason so the UI can explain and offer a retry (TODO 113)
       await new PodcastRepository(db).recordAttempt(episodeId, result.reason ?? "download failed");
@@ -3545,6 +3903,7 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
       resourceRef,
       payload: { file: result.file },
     });
+    await runDirectPostImport(ctx, resourceRef, [result.file]);
     const issue = await periodicals.getIssue(issueId);
     const publication = issue ? await periodicals.getPublication(issue.publicationIdentityId) : null;
     if (publication && (await mutationGuard.allowsDestructive("periodical.retention"))) {
@@ -3753,6 +4112,66 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
     }
     return { searched: wanted.length };
   });
+  // Music wanted sweep (Lidarr parity): a bounded batch of monitored, released albums with missing
+  // tracks, each worked by its own durable job. Nothing is enqueued while acquisition is suppressed.
+  engine.registerHandler("music.wanted-sweep", async (ctx) =>
+    sweepMusicWanted({
+      db,
+      authorize: () => mutationGuard.authorize("music.acquire", "acquire"),
+      enqueueAlbum: (albumIdentityId) =>
+        engine.enqueue(
+          "music.album-acquire",
+          { albumIdentityId },
+          {
+            resourceRef: `album:${albumIdentityId}`,
+            idempotencyKey: `music-album-acquire:${albumIdentityId}`,
+            correlationId: ctx.correlationId,
+          }
+        ),
+    })
+  );
+  // One album's round: indexers first, then one guarded Soulseek handover (no acceptable release,
+  // no music indexer, or still missing six hours after the first indexer grab).
+  engine.registerHandler("music.album-acquire", async (ctx) => {
+    const { albumIdentityId } = ctx.payload as { albumIdentityId: string };
+    if (typeof albumIdentityId !== "string" || !/^[0-9a-f-]{36}$/i.test(albumIdentityId))
+      throw new AppError(ErrorCode.VALIDATION_FAILED, "Invalid music album", 400);
+    const result = await acquireMusicAlbumStep(
+      {
+        db,
+        wanted: (albumId) => musicAlbumAcquisition.wanted(albumId),
+        blocked: async (resourceRef) => {
+          const tombstone = await tombstones.blockFor(resourceRef, null);
+          if (tombstone) return `reacquisition blocked by deletion tombstone ${tombstone.id} (${tombstone.reason})`;
+          const blocked = await acquisitionExclusions.find({ resourceRef });
+          return blocked ? `acquisition blocked by ${blocked.kind} ${blocked.id} (${blocked.reason})` : null;
+        },
+        authorize: () => mutationGuard.authorize("music.acquire", "acquire"),
+        musicIndexersAvailable: async () => (await indexersForDomain(db, "music")).length > 0,
+        searchIndexers: async (resourceRef) => {
+          await prepareIndexers();
+          const { perSlot } = await orchestrator.acquireItem(resourceRef, await loadDefaultPolicy(db), {
+            trigger: "auto",
+            correlationId: ctx.correlationId,
+            signal: ctx.signal,
+          });
+          return perSlot[0]!.result;
+        },
+        soulseekConfigured: () => soulseek.isConfigured(),
+        requestSoulseek: async (albumId) => {
+          const queued = await commands.requestMusicAcquisition(albumId, ctx.correlationId);
+          return { enqueued: queued.enqueued, reason: queued.reason ?? null };
+        },
+      },
+      albumIdentityId
+    );
+    await events.append(`music.acquire.${result.outcome}`, {
+      correlationId: ctx.correlationId,
+      resourceRef: `album:${albumIdentityId}`,
+      payload: { reason: result.reason, ...(result.grabId ? { grabId: result.grabId } : {}) },
+    });
+    return result;
+  });
   engine.registerHandler("series.scene-mappings", async () =>
     refreshSceneMappings({ db, http: options.directMediaHttp ?? publicHttp })
   );
@@ -3958,6 +4377,7 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
         resourceRef: ref,
         payload: { file: result.file, snapshotId: result.snapshotId },
       });
+      await runDirectPostImport(ctx, ref, [result.file]);
       // Once the creator folder exists, give it channel artwork (TODO 316); once per creator.
       const owner = await db
         .selectFrom("creator_media as m")
@@ -4360,6 +4780,24 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
       payload: { root: root.path, scanned: result.scanned, imported: result.imported,
         skipped: result.skipped, review: result.review, complete: result.complete },
     });
+    // Newly scanned series may carry Mylar's cvinfo: link and follow them without waiting for the
+    // next scheduled adoption run.
+    await engine.enqueue("comics.adopt", {}, { idempotencyKey: `comics-adopt:${ctx.jobId}` });
+    return result;
+  });
+
+  // Comics without Mylar: link series to ComicVine from Mylar's cvinfo files, follow them, and keep
+  // one comic-series monitor source per followed series. The source records ComicVine's issues as
+  // monitored issues; Hunt then searches the missing ones (GetComics first, then the indexers).
+  engine.registerHandler("comics.adopt", async (ctx) => {
+    if (!(await comicLibraryWritable(comicLibraryRoot)))
+      return { waiting: "The comic library is read-only; Mediarr takes comics over once it can write there." };
+    const adopted = await adoptComicSeriesFromCvinfo(db, { signal: ctx.signal });
+    const sources = await syncComicSeriesMonitorSources(db, monitor);
+    const huntCampaignCreated = await ensureComicsHuntCampaign(db, hunt);
+    const result = { ...adopted, sources, huntCampaignCreated };
+    if (adopted.linked > 0 || sources.created > 0)
+      await events.append("comics.adopted", { correlationId: ctx.correlationId, jobId: ctx.jobId, payload: result });
     return result;
   });
 
@@ -4905,6 +5343,28 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
     return result;
   });
 
+  // Seed handoff: each open seed contract's goal is pushed into the torrent client holding it and
+  // re-asserted after a Mediarr restart (new boot id) or every few hours (client restarts).
+  const seedHandoffBootId = randomUUID();
+  engine.registerHandler("downloads.seed-handoff", async () =>
+    runSeedHandoff({
+      db,
+      bootId: seedHandoffBootId,
+      adapterFor: (kind) => {
+        try {
+          return clientRegistry.get(kind);
+        } catch {
+          return null;
+        }
+      },
+      configFor: (client) => toClientConfig(client, secretBox),
+      authorizeExternal: async () => {
+        const grant = await effectBroker.authorize("EXTERNAL_MUTATION", "download.setSeedPolicy");
+        return grant.granted ? grant.capability : null;
+      },
+      authorizeRecord: (trx) => authorizeDatabaseMutation(trx, "download.seed-handoff.record"),
+    }), { concurrency: 1 });
+
   // FE010: reads the media servers' live sessions (nothing external changes) and asks for a
   // bandwidth pass when a remote stream starts or stops; that pass is the guarded mutation.
   engine.registerHandler("clients.remote-stream", async () =>
@@ -5106,35 +5566,34 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
     if (!(await createMutationGuard(db).authorize("recovery.rehunt-sweep", "acquire")).allowed)
       return { skipped: "acquisition is not allowed in the current runtime mode" };
     const due = await recovery.dueRehunts();
+    // Each domain re-hunts through the same acquisition job as its manual "re-Hunt now" (routes/
+    // recovery.ts): books by format through books.acquire, every other searchable kind through
+    // acquire.search. A kind without an automatic search (or the adult domain while it is off)
+    // stays due and untouched (audit 2026-12-24, finding 4).
+    const adultOn = await adultEnabled(db);
     let queued = 0;
+    let unsupported = 0;
     for (const rehunt of due) {
-      // acquire.search covers films and episodes; other domains keep their own acquisition jobs
-      if (!/^(movie|episode):/.test(rehunt.resourceRef)) continue;
+      const dispatch = rehuntDispatchFor(rehunt.resourceRef, rehunt.representation, adultOn);
+      if (!dispatch) {
+        unsupported++;
+        continue;
+      }
       try {
-        await engine.enqueue(
-          "acquire.search",
-          {
+        const jobId = await queueRehuntOnce(db, rehunt, async (tx) =>
+          (await engine.enqueueInTransaction(tx, dispatch.type, dispatch.payload, {
             resourceRef: rehunt.resourceRef,
-            ...(rehunt.representation ? { representationSlot: rehunt.representation } : {}),
-          },
-          {
-            resourceRef: rehunt.resourceRef,
-            correlationId: ctx.correlationId,
+            // an adult re-hunt never shares the sweep's correlation with the other domains
+            correlationId: dispatch.adult ? randomUUID() : ctx.correlationId,
             idempotencyKey: `rehunt:${rehunt.resourceRef}:${rehunt.attempts}`,
-          }
+          })).id
         );
+        if (jobId !== null) queued++;
       } catch {
         continue; // refused at admission: stays due and is tried again on the next sweep
       }
-      await db
-        .updateTable("recovery_rehunts")
-        .set({ next_attempt_at: null, updated_at: new Date().toISOString() })
-        .where("resource_ref", "=", rehunt.resourceRef)
-        .where("attempts", "=", rehunt.attempts)
-        .execute();
-      queued++;
     }
-    return { due: due.length, queued };
+    return { due: due.length, queued, unsupported };
   });
 
   engine.registerHandler("acquisition.held-grabs", async () =>
@@ -5196,6 +5655,28 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
       { providerPriority: [...METADATA_REFRESH_CHAINS[kind]!] },
       "background"
     );
+    // A refused key is the operator's to fix, not an outage to retry: say so once in Attention and
+    // finish the job. The enrichment sweep picks the item up again a day later.
+    for (const provider of ["tmdb", "tvdb"] as const) {
+      const label = provider === "tmdb" ? "TMDB" : "TheTVDB";
+      const fingerprint = `enrichment:credential-rejected:${provider}`;
+      if (report.providersSkipped.some((f) => f.provider === provider && f.reason === "credential rejected"))
+        await attention.raise({
+          fingerprint,
+          kind: "metadata-provider-credential-rejected",
+          severity: "warning",
+          title: `${label} rejects the configured API key`,
+          detail: `${label} refused the API key${provider === "tvdb" ? " or PIN" : ""} under Integrations → Metadata providers, so it adds no artwork or episode data until the key is replaced.`,
+          source: "library.enrich",
+          actions: ["resolve"],
+        });
+      else if (
+        METADATA_REFRESH_CHAINS[kind]!.includes(provider) &&
+        !report.providersFailed.some((f) => f.provider === provider) &&
+        !report.providersSkipped.some((f) => f.provider === provider && f.reason === "not configured")
+      )
+        await attention.recover(fingerprint);
+    }
     if (report.providersFailed.some((f) => f.provider === "tmdb")) {
       throw new Error("governed TMDB enrichment is temporarily unavailable");
     }
@@ -6027,294 +6508,264 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
     const integrityRoots = workbenchRegisteredRoots.filter(
       (root) => unregisteredMediaDomainForRoot(root) !== null
     );
-    const scan = await scanLibraryRoots(
-      integrityRoots.map((root) => root.path),
-      {
-        signal: ctx.signal,
-      }
-    );
-    const { onDisk, collisions } = scan;
+    const scan = await scanIntegrityRoots(integrityRoots.map((root) => root.path), ctx.signal);
+    try {
+      const { collisions } = scan;
 
-    // TODO 259: the adult library root is scanned in the same walk but reported separately. Every
-    // path whose most specific registered root is the adult root, and every adult file asset, is
-    // private: the public report, job result and completion event never contain or count it (also
-    // when the adult root is nested inside another library root). A private pass records adult
-    // findings in their own app setting and marks vanished adult files missing.
-    const adultRoot = integrityRoots.find((root) => root.id === ADULT_ROOT_ID) ?? null;
-    const owningRoot = (value: string) => {
-      const resolved = nodePath.resolve(value);
-      return integrityRoots
-        .filter((registeredRoot) => isWithin(nodePath.resolve(registeredRoot.path), resolved))
-        .sort((x, y) => y.path.length - x.path.length)[0];
-    };
-    const isPrivatePath = (value: string) => adultRoot !== null && owningRoot(value) === adultRoot;
-    const adultAssetIds = await adultFileAssetIds(db);
+      // TODO 259: the adult library root is scanned in the same walk but reported separately. Every
+      // path whose most specific registered root is the adult root, and every adult file asset, is
+      // private: the public report, job result and completion event never contain or count it (also
+      // when the adult root is nested inside another library root). A private pass records adult
+      // findings in their own app setting and marks vanished adult files missing.
+      const adultRoot = integrityRoots.find((root) => root.id === ADULT_ROOT_ID) ?? null;
+      const adultAssetIds = await adultFileAssetIds(db);
 
-    const assets = await db
-      .selectFrom("file_assets")
-      .select(["id", "path", "device_id", "size_bytes", "mtime", "inode"])
-      .where("missing_since", "is", null)
-      .execute();
-    const isPrivateAsset = (asset: { id: string; path: string }) =>
-      adultAssetIds.has(asset.id) || isPrivatePath(asset.path);
-    const publicAssets = assets.filter((asset) => !isPrivateAsset(asset));
-    const privateAssets = assets.filter(isPrivateAsset);
-    const publicOnDisk = [...onDisk].filter((candidate) => !isPrivatePath(candidate));
-    const privateOnDisk = [...onDisk].filter(isPrivatePath);
-    const known = new Set<string>(assets.map((asset) => nodePath.resolve(asset.path)));
-    const reconcileInventory = async (group: typeof assets) => {
-      let missing = 0;
-      let unavailable = 0;
-      const missingIds: string[] = [];
-      // Each classification re-proves the file through its parent folders (about ten share calls);
-      // one at a time that was most of the 25-minute scan for 90,000 files. Sixteen run side by
-      // side; every check, and every missing mark, is exactly the same as before.
-      let next = 0;
-      const worker = async () => {
-        for (;;) {
-          const asset = group[next++];
-          if (!asset) return;
-          const presence = await scan.classify(asset.path, asset.device_id);
-          if (presence === "unknown") unavailable++;
-          if (presence === "missing") {
-            ctx.signal.throwIfAborted();
-            const changed = await db
-              .updateTable("file_assets")
-              .set({ missing_since: new Date().toISOString() })
-              .where("id", "=", asset.id)
-              .where("path", "=", asset.path)
-              .where("missing_since", "is", null)
-              .executeTakeFirst();
-            missing += Number(changed.numUpdatedRows);
-            if (Number(changed.numUpdatedRows) === 1) missingIds.push(asset.id);
-          }
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(16, group.length) }, () => worker()));
-      return { markedMissing: missing, unavailableAssets: unavailable, missingIds };
-    };
-    const collectUnknown = async (candidates: string[]) => {
-      const found: string[] = [];
-      for (const candidate of candidates) {
-        if (found.length >= 500) break;
-        const root = owningRoot(candidate);
-        if (
-          root &&
-          supportsUnregisteredMediaPath(root, candidate) &&
-          !known.has(candidate) &&
-          (await scan.classify(candidate)) === "present"
-        )
-          found.push(candidate);
-      }
-      return found;
-    };
-    // A restart can renumber every mount. The recorded number is repaired first, and only for files
-    // that are provably the same (path, inode, size, modification time), so the missing-file check
-    // below and every later identity guard compare against the number the storage has now.
-    const currentDevice = (assetPath: string) => {
-      const stat = scan.fileStats.get(nodePath.resolve(assetPath));
-      return stat ? String(stat.dev) : undefined;
-    };
-    const deviceRoots = integrityRoots.map((root) => root.path);
-    const deviceNumbers = await refreshRenumberedDevices(db, publicAssets, {
-      currentDevice,
-      roots: deviceRoots,
-      signal: ctx.signal,
-    });
-    // The private scope is repaired as well; its counts stay out of the public report.
-    if (privateAssets.length)
-      await refreshRenumberedDevices(db, privateAssets, { currentDevice, roots: deviceRoots, signal: ctx.signal });
-    const {
-      markedMissing,
-      unavailableAssets,
-      missingIds: newlyMissing,
-    } = await reconcileInventory(publicAssets);
-    // Ledger #269 G6: optional (default off) unmonitoring of the movies/episodes those files backed.
-    // Only public assets: the adult scope is never touched or reported here.
-    const unmonitoredDeleted = await unmonitorDeletedAfterMissing(
-      db,
-      newlyMissing,
-      async (trx) => Boolean(await authorizeDatabaseMutation(trx, "library.unmonitor-deleted")),
-      { inventorySize: publicAssets.length, correlationId: ctx.correlationId }
-    );
-    // The event is the undo list: monitoring is never restored automatically.
-    if (unmonitoredDeleted.movies.length || unmonitoredDeleted.episodes.length)
-      await events.append("library.unmonitored-deleted", {
-        correlationId: ctx.correlationId,
-        payload: {
-          movies: unmonitoredDeleted.movies,
-          episodes: unmonitoredDeleted.episodes,
-          missingFileAssets: newlyMissing,
-        },
-      });
-    const unknownFiles = await collectUnknown(publicOnDisk);
-
-    // M29: reconcile present library files into the ownership graph and surface physical-ownership
-    // findings HERE (not a disconnected torrent-health UI): broken hardlinks / duplicate-copy waste.
-    // S12 — re-ingest only assets whose on-disk identity differs from their active library
-    // claim; an unchanged file (same dev, ino, size, link count) would only rewrite last_seen_at.
-    const currentClaims = new Map<string, { path: string; deviceId: string; inode: string; sizeBytes: number; linkCount: number }>();
-    for (const claim of await db
-      .selectFrom("ownership_claims as claim")
-      .innerJoin("physical_files as physical", "physical.id", "claim.physical_file_id")
-      .select([
-        "claim.owner_ref",
-        "claim.path",
-        "physical.device_id",
-        "physical.inode",
-        "physical.size_bytes",
-        "physical.link_count",
-      ])
-      .where("claim.owner_kind", "=", "library")
-      .where("claim.active", "=", 1)
-      .execute())
-      currentClaims.set(claim.owner_ref, {
-        path: claim.path,
-        deviceId: claim.device_id,
-        inode: claim.inode,
-        sizeBytes: Number(claim.size_bytes),
-        linkCount: Number(claim.link_count),
-      });
-    for (const asset of assets) {
-      if ((await scan.classify(asset.path, asset.device_id)) !== "present") continue;
-      const stat = scan.fileStats.get(nodePath.resolve(asset.path));
-      const claim = currentClaims.get(asset.id);
-      if (
-        stat &&
-        claim &&
-        claim.path === asset.path &&
-        claim.deviceId === String(stat.dev) &&
-        claim.inode === String(stat.ino) &&
-        claim.sizeBytes === stat.size &&
-        claim.linkCount === stat.nlink
-      )
-        continue;
-      await ownership.ingestLibraryFile(asset.id, asset.path).catch(() => undefined);
-    }
-    // A failed detector is recorded as unavailable, never as a clean zero.
-    let brokenHardlinksUnavailable = false;
-    const privateAssetPaths = new Set(privateAssets.map((asset) => nodePath.resolve(asset.path)));
-    const isPrivateFinding = (value: string) =>
-      privateAssetPaths.has(nodePath.resolve(value)) || isPrivatePath(value);
-    const brokenHardlinks = (
-      await ownership.detectBrokenHardlinks().catch(() => {
-        brokenHardlinksUnavailable = true;
-        return [];
-      })
-    ).filter(
-      (entry) => !isPrivateFinding(entry.libraryPath) && !isPrivateFinding(entry.torrentPath)
-    );
-    const ownershipWasteBytes = brokenHardlinks.reduce((x, y) => x + y.wasteBytes, 0);
-
-    // Bounded operator visibility: verify at most 250 stored evidence snapshots per daily sweep.
-    // Status counts include only evidence still fresh for the current file identity/content snapshot.
-    const mediaTruth = {
-      sampleLimit: 250,
-      sampled: 0,
-      fresh: 0,
-      stale: 0,
-      notChecked: 0,
-      healthy: 0,
-      corrupt: 0,
-      unavailable: 0,
-    };
-    for (const asset of publicAssets) {
-      if (mediaTruth.sampled >= mediaTruth.sampleLimit) break;
-      if ((await scan.classify(asset.path, asset.device_id)) !== "present") continue;
-      mediaTruth.sampled++;
-      let record: unknown = null;
-      // Read per sampled file: the bulk select above no longer carries the analysis of all files.
-      const analysis = await db
+      const assets = await db
         .selectFrom("file_assets")
-        .select("media_info")
-        .where("id", "=", asset.id)
-        .executeTakeFirst();
-      try {
-        record = (JSON.parse(analysis?.media_info ?? "{}") as { integrity?: unknown }).integrity;
-      } catch {
-        // malformed legacy metadata is reported as not checked, never treated as evidence
+        .select(["id", "path", "device_id", "size_bytes", "mtime", "inode"])
+        .where("missing_since", "is", null)
+        .execute();
+      const { publicAssets, privateAssets, isPrivatePath, isPrivateFinding, collectPublic } =
+        integrityInventory(integrityRoots, adultRoot, adultAssetIds, assets, scan, ctx.signal);
+      const reconcileInventory = async (group: typeof assets) => {
+        let missing = 0;
+        let unavailable = 0;
+        const missingIds: string[] = [];
+        // Each classification re-proves the file through its parent folders (about ten share calls);
+        // one at a time that was most of the 25-minute scan for 90,000 files. Sixteen run side by
+        // side; every check, and every missing mark, is exactly the same as before.
+        let next = 0;
+        const worker = async () => {
+          for (;;) {
+            const asset = group[next++];
+            if (!asset) return;
+            const presence = await scan.classify(asset.path, asset.device_id);
+            if (presence === "unknown") unavailable++;
+            if (presence === "missing") {
+              ctx.signal.throwIfAborted();
+              const changed = await db
+                .updateTable("file_assets")
+                .set({ missing_since: new Date().toISOString() })
+                .where("id", "=", asset.id)
+                .where("path", "=", asset.path)
+                .where("missing_since", "is", null)
+                .executeTakeFirst();
+              missing += Number(changed.numUpdatedRows);
+              if (Number(changed.numUpdatedRows) === 1) missingIds.push(asset.id);
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(16, group.length) }, () => worker()));
+        return { markedMissing: missing, unavailableAssets: unavailable, missingIds };
+      };
+      // A restart can renumber every mount. The recorded number is repaired first, and only for files
+      // that are provably the same (path, inode, size, modification time), so the missing-file check
+      // below and every later identity guard compare against the number the storage has now.
+      const currentDevice = (assetPath: string) => {
+        const dev = scan.device(nodePath.resolve(assetPath));
+        return dev === undefined ? undefined : String(dev);
+      };
+      const deviceRoots = integrityRoots.map((root) => root.path);
+      const deviceNumbers = await refreshRenumberedDevices(db, publicAssets, {
+        currentDevice,
+        roots: deviceRoots,
+        signal: ctx.signal,
+      });
+      // The private scope is repaired as well; its counts stay out of the public report.
+      if (privateAssets.length)
+        await refreshRenumberedDevices(db, privateAssets, { currentDevice, roots: deviceRoots, signal: ctx.signal });
+      const {
+        markedMissing,
+        unavailableAssets,
+        missingIds: newlyMissing,
+      } = await reconcileInventory(publicAssets);
+      // Ledger #269 G6: optional (default off) unmonitoring of the movies/episodes those files backed.
+      // Only public assets: the adult scope is never touched or reported here.
+      const unmonitoredDeleted = await unmonitorDeletedAfterMissing(
+        db,
+        newlyMissing,
+        async (trx) => Boolean(await authorizeDatabaseMutation(trx, "library.unmonitor-deleted")),
+        { inventorySize: publicAssets.length, correlationId: ctx.correlationId }
+      );
+      // The event is the undo list: monitoring is never restored automatically.
+      if (unmonitoredDeleted.movies.length || unmonitoredDeleted.episodes.length)
+        await events.append("library.unmonitored-deleted", {
+          correlationId: ctx.correlationId,
+          payload: {
+            movies: unmonitoredDeleted.movies,
+            episodes: unmonitoredDeleted.episodes,
+            missingFileAssets: newlyMissing,
+          },
+        });
+      const { unknownFiles, publicCount, privateCount, privateCandidates } = await collectPublic();
+
+      // M29: reconcile present library files into the ownership graph and surface physical-ownership
+      // findings HERE (not a disconnected torrent-health UI): broken hardlinks / duplicate-copy waste.
+      // S12 — re-ingest only assets whose on-disk identity differs from their active library
+      // claim; an unchanged file (same dev, ino, size, link count) would only rewrite last_seen_at.
+      // Bound the SQL result and pipe backlog. Apply only changed files, in asset order.
+      for (let offset = 0; offset < assets.length; offset += 256) {
+        ctx.signal.throwIfAborted();
+        const page = assets.slice(offset, offset + 256).filter((asset) =>
+          scan.onDisk.has(nodePath.resolve(asset.path))
+        );
+        if (!page.length) continue;
+        const rows = await db
+          .selectFrom("ownership_claims as claim")
+          .innerJoin("physical_files as physical", "physical.id", "claim.physical_file_id")
+          .select([
+            "claim.owner_ref",
+            "claim.path",
+            "physical.device_id",
+            "physical.inode",
+            "physical.size_bytes",
+            "physical.link_count",
+          ])
+          .where("claim.owner_kind", "=", "library")
+          .where("claim.active", "=", 1)
+          .where("claim.owner_ref", "in", page.map((asset) => asset.id))
+          .execute();
+        const claims = new Map<string, (typeof rows)[number]>();
+        for (const row of rows) claims.set(row.owner_ref, row);
+        const same = await Promise.all(page.map((asset) => {
+          const claim = claims.get(asset.id);
+          return claim && claim.path === asset.path ? scan.unchanged(claim) : false;
+        }));
+        for (const [i, asset] of page.entries()) {
+          if ((await scan.classify(asset.path, asset.device_id)) !== "present" || same[i]) continue;
+          await ownership.ingestLibraryFile(asset.id, asset.path).catch(() => undefined);
+        }
       }
-      if (!isDurableMediaIntegrityEvidence(record)) {
-        mediaTruth.notChecked++;
-        continue;
-      }
-      try {
-        const current = await mediaIntegritySourceSnapshot(asset.path);
-        if (!isMediaIntegrityEvidenceFresh(record, current)) {
-          mediaTruth.stale++;
+      // A failed detector is recorded as unavailable, never as a clean zero.
+      let brokenHardlinksUnavailable = false;
+      const brokenHardlinks = (
+        await ownership.detectBrokenHardlinks().catch(() => {
+          brokenHardlinksUnavailable = true;
+          return [];
+        })
+      ).filter(
+        (entry) => !isPrivateFinding(entry.libraryPath) && !isPrivateFinding(entry.torrentPath)
+      );
+      const ownershipWasteBytes = brokenHardlinks.reduce((x, y) => x + y.wasteBytes, 0);
+
+      // Bounded operator visibility: verify at most 250 stored evidence snapshots per daily sweep.
+      // Status counts include only evidence still fresh for the current file identity/content snapshot.
+      const mediaTruth = {
+        sampleLimit: 250,
+        sampled: 0,
+        fresh: 0,
+        stale: 0,
+        notChecked: 0,
+        healthy: 0,
+        corrupt: 0,
+        unavailable: 0,
+      };
+      for (const asset of publicAssets) {
+        if (mediaTruth.sampled >= mediaTruth.sampleLimit) break;
+        if (!scan.onDisk.has(nodePath.resolve(asset.path))) continue;
+        if ((await scan.classify(asset.path, asset.device_id)) !== "present") continue;
+        mediaTruth.sampled++;
+        let record: unknown = null;
+        // Read per sampled file: the bulk select above no longer carries the analysis of all files.
+        const analysis = await db
+          .selectFrom("file_assets")
+          .select("media_info")
+          .where("id", "=", asset.id)
+          .executeTakeFirst();
+        try {
+          record = (JSON.parse(analysis?.media_info ?? "{}") as { integrity?: unknown }).integrity;
+        } catch {
+          // malformed legacy metadata is reported as not checked, never treated as evidence
+        }
+        if (!isDurableMediaIntegrityEvidence(record)) {
+          mediaTruth.notChecked++;
           continue;
         }
-        mediaTruth.fresh++;
-        mediaTruth[record.evidence.status]++;
-      } catch {
-        mediaTruth.stale++;
+        try {
+          const current = await mediaIntegritySourceSnapshot(asset.path);
+          if (!isMediaIntegrityEvidenceFresh(record, current)) {
+            mediaTruth.stale++;
+            continue;
+          }
+          mediaTruth.fresh++;
+          mediaTruth[record.evidence.status]++;
+        } catch {
+          mediaTruth.stale++;
+        }
       }
-    }
 
-    const publicCollisions = collisions.filter(
-      (entry) => !isPrivatePath(entry.a) && !isPrivatePath(entry.b)
-    );
-    const report = {
-      scannedAt: new Date().toISOString(),
-      filesOnDisk: publicOnDisk.length,
-      inventorySize: publicAssets.length,
-      markedMissing,
-      deviceNumbers,
-      unmonitoredDeleted: {
-        movies: unmonitoredDeleted.movies.length,
-        episodes: unmonitoredDeleted.episodes.length,
-        ...(unmonitoredDeleted.skipped ? { skipped: unmonitoredDeleted.skipped } : {}),
-        ...(unmonitoredDeleted.withoutDevice
-          ? { withoutDevice: unmonitoredDeleted.withoutDevice }
-          : {}),
-      },
-      unavailableAssets,
-      unavailablePaths: scan.unavailable
-        .filter((entry) => !isPrivatePath(entry.path))
-        .slice(0, 100),
-      unknownFiles,
-      caseFoldCollisions: publicCollisions.slice(0, 100),
-      brokenHardlinks: brokenHardlinks.slice(0, 100),
-      brokenHardlinkTotal: brokenHardlinks.length,
-      ...(brokenHardlinksUnavailable ? { brokenHardlinksUnavailable: true } : {}),
-      // Stale database records: present file records no library item, import, rename,
-      // derivation or subtitle references (read-only finding; nothing is removed).
-      // A failed sweep is recorded as unavailable, never as a clean zero. Records under the adult
-      // root never count here (the public report carries nothing about the adult domain).
-      staleFileRecords: await findStaleFileRecords(db, 100, Date.now(), {
-        excludeRoots: adultRoot ? [adultRoot.path] : [],
-      }).catch(() => ({ unavailable: true })),
-      ownershipWasteBytes,
-      mediaTruth,
-    };
-
-    // The private pass: written only to its own setting, never into the job result or an event.
-    if (adultRoot) {
-      const privateInventory = await reconcileInventory(privateAssets);
-      const adultReport = {
-        scannedAt: report.scannedAt,
-        filesOnDisk: privateOnDisk.length,
-        inventorySize: privateAssets.length,
-        markedMissing: privateInventory.markedMissing,
-        unavailableAssets: privateInventory.unavailableAssets,
-        unknownFiles: await collectUnknown(privateOnDisk),
-      };
-      ctx.signal.throwIfAborted();
-      await writeAppSetting(ADULT_INTEGRITY_REPORT_KEY, JSON.stringify(adultReport));
-    }
-    ctx.signal.throwIfAborted();
-    await writeAppSetting("integrity.lastReport", JSON.stringify(report));
-    ctx.signal.throwIfAborted();
-    await events.append("library.integrity.completed", {
-      correlationId: ctx.correlationId,
-      payload: {
+      const publicCollisions = collisions.filter(
+        (entry) => !isPrivatePath(entry.a) && !isPrivatePath(entry.b)
+      );
+      const report = {
+        scannedAt: new Date().toISOString(),
+        filesOnDisk: publicCount,
+        inventorySize: publicAssets.length,
         markedMissing,
-        unknownFiles: unknownFiles.length,
-        collisions: publicCollisions.length,
+        deviceNumbers,
+        unmonitoredDeleted: {
+          movies: unmonitoredDeleted.movies.length,
+          episodes: unmonitoredDeleted.episodes.length,
+          ...(unmonitoredDeleted.skipped ? { skipped: unmonitoredDeleted.skipped } : {}),
+          ...(unmonitoredDeleted.withoutDevice
+            ? { withoutDevice: unmonitoredDeleted.withoutDevice }
+            : {}),
+        },
+        unavailableAssets,
+        unavailablePaths: scan.unavailable
+          .filter((entry) => !isPrivatePath(entry.path))
+          .slice(0, 100),
+        unknownFiles,
+        caseFoldCollisions: publicCollisions.slice(0, 100),
+        brokenHardlinks: brokenHardlinks.slice(0, 100),
+        brokenHardlinkTotal: brokenHardlinks.length,
+        ...(brokenHardlinksUnavailable ? { brokenHardlinksUnavailable: true } : {}),
+        // Stale database records: present file records no library item, import, rename,
+        // derivation or subtitle references (read-only finding; nothing is removed).
+        // A failed sweep is recorded as unavailable, never as a clean zero. Records under the adult
+        // root never count here (the public report carries nothing about the adult domain).
+        staleFileRecords: await findStaleFileRecords(db, 100, Date.now(), {
+          excludeRoots: adultRoot ? [adultRoot.path] : [],
+        }).catch(() => ({ unavailable: true })),
+        ownershipWasteBytes,
         mediaTruth,
-      },
-    });
-    return report;
+      };
+
+      // The private pass: written only to its own setting, never into the job result or an event.
+      if (adultRoot) {
+        const privateInventory = await reconcileInventory(privateAssets);
+        const privateUnknown: string[] = [];
+        for (const candidate of privateCandidates) {
+          if (privateUnknown.length >= 500) break;
+          if ((await scan.classify(candidate)) === "present") privateUnknown.push(candidate);
+        }
+        const adultReport = {
+          scannedAt: report.scannedAt,
+          filesOnDisk: privateCount,
+          inventorySize: privateAssets.length,
+          markedMissing: privateInventory.markedMissing,
+          unavailableAssets: privateInventory.unavailableAssets,
+          unknownFiles: privateUnknown,
+        };
+        ctx.signal.throwIfAborted();
+        await writeAppSetting(ADULT_INTEGRITY_REPORT_KEY, JSON.stringify(adultReport));
+      }
+      ctx.signal.throwIfAborted();
+      await writeAppSetting("integrity.lastReport", JSON.stringify(report));
+      ctx.signal.throwIfAborted();
+      await events.append("library.integrity.completed", {
+        correlationId: ctx.correlationId,
+        payload: {
+          markedMissing,
+          unknownFiles: unknownFiles.length,
+          collisions: publicCollisions.length,
+          mediaTruth,
+        },
+      });
+      return report;
+    } finally {
+      await scan.close();
+    }
   });
   // P0C — donor file reconciliation. Reads Radarr/Sonarr file inventories, verifies each file
   // read-only on Mediarr's own mounts and records the observed truth (file_assets + edition/episode
@@ -6326,9 +6777,11 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
     if (!root) throw new Error("Library root is no longer registered");
     await ctx.setPhase(`${payload.mode}: inspecting existing files`);
     if (root.domain === "rom") {
+      const newPlatforms = new Set<string>();
       const report = await scanExistingGames(db, root, {
         mode: payload.mode,
         signal: ctx.signal,
+        onNewRomEdition: (platform) => newPlatforms.add(platform),
         onProgress: async (progress) => {
           await ctx.setProgress(
             progress.examined,
@@ -6340,6 +6793,13 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
         },
       });
       await ctx.checkpointResult?.(report);
+      // RomM (optional): new games in a platform folder are handed over as one rescan of those
+      // platforms. The job is gated like any outbound effect and skipped without a RomM connection.
+      if (payload.mode === "apply" && newPlatforms.size) {
+        const romm = await db.selectFrom("integrations").select("id").where("kind", "=", "romm").where("enabled", "=", 1).executeTakeFirst();
+        if (romm)
+          await engine.enqueue("romm.scan", { platforms: [...newPlatforms].sort() }, { correlationId: ctx.correlationId });
+      }
       return report;
     }
     const total: ExistingLibraryReport = {
@@ -6391,7 +6851,32 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
       await ctx.checkpointResult?.(total);
       if (!total.cursor) break;
     }
+    // Albums filed in disc folders ("CD 01", "CD 02") are one album: join any disc editions an
+    // earlier scan created into the album folder's edition.
+    if (root.domain === "music" && payload.mode === "apply" && !total.cursor) {
+      const discEditions = await mergeDiscFolderEditions(db);
+      await reportHeldDiscFolders(attention, discEditions);
+      return { ...total, discEditions };
+    }
     return total;
+  });
+  // A folder keeps changing outside Mediarr: an album ripped to the share, a comic another app
+  // finished. Every folder Mediarr already has files in is read again, so a new file is known
+  // before Mediarr would search for it. A folder without registered files stays untouched.
+  engine.registerHandler("library.scan-sweep", async (ctx) => {
+    const queued: string[] = [];
+    for (const root of workbenchRegisteredRoots) {
+      if (root.kind !== "library" || !existingDomains.some((domain) => domain === root.domain)) continue;
+      const folder = `${root.path.replace(/[\\/]+$/, "")}${path.sep}`;
+      const registered = await db.selectFrom("file_assets").select("id")
+        .where(sql<boolean>`substr(path, 1, ${folder.length}) = ${folder}`).limit(1).executeTakeFirst();
+      if (!registered) continue;
+      await engine.enqueue("library.scan-existing", { rootId: root.id, mode: "apply" }, {
+        idempotencyKey: root.id, resourceRef: root.id, correlationId: ctx.correlationId, workload: "archival",
+      });
+      queued.push(root.id);
+    }
+    return { queued };
   });
   engine.registerHandler("library.reconcile-donor-files", async (ctx) => {
     const payload = ctx.payload as {
@@ -6480,116 +6965,176 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
     };
   });
 
-  // Subtitle sweep (M10 obligation): wanted → search → place, using the default language
-  // profile and provider adapters. Without configured providers it still computes and
-  // records WANTED honestly (the Studio shows exactly what's missing and why).
-  engine.registerHandler(
-    "subtitles.sweep",
-    async (ctx) => {
-      if (!(await isExtensionEnabled(db, "mediarr.subtitles")))
-        return { skipped: "the subtitle extension is disabled" };
-      const { SubtitleInventory, isUpgrade } = await import("@mediarr/subtitles");
-      // ST072: the first profile is only the last step of the shared order; the inventory applies
-      // slot profile → domain default per file before falling back to it.
-      const profileRow = await selectFirstLanguageProfile(db);
-      if (!profileRow) return { skipped: "no language profile configured" };
-      const domainDefaults = await readSubtitleDomainDefaults(db);
-      const invalidDomainDefaults = Object.entries(domainDefaults)
-        .filter(([, value]) => value.state === "invalid")
-        .map(([domain]) => domain);
-      const profile = {
-        id: profileRow.id,
-        name: profileRow.name,
-        requirements: JSON.parse(profileRow.requirements) as never[],
-        audioExclusions: JSON.parse(profileRow.audio_exclusions) as string[],
-        equivalences: JSON.parse(profileRow.equivalences) as Record<string, string[]>,
-      };
-      const { engine: subEngine, activeProviderCount } = await createSubtitleEngine();
-      // C1/B6: writing a subtitle to disk is a side effect — suppressed under the deny-all (Observe)
-      // profile. Discovery/inventory/search still run; only the placement is withheld.
-      const canPlaceSubtitles = (await mutationGuard.authorize("subtitles.place", "mutate"))
-        .allowed;
-      const inventory = new SubtitleInventory(db);
-      // R11 — rotate through the whole library instead of re-checking the same first 200 forever.
-      // A durable cursor (file_assets.id order) advances each sweep and wraps at the end, so every
-      // file is eventually swept; libraries larger than the batch size no longer starve.
-      const SWEEP_BATCH = 200;
-      const cursorKey = "subtitles.sweepCursor";
-      const cursorRow = await db
-        .selectFrom("app_settings")
-        .select("value")
-        .where("key", "=", cursorKey)
-        .executeTakeFirst();
-      const cursor = cursorRow?.value ?? "";
-      const selectBatch = (afterId: string) =>
-        db
-          .selectFrom("file_assets")
-          .selectAll()
-          .where("missing_since", "is", null)
-          .where("media_info", "is not", null)
-          .where("id", ">", afterId)
-          // adult files never reach third-party subtitle providers or the shared Wanted report
-          .where(hideAdultFile("file_assets.id"))
-          .orderBy("id")
-          .limit(SWEEP_BATCH)
-          .execute();
-      let mediaFiles = await selectBatch(cursor);
-      if (mediaFiles.length === 0 && cursor !== "") {
-        mediaFiles = await selectBatch(""); // wrapped past the end → restart from the beginning
-      }
-      // advance (or wrap) the cursor for the next sweep BEFORE processing, so a crash still rotates
-      const nextCursor = mediaFiles.length < SWEEP_BATCH ? "" : (mediaFiles.at(-1)?.id ?? "");
-      {
-        const val = nextCursor;
-        const ts = new Date().toISOString();
-        const exists = await db
-          .selectFrom("app_settings")
-          .select("key")
-          .where("key", "=", cursorKey)
-          .executeTakeFirst();
-        if (exists)
-          await db
-            .updateTable("app_settings")
-            .set({ value: val, updated_at: ts })
-            .where("key", "=", cursorKey)
-            .execute();
-        else
-          await db
-            .insertInto("app_settings")
-            .values({ key: cursorKey, value: val, updated_at: ts })
-            .execute();
-      }
-      let wantedTotal = 0;
-      let placed = 0;
-      let failures = 0;
-      const failureSample: { fileAssetId: string; stage: string; code: string }[] = [];
-      const failed = (fileAssetId: string, stage: string, error?: unknown) => {
-        ctx.signal.throwIfAborted();
-        failures++;
-        const code = error && typeof error === "object" && "code" in error &&
-          typeof error.code === "string" && /^[A-Z0-9_]{1,64}$/.test(error.code)
-          ? error.code : `SUBTITLE_${stage.toUpperCase()}_FAILED`;
-        if (failureSample.length < 10) failureSample.push({ fileAssetId, stage, code });
-      };
-      const wantedSample: unknown[] = [];
-      for (const file of mediaFiles) {
-        if (ctx.signal.aborted) break;
-        // an operator's audio-language correction wins while it still describes the file (TODO 142)
-        const audioLanguages = await effectiveAudioLanguages(db, file.id, file.media_info);
-        try {
-          await inventory.syncEmbedded(file.id);
-          await inventory.discoverExternal(file.id, file.path);
-        } catch (error) {
-          failed(file.id, "inventory", error);
-          continue;
+  // Owner decision 2026-12-16: repeat the reviewed import of every kept source link (an opted-in
+  // donor whose sealed key Mediarr keeps) so the library and the takeover evidence stay current
+  // while the old apps keep changing. Exactly the Migration Center's apply: recovery snapshot first
+  // when anything changes, then migration.arr.apply; files and Prowlarr are compared read-only.
+  engine.registerHandler("migration.source-sync", async (ctx) => {
+    const payload = (ctx.payload ?? {}) as { linkId?: string };
+    const database = options.appConfig?.database;
+    const sourceHttp = new SafeHttpClient({
+      allowPrivateHosts: options.appConfig?.allowPrivateHosts ?? [],
+      timeoutMs: 30_000,
+    });
+    const authorizeEffect = async (effectClass: "FILESYSTEM_WRITE" | "CONFIG_MUTATION", operation: string) => {
+      const grant = await effectBroker.authorize(effectClass, operation);
+      if (!grant.granted)
+        throw new AppError(ErrorCode.EFFECT_DENIED, `${operation} is not allowed now (${grant.reason})`, 503);
+    };
+    await ctx.setPhase("syncing kept sources");
+    return syncSourceLinks({
+      db,
+      cipher: secretBox,
+      http: sourceHttp,
+      authorizeEffect,
+      backupDatabase: async () => {
+        if (!database) throw new Error("no database configured for the recovery snapshot");
+        await authorizeEffect("FILESYSTEM_WRITE", "migration.arr.backup");
+        // Marked as a sync snapshot: its own small retention, never counted against the daily ones.
+        const backup = await createBackup(db, { dataDir, database }, { purpose: "source-sync" });
+        pruneSourceSyncBackups({ dataDir });
+        return path.join(dataDir, "backups", backup.dbFile);
+      },
+      applyOptions: {
+        beforeConfigurationMutation: (trx: Db, items: readonly PlanItem[]) =>
+          beginMigrationConfigRestorePoint(trx, items, secretBox),
+        authorizeSettingsMutation: (trx: Db) => authorizeDatabaseMutation(trx, "migration.arr.subtitle-default"),
+      },
+      reloadNaming,
+      appendApplied: async (applied) => {
+        await events.append("migration.applied", { correlationId: ctx.correlationId, payload: { ...applied, sync: true } });
+      },
+      enqueueFileReconcile: ({ idempotencyKey, ...input }) =>
+        engine.enqueue("library.reconcile-donor-files", { ...input, mode: "apply" }, {
+          idempotencyKey, correlationId: ctx.correlationId,
+        }),
+      enqueueLibraryScan: async (domains) => {
+        const jobIds: string[] = [];
+        for (const domain of domains) {
+          if (domain === "comic") {
+            // Same job as "Scan library" on the Comics page; registers files and releases Mylar holds.
+            jobIds.push(await engine.enqueue("comics.library-scan", {}, {
+              idempotencyKey: "source-sync:comics-library-scan", correlationId: ctx.correlationId,
+            }));
+            continue;
+          }
+          // Same job and key as the Existing libraries scan, so a manual scan and a sync coalesce.
+          for (const root of workbenchRegisteredRoots.filter((r) => r.kind === "library" && r.domain === domain))
+            jobIds.push(await engine.enqueue("library.scan-existing", { rootId: root.id, mode: "apply" }, {
+              idempotencyKey: root.id, resourceRef: root.id, correlationId: ctx.correlationId, workload: "archival",
+            }));
         }
-        const wanted = await inventory.wanted(file.id, file.path, profile as never, audioLanguages);
-        wantedTotal += wanted.length;
-        if (wantedSample.length < 50)
-          wantedSample.push(...wanted.slice(0, 50 - wantedSample.length));
-        if (activeProviderCount === 0) continue;
-        const resolved = await resolveSubtitleSearchContext(db, file.id, file.path);
-        if (!resolved) continue;
+        return jobIds;
+      },
+      compareProwlarr: async (input) =>
+        (await storeProwlarrComparison(db, sourceHttp, (id) => indexerServices.planner.observatory.health(id), input)).reportId,
+      reportFailure: async (link, detail) => {
+        const fingerprint = `source-sync:${link.id}`;
+        if (detail === null) return void (await attention.recover(fingerprint));
+        await attention.raise({
+          fingerprint,
+          kind: "source-sync-failed",
+          severity: "warning",
+          title: `Keeping ${link.app} in sync failed`,
+          detail: `${link.location}: ${detail}`,
+          source: "migration.source-sync",
+          actions: ["resolve"],
+        });
+      },
+      reportRemoved: async (link, removed) => {
+        const named = removed.items.slice(0, 10).map((item) =>
+          item.children ? `${item.title} (+${item.children} ${item.kind === "artist" ? "albums" : "seasons"})` : item.title);
+        const more = removed.total - named.length;
+        await attention.raise({
+          // one notice per sync run: a later run that removes more items raises its own
+          fingerprint: `source-items-removed:${link.id}:${ctx.jobId}`,
+          kind: "source-items-removed",
+          severity: "info",
+          title: `${removed.total} item(s) removed in ${link.app} are no longer monitored`,
+          detail: `${link.location}: ${named.join("; ")}${more > 0 ? `; and ${more} more` : ""}`.slice(0, 1000),
+          source: "migration.source-sync",
+          actions: ["resolve"],
+        });
+        await events.append("migration.source_items_unmonitored", {
+          correlationId: ctx.correlationId,
+          payload: { linkId: link.id, app: link.app, total: removed.total, items: removed.items },
+        });
+      },
+      isEffectDenied: (error) => error instanceof AppError && error.code === ErrorCode.EFFECT_DENIED,
+    }, { linkId: payload.linkId, runId: ctx.jobId, signal: ctx.signal });
+  });
+
+  // Subtitle evaluation shared by the scheduled sweep and import-triggered searches (M10
+  // obligation): inventory → wanted, by each file's effective profile (item → slot → tag/foreign
+  // rule → domain default → first profile) → provider search → placement. Without configured
+  // providers it still computes WANTED honestly. Every evaluated file records its search time and
+  // what it still wants: that drives the sweep order and the library-wide Wanted report.
+  const evaluateSubtitleFiles = async (
+    ctx: JobContext,
+    files: readonly { id: string; path: string; media_info: string | null }[],
+    trigger: SubtitleSearchTrigger
+  ) => {
+    if (!(await isExtensionEnabled(db, "mediarr.subtitles")))
+      return { skipped: "the subtitle extension is disabled" as const };
+    const { SubtitleInventory, isUpgrade } = await import("@mediarr/subtitles");
+    // ST072: the first profile is only the last step of the shared order; the inventory applies
+    // slot profile → domain default per file before falling back to it.
+    const profileRow = await selectFirstLanguageProfile(db);
+    if (!profileRow) return { skipped: "no language profile configured" as const };
+    const domainDefaults = await readSubtitleDomainDefaults(db);
+    const invalidDomainDefaults = Object.entries(domainDefaults)
+      .filter(([, value]) => value.state === "invalid")
+      .map(([domain]) => domain);
+    const profile = {
+      id: profileRow.id,
+      name: profileRow.name,
+      requirements: JSON.parse(profileRow.requirements) as never[],
+      audioExclusions: JSON.parse(profileRow.audio_exclusions) as string[],
+      equivalences: JSON.parse(profileRow.equivalences) as Record<string, string[]>,
+    };
+    const { engine: subEngine, activeProviderCount } = await createSubtitleEngine();
+    // C1/B6: writing a subtitle to disk is a side effect — suppressed under the deny-all (Observe)
+    // profile. Discovery/inventory/search still run; only the placement is withheld.
+    const canPlaceSubtitles = (await mutationGuard.authorize("subtitles.place", "mutate"))
+      .allowed;
+    const inventory = new SubtitleInventory(db);
+    let wantedTotal = 0;
+    let placed = 0;
+    let failures = 0;
+    let evaluated = 0;
+    const failureSample: { fileAssetId: string; stage: string; code: string }[] = [];
+    const failed = (fileAssetId: string, stage: string, error?: unknown) => {
+      ctx.signal.throwIfAborted();
+      failures++;
+      const code = error && typeof error === "object" && "code" in error &&
+        typeof error.code === "string" && /^[A-Z0-9_]{1,64}$/.test(error.code)
+        ? error.code : `SUBTITLE_${stage.toUpperCase()}_FAILED`;
+      if (failureSample.length < 10) failureSample.push({ fileAssetId, stage, code });
+    };
+    const wantedSample: unknown[] = [];
+    for (const file of files) {
+      if (ctx.signal.aborted) break;
+      // an operator's audio-language correction wins while it still describes the file (TODO 142)
+      const audioLanguages = await effectiveAudioLanguages(db, file.id, file.media_info);
+      try {
+        await inventory.syncEmbedded(file.id);
+        await inventory.discoverExternal(file.id, file.path);
+      } catch (error) {
+        failed(file.id, "inventory", error);
+        // the attempt still counts for the order: an unreadable file must not hold the queue's head
+        await recordSubtitleEvaluation(db, file.id, trigger, null).catch(() => undefined);
+        continue;
+      }
+      const wanted = await inventory.wanted(file.id, file.path, profile as never, audioLanguages);
+      wantedTotal += wanted.length;
+      if (wantedSample.length < 50)
+        wantedSample.push(...wanted.slice(0, 50 - wantedSample.length));
+      let stillWanted = wanted;
+      const resolved = activeProviderCount > 0 && wanted.length > 0
+        ? await resolveSubtitleSearchContext(db, file.id, file.path)
+        : null;
+      if (resolved) {
+        let placedHere = 0;
         for (const entry of wanted) {
           let report: Awaited<ReturnType<typeof subEngine.search>>;
           try {
@@ -6609,45 +7154,74 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
             try {
               await subEngine.downloadAndPlace(best, file.id, file.path, entry.requirement);
               placed++;
+              placedHere++;
             } catch (error) {
               failed(file.id, "placement", error);
             }
           }
         }
+        // what a placement satisfied leaves the report; a below-cutoff one stays an upgrade
+        if (placedHere > 0)
+          stillWanted = await inventory.wanted(file.id, file.path, profile as never, audioLanguages);
       }
+      try {
+        await recordSubtitleEvaluation(db, file.id, trigger, stillWanted);
+        evaluated++;
+      } catch (error) {
+        failed(file.id, "record", error);
+      }
+    }
+    return {
+      evaluated,
+      wantedTotal,
+      wantedSample,
+      placed,
+      failures,
+      failureSample,
+      providersConfigured: activeProviderCount,
+      invalidDomainDefaults,
+    };
+  };
+
+  // Scheduled sweep: never-evaluated files first (newest first, so fresh imports win), then the
+  // files evaluated longest ago. The old cursor walked random UUID order, so a new file in a large
+  // library could wait weeks; imports additionally queue `subtitles.search-files` for their files.
+  engine.registerHandler(
+    "subtitles.sweep",
+    async (ctx) => {
+      if (!(await isExtensionEnabled(db, "mediarr.subtitles")))
+        return { skipped: "the subtitle extension is disabled" };
+      const mediaFiles = await selectSubtitleSweepBatch(db, SUBTITLE_SWEEP_BATCH);
+      const result = await evaluateSubtitleFiles(ctx, mediaFiles, "sweep");
+      if ("skipped" in result) return result;
+      const { wantedTotal: batchWantedTotal, placed, failures, failureSample, wantedSample,
+        providersConfigured, invalidDomainDefaults } = result;
+      // the library-wide total, not the sum over this batch
+      const library = await readSubtitleWanted(db, { limit: 1 });
       const sweepReport = {
         sweptAt: new Date().toISOString(),
         filesChecked: mediaFiles.length,
         wanted: wantedSample,
-        wantedTotal,
+        wantedTotal: library.total,
+        wantedFiles: library.files,
+        batchWantedTotal,
         placed,
         failures,
         failureSample,
-        providersConfigured: activeProviderCount,
+        providersConfigured,
         // A default that names a deleted profile skips that media type rather than guessing.
         ...(invalidDomainDefaults.length ? { invalidDomainDefaults } : {}),
       };
       const key = "subtitles.lastSweep";
-      const exists = await db
-        .selectFrom("app_settings")
-        .select("key")
-        .where("key", "=", key)
-        .executeTakeFirst();
       const value = JSON.stringify(sweepReport);
-      if (exists)
-        await db
-          .updateTable("app_settings")
-          .set({ value, updated_at: new Date().toISOString() })
-          .where("key", "=", key)
-          .execute();
-      else
-        await db
-          .insertInto("app_settings")
-          .values({ key, value, updated_at: new Date().toISOString() })
-          .execute();
+      await db
+        .insertInto("app_settings")
+        .values({ key, value, updated_at: new Date().toISOString() })
+        .onConflict((oc) => oc.column("key").doUpdateSet({ value, updated_at: new Date().toISOString() }))
+        .execute();
       await events.append("subtitles.swept", {
         correlationId: ctx.correlationId,
-        payload: { filesChecked: mediaFiles.length, wantedTotal, placed, failures, failureSample },
+        payload: { filesChecked: mediaFiles.length, wantedTotal: library.total, placed, failures, failureSample },
       });
       if (failures > 0) await attention.raise({
         fingerprint: "subtitles:sweep-failures", kind: "integration", severity: "warning",
@@ -6660,6 +7234,100 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
     },
     { concurrency: 1 }
   );
+
+  // Import-triggered search for the files one import placed. It waits (bounded) for the import's
+  // Media Truth analysis, because embedded subtitles and audio languages come from it; a file
+  // still unanalysed after that is left to the sweep, which takes never-searched files first.
+  engine.registerHandler(
+    "subtitles.search-files",
+    async (ctx) => {
+      const { fileAssetIds } = subtitleSearchFilesJobSchema.parse(ctx.payload);
+      const recentlyEvaluated = new Date(Date.now() - SUBTITLE_RECENT_EVALUATION_MS).toISOString();
+      const rows = await db
+        .selectFrom("file_assets")
+        .leftJoin("subtitle_search_state as state", "state.file_asset_id", "file_assets.id")
+        .select([
+          "file_assets.id",
+          "file_assets.path",
+          "file_assets.media_info",
+          "file_assets.created_at",
+          "state.last_searched_at as lastSearchedAt",
+        ])
+        .where("file_assets.id", "in", fileAssetIds)
+        .where("file_assets.missing_since", "is", null)
+        .where(hideAdultFile("file_assets.id"))
+        .orderBy("file_assets.id")
+        .execute();
+      // a sweep that just evaluated the file already searched for it
+      const pending = rows.filter((row) => !row.lastSearchedAt || row.lastSearchedAt < recentlyEvaluated);
+      const unanalysed = pending.filter((row) => row.media_info === null);
+      if (unanalysed.some((row) => Date.now() - Date.parse(row.created_at) < SUBTITLE_IMPORT_ANALYSIS_WAIT_MS))
+        throw new JobDeferredError(
+          new Date(Date.now() + SUBTITLE_IMPORT_ANALYSIS_RETRY_MS).toISOString(),
+          "waiting for the imported files' media analysis"
+        );
+      const ready = pending.filter((row) => row.media_info !== null);
+      const result = await evaluateSubtitleFiles(ctx, ready, "import");
+      if ("skipped" in result) return result;
+      const outcome = {
+        files: ready.length,
+        alreadyEvaluated: rows.length - pending.length,
+        leftToSweep: unanalysed.length,
+        wantedTotal: result.wantedTotal,
+        placed: result.placed,
+        failures: result.failures,
+        failureSample: result.failureSample,
+        providersConfigured: result.providersConfigured,
+      };
+      await events.append("subtitles.searched", {
+        correlationId: ctx.correlationId,
+        jobId: ctx.jobId,
+        payload: { trigger: "import", ...outcome },
+      });
+      return outcome;
+    },
+    { concurrency: 1 }
+  );
+
+  /** Queue the import-triggered subtitle search for the video files an import placed. */
+  const queueImportSubtitleSearch = async (
+    ctx: JobContext,
+    target: { paths?: readonly string[]; fileAssetIds?: readonly string[] },
+    key: string
+  ): Promise<string[]> => {
+    if (!(await isExtensionEnabled(db, "mediarr.subtitles"))) return [];
+    if (!(await selectFirstLanguageProfile(db))) return [];
+    const ids = await importedVideoFileAssetIds(db, target);
+    const jobIds: string[] = [];
+    for (let offset = 0; offset < ids.length; offset += SUBTITLE_IMPORT_SEARCH_MAX_FILES)
+      jobIds.push(await ctx.enqueueChild(
+        "subtitles.search-files",
+        { fileAssetIds: ids.slice(offset, offset + SUBTITLE_IMPORT_SEARCH_MAX_FILES) },
+        {
+          idempotencyKey: `subtitles-import:${key}:${offset}`,
+          correlationId: ctx.correlationId,
+          // the import's Media Truth analysis runs first; the job re-checks and waits if needed
+          runAt: new Date(Date.now() + SUBTITLE_IMPORT_SEARCH_DELAY_MS).toISOString(),
+        }
+      ));
+    return jobIds;
+  };
+  const queueImportSubtitleSearchSafely = async (
+    ctx: JobContext,
+    target: { paths?: readonly string[]; fileAssetIds?: readonly string[] },
+    key: string
+  ) => {
+    try {
+      return await queueImportSubtitleSearch(ctx, target, key);
+    } catch (error) {
+      // the import already succeeded; the sweep still picks never-searched files first
+      await events.append("subtitles.import-search-skipped", {
+        correlationId: ctx.correlationId,
+        payload: { key, reason: (error instanceof Error ? error.message : String(error)).slice(0, 300) },
+      }).catch(() => undefined);
+      return [];
+    }
+  };
 
   engine.registerHandler("subtitles.place", async (ctx) => {
     const payload = subtitlePlaceJobSchema.parse(ctx.payload);
@@ -6918,10 +7586,17 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
   engine.registerHandler("backup.create", async (ctx) => {
     const database = options.appConfig?.database;
     if (!database) return { skipped: "no database configured" };
-    // R19: SQLite → VACUUM INTO snapshot; PostgreSQL → portable logical archive. Both are real.
-    const backup = await createBackup(db, { dataDir, database });
     // ST104: the operator's retention, and the next run realigned to the chosen time of day.
     const backupPolicy = await readBackupPolicy(db);
+    // A volume without room for the snapshot is pruned by policy first (never the newest complete
+    // backup); otherwise a full disk failed every later backup, as the prune only ran after one.
+    const space = await ensureBackupSpace({ dataDir, database }, backupPolicy);
+    if (space.removed)
+      await events.append("backup.pruned_for_space", {
+        payload: { removed: space.removed, freeBytes: space.freeBytes, expectedBytes: space.expectedBytes },
+      });
+    // R19: SQLite → VACUUM INTO snapshot; PostgreSQL → portable logical archive. Both are real.
+    const backup = await createBackup(db, { dataDir, database });
     const pruned = pruneBackups({ dataDir }, backupPolicy);
     await alignBackupSchedule(db, backupPolicy);
     await events.append("backup.created", {
@@ -7224,6 +7899,11 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
     if (!(await isExtensionEnabled(db, "mediarr.notifications")))
       return { notSent: "notifications are switched off" };
     const targetKind = target.kind;
+    // A custom script runs a program on this host: it is a side effect the runtime mode must allow.
+    if (targetKind === "custom-script") {
+      const grant = await mutationGuard.authorize("notifications.custom-script", "mutate");
+      if (!grant.allowed) return { notSent: `custom scripts are not run now (${grant.reason})` };
+    }
     // ST089: a target set to "compact" gets the title and one short line
     const message =
       notificationMessageFormat(target.message_format) === "compact"
@@ -7267,8 +7947,8 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
           throw new Error(`Web Push delivery failed for ${summary.failed} subscription(s)`);
       } else
       await deliverScopedOutbox("notification", payload, async () =>
-        deliverNotification(
-          clientHttp,
+        deliverToNotificationTarget(
+          { db, http: clientHttp, scriptsDir: notificationScriptsDir(dataDir), applicationUrl: await notificationLinkBase(db, options.appConfig?.publicUrl) },
           targetKind,
           openSettings(target.settings, secretBox),
           // Links are resolved at delivery, so every enqueue path (live, deferred, digest) gets one.
@@ -7389,7 +8069,14 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
     for (const row of rows) {
       const deps = await tdarrSecondaryDeps(row.id);
       if (!deps) continue;
-      reports.push(await collectSecondaries(deps));
+      const importedSecondaries: string[] = [];
+      reports.push(await collectSecondaries({
+        ...deps,
+        onImported: async (fileAssetId) => void importedSecondaries.push(fileAssetId),
+      }));
+      // a Tdarr version is a new video file of its own: search its subtitles like an import's
+      if (importedSecondaries.length)
+        await queueImportSubtitleSearchSafely(ctx, { fileAssetIds: importedSecondaries }, `tdarr:${ctx.jobId}:${row.id}`);
       if (deps.settings.auto) {
         await enqueueEligibleSecondaries(deps, async (movieId) => {
           ctx.signal.throwIfAborted();
@@ -7403,6 +8090,28 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
       }
     }
     return { integrations: reports.length, reports };
+  });
+
+  // RomM (optional): ask each enabled RomM connection (or the one named) for a quick rescan of the
+  // platforms Mediarr registered games in, and keep RomM's answer for the integration card.
+  engine.registerHandler("romm.scan", async (ctx) => {
+    const payload = ctx.payload as { integrationId?: string; platforms?: unknown };
+    const platforms = Array.isArray(payload.platforms)
+      ? payload.platforms.filter((name): name is string => typeof name === "string").slice(0, 200)
+      : [];
+    if (!platforms.length) return { skipped: "no platforms to hand over" };
+    let query = db.selectFrom("integrations").selectAll().where("kind", "=", "romm").where("enabled", "=", 1);
+    if (payload.integrationId) query = query.where("id", "=", payload.integrationId);
+    const handoffs = [];
+    for (const row of await query.orderBy("name").execute()) {
+      ctx.signal.throwIfAborted();
+      const client = buildIntegrationClient(clientHttp, row, secretBox);
+      if (!(client instanceof RommClient)) continue;
+      const handoff = await handOverToRomm(client, platforms);
+      await recordRommHandoff(db, row.id, handoff);
+      handoffs.push({ integration: row.name, ...handoff });
+    }
+    return { integrations: handoffs.length, handoffs };
   });
 
   outbox.registerDeliverer("tdarr.scan", async (_kind, payload) => {
@@ -7426,6 +8135,23 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
         .where("path", "in", currentPaths)
         .execute();
     }
+  });
+
+  // Optional cross-seed handoff: one search request per imported torrent. The outcome is recorded
+  // as an event on the integration (shown in its detail panel); an unauthorized answer fails the
+  // delivery so it ends visible in Attention instead of silently succeeding.
+  outbox.registerDeliverer("crossseed.notify", async (_kind, payload) => {
+    const { integrationId, infoHash } = payload as { integrationId: string; infoHash: string };
+    const row = await db.selectFrom("integrations").selectAll().where("id", "=", integrationId).executeTakeFirst();
+    if (!row || row.enabled !== 1 || row.kind !== "cross-seed") return;
+    const client = buildIntegrationClient(clientHttp, row, secretBox);
+    if (!(client instanceof CrossSeedClient)) return;
+    const outcome = await deliverScopedOutbox("crossseed.notify", payload, () => client.notifyCompleted(infoHash));
+    await events.append("crossseed.notified", {
+      resourceRef: `integration:${integrationId}`,
+      payload: { integrationId, infoHash: infoHash.toLowerCase(), outcome },
+    });
+    if (outcome === "unauthorized") throw new Error("cross-seed refused the API key; check the cross-seed connection");
   });
 
   outbox.registerDeliverer("mediaserver.refresh", async (_kind, payload) => {
@@ -7455,6 +8181,14 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
           timedScan(db, integrationId, "targeted", () => client.publishFilePath(p), (r) => r.target)
         );
     }
+  });
+
+  // Kavita/Komga/BookLore: rescan exactly the library holding the imported book (opt-in for
+  // Kavita/Komga). The outbox authorizer withholds it under deny-all; deliverScopedOutbox re-checks
+  // the effect right before the request, and the outcome is the integration's recorded last scan.
+  outbox.registerDeliverer(READER_LIBRARY_REFRESH_TOPIC, async (_kind, payload) => {
+    await deliverReaderLibraryRefresh({ db, http: clientHttp, cipher: secretBox,
+      send: (work) => deliverScopedOutbox(READER_LIBRARY_REFRESH_TOPIC, payload, work) }, payload);
   });
 
   // -- persisted events → DURABLE notification fan-out (awaited append hook) --
@@ -7525,6 +8259,7 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
 
   return {
     engine,
+    notificationScriptsDir: notificationScriptsDir(dataDir),
     scheduler,
     homeAssistantMqtt: privateHomeAssistantMqtt.api,
     traktWatchlist,
@@ -7788,6 +8523,12 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
         null
       );
       await scheduler.define(
+        "downloads-seed-handoff",
+        "downloads.seed-handoff",
+        { kind: "interval", everyMs: 5 * 60 * 1000 },
+        null
+      );
+      await scheduler.define(
         "clients-remote-stream",
         "clients.remote-stream",
         { kind: "interval", everyMs: 2 * 60 * 1000 },
@@ -7833,6 +8574,18 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
         null
       );
       await scheduler.define(
+        "music-wanted-sweep",
+        "music.wanted-sweep",
+        { kind: "interval", everyMs: 60 * 60 * 1000 },
+        null
+      );
+      await scheduler.define(
+        "music-follow-sweep",
+        "music.follow-sweep",
+        { kind: "interval", everyMs: 60 * 60 * 1000 },
+        null
+      );
+      await scheduler.define(
         "series-trial-follow",
         "series.trial-follow",
         { kind: "interval", everyMs: 60 * 60 * 1000 },
@@ -7844,7 +8597,10 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
         { kind: "interval", everyMs: 15 * 60 * 1000 },
         null
       );
-      if ((await readDigitalReleaseSettings(db)).enabled) await scheduler.define("notifications-sweep", "notifications.sweep", { kind: "interval", everyMs: 60_000 }, null);
+      // Digest-mode rules and quiet-hours holds are delivered only by this sweep, so it runs on
+      // every install: a healthy system raises few deferring events and would otherwise never
+      // schedule it, leaving digest incidents held indefinitely.
+      await scheduler.define("notifications-sweep", "notifications.sweep", { kind: "interval", everyMs: 60_000 }, null);
       await scheduler.define(
         "backup-daily",
         "backup.create",
@@ -7947,6 +8703,12 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
         null
       );
       await scheduler.define(
+        "library-scan-weekly",
+        "library.scan-sweep",
+        { kind: "interval", everyMs: 7 * 24 * 60 * 60 * 1000 },
+        null
+      );
+      await scheduler.define(
         "rss-sync",
         "rss.sync",
         // A9: this handler honours ctx.signal, so it opts into the scheduled-run timeout.
@@ -7964,6 +8726,18 @@ Recovery: ${recoveryDecision.action.toUpperCase()} — ${recoveryDecision.why}`
         "acquisition-held-grabs",
         "acquisition.held-grabs",
         { kind: "interval", everyMs: 2 * 60 * 1000 },
+        null
+      );
+      await scheduler.define(
+        "source-sync",
+        "migration.source-sync",
+        { kind: "interval", everyMs: 6 * 60 * 60 * 1000 },
+        null
+      );
+      await scheduler.define(
+        "comics-adopt",
+        "comics.adopt",
+        { kind: "interval", everyMs: 6 * 60 * 60 * 1000 },
         null
       );
       await scheduler.define(

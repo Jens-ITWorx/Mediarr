@@ -395,6 +395,10 @@ export function TakeoverPanel() {
               <div className="grid gap-4">
                 {target === "full" && (
                   <>
+                    <p className="text-meta text-ink-2">
+                      {t("keptSources.takeoverHint")}{" "}
+                      <a href="#kept-sources" className="text-link underline">{t("keptSources.title")}</a>
+                    </p>
                     {reportChoices(
                       "configurationReportIds",
                       t("residual.configuration_evidence_ec2a66"),

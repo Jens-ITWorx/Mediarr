@@ -188,6 +188,32 @@ for (const dialect of await testDialects())
           .execute()
       ).toEqual([]);
     });
+    it("lets an untouched imported rule follow donor changes, until an operator edits it", async () => {
+      const db = ctx.handle.db;
+      const repo = new ReleaseRestrictionRepository(db);
+      expect((await applyPlan(db, await planFromArr(db, snapshot([profile()])))).created).toBe(2);
+      const reject = async () =>
+        (await repo.list()).find((rule) => rule.spec?.mode === "reject")!;
+      const terms = async () =>
+        (await reject()).spec!.alternatives.map((term) => term.value);
+
+      const second = await applyPlan(db, await planFromArr(db, snapshot([profile({ ignored: ["BadGroup", "german"] })])));
+      expect(second.failed).toEqual([]);
+      expect(second.merged).toBe(1);
+      expect(await terms()).toEqual(["BadGroup", "german"]);
+
+      const third = await applyPlan(db, await planFromArr(db, snapshot([profile({ ignored: ["german"] })])));
+      expect(third.failed).toEqual([]);
+      expect(await terms()).toEqual(["german"]);
+
+      const rule = await reject();
+      await repo.update(rule.id, rule.version!, { ...rule.spec!, enabled: false });
+      const edited = await applyPlan(db, await planFromArr(db, snapshot([profile({ ignored: ["other"] })])));
+      expect(edited.failed.length).toBeGreaterThan(0);
+      expect(await terms()).toEqual(["german"]);
+      expect((await reject()).spec!.enabled).toBe(false);
+    });
+
     it("preserves an operator-edited imported rule and reports replay conflict", async () => {
       const db = ctx.handle.db;
       const plan = await planFromArr(db, snapshot([profile()]));

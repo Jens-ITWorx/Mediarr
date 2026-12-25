@@ -73,10 +73,13 @@ describe.each(await testDialects())("automation (FE069 stalled replace, FE009 ne
       expect(await replaceStalledDownload(context.handle.db, "g3", d)).toEqual({ status: "skipped", reason: "disabled" });
       const result = await replaceStalledDownload(context.handle.db, "g2", d);
       expect(result).toEqual({ status: "replaced", pause: "paused", attempts: 1, jobId: "job-1" });
-      expect(d.enqueueSearch).toHaveBeenCalledWith({ resourceRef: "movie:m1", representationSlot: null, grabId: "g2" });
+      expect(d.enqueueSearch).toHaveBeenCalledWith(
+        { resourceRef: "movie:m1", representationSlot: null, grabId: "g2" },
+        expect.objectContaining({ isTransaction: true })
+      );
       expect(d.log).toHaveBeenCalledTimes(1);
       expect((await runtime.recovery.list(10)).some((s) => s.releaseTitle === "Release g2")).toBe(true);
-      expect(await runtime.recovery.rehuntState("movie:m1")).toMatchObject({ attempts: 1 });
+      expect(await runtime.recovery.rehuntState("movie:m1")).toMatchObject({ attempts: 1, nextAttemptAt: null });
     });
 
     it("redownloads a client-reported failure only for the library that has it on", async () => {
@@ -92,6 +95,7 @@ describe.each(await testDialects())("automation (FE069 stalled replace, FE009 ne
       await grab("g7", "failed", "client_job_missing");
       const d = deps();
       expect(await replaceStalledDownload(db, "g5", d)).toEqual({ status: "replaced", pause: "unavailable", attempts: 1, jobId: "job-1" });
+      expect(await runtime.recovery.dueRehunts(new Date(Date.now() + 3_600_000))).toEqual([]);
       expect(d.pause).not.toHaveBeenCalled();
       expect(d.log).toHaveBeenCalledWith(expect.objectContaining({ trigger: "client_reported_failure" }), "movie:m1");
       // stalled replacement stays its own (off) setting; a missing client job is never retried
@@ -102,6 +106,42 @@ describe.each(await testDialects())("automation (FE069 stalled replace, FE009 ne
       const settings = (await app.inject({ method: "GET", url: "/api/v1/automation/settings", headers: { cookie } })).json();
       expect(settings.redownloadFailed).toEqual({ movie: true, series: false, donors: [] });
       expect((await app.inject({ method: "PUT", url: "/api/v1/automation/settings", headers: { cookie }, payload: {} })).statusCode).toBe(400);
+    });
+
+    it("retains the episode fallback if search admission fails, then consumes it with the immediate job", async () => {
+      const db = context.handle.db;
+      await db.insertInto("app_settings").values({
+        key: REDOWNLOAD_FAILED_SETTING, value: JSON.stringify({ series: true }), updated_at: new Date().toISOString(),
+      }).execute();
+      await grab("g8", "failed", "client_reported_failure");
+      await db.updateTable("grabs").set({ resource_ref: "episode:e1", representation_slot_key: "hd" }).where("id", "=", "g8").execute();
+      const d = deps();
+      d.enqueueSearch.mockRejectedValueOnce(new Error("admission denied"));
+      await expect(replaceStalledDownload(db, "g8", d)).rejects.toThrow("admission denied");
+      const later = new Date(Date.now() + 3_600_000);
+      expect(await runtime.recovery.dueRehunts(later)).toMatchObject([
+        { resourceRef: "episode:e1", representation: "hd", attempts: 1 },
+      ]);
+      expect(await replaceStalledDownload(db, "g8", d)).toMatchObject({ status: "replaced", jobId: "job-1" });
+      expect(await runtime.recovery.dueRehunts(later)).toEqual([]);
+    });
+
+    it("does not consume a newer import failure or enqueue an obsolete replacement", async () => {
+      const db = context.handle.db;
+      await db.insertInto("app_settings").values({ key: STALL_AUTO_REPLACE_SETTING, value: "1", updated_at: new Date().toISOString() }).execute();
+      await grab("g9", "failed", "stalled");
+      const d = deps();
+      const schedule = runtime.recovery.scheduleRehunt.bind(runtime.recovery);
+      vi.spyOn(runtime.recovery, "scheduleRehunt").mockImplementationOnce(async (input) => {
+        const earlier = await schedule(input);
+        await schedule({ ...input, reason: "import failed", category: "import-failed" });
+        return earlier;
+      });
+      expect(await replaceStalledDownload(db, "g9", d)).toEqual({ status: "skipped", reason: "superseded" });
+      expect(d.enqueueSearch).not.toHaveBeenCalled();
+      expect(await runtime.recovery.dueRehunts(new Date(Date.now() + 3_600_000))).toMatchObject([
+        { resourceRef: "movie:m1", attempts: 2, category: "import-failed" },
+      ]);
     });
 
     it("stops replacing once the item's re-Hunt limit is exhausted", async () => {

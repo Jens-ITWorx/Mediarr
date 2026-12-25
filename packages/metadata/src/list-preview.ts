@@ -110,6 +110,37 @@ function blockReason(block: { kind: "exclusion" | "tombstone"; reason: string; s
   return successMessage(keys[block.scopeType as keyof typeof keys], { apiValue0: block.reason });
 }
 
+/**
+ * Why the folder or quality profile stored on a list cannot be applied, or null. Checked when a
+ * list is saved and again on every preview and run, because either can disappear in between.
+ */
+export async function listRoutingProblem(
+  db: Db,
+  source: Pick<ListSourcesTable, "domain" | "target_root" | "quality_profile_id">
+): Promise<LocalizedApplicationMessage | null> {
+  if (source.target_root) {
+    // Books have one library folder from the configuration, so there is nothing to choose between.
+    if (source.domain !== "movie" && source.domain !== "series")
+      return successMessage("successMessage.preview.folderUnsupported");
+    const folder = await db
+      .selectFrom("root_folders")
+      .select("id")
+      .where("id", "=", source.target_root)
+      .where("domain", "=", source.domain)
+      .executeTakeFirst();
+    if (!folder) return successMessage("successMessage.preview.folderUnavailable");
+  }
+  if (source.quality_profile_id) {
+    const profile = await db
+      .selectFrom("quality_profiles")
+      .select("id")
+      .where("id", "=", source.quality_profile_id)
+      .executeTakeFirst();
+    if (!profile) return successMessage("successMessage.preview.profileUnavailable");
+  }
+  return null;
+}
+
 interface ExistingListIdentity {
   identityId: string;
   resourceRef: string;
@@ -140,7 +171,9 @@ export class ListPreviewContext {
     }[],
     tombstones: { title: string; reason: string }[],
     existing: ExistingListIdentity[],
-    private readonly acquisitionBlocks: AcquisitionBlockMatcher | null = null
+    private readonly acquisitionBlocks: AcquisitionBlockMatcher | null = null,
+    /** set while the list's own folder or profile is unusable: nothing new may be added */
+    readonly routingProblem: LocalizedApplicationMessage | null = null
   ) {
     for (const entry of exclusions) {
       this.#excludedTitles.set(normalizeTitle(entry.title), entry);
@@ -314,6 +347,14 @@ export class ListPreviewContext {
         continue;
       }
 
+      if (this.routingProblem) {
+        evaluate(
+          "POLICY_REJECTED",
+          this.routingProblem,
+          successMessage("successMessage.preview.routingRemedy")
+        );
+        continue;
+      }
       evaluate("WOULD_ADD", successMessage("successMessage.preview.wouldAdd"));
     }
 
@@ -352,7 +393,8 @@ export class ListPreviewService {
       exclusions,
       tombstones,
       await this.#existingTitles(source.domain),
-      await new AcquisitionExclusionRepository(this.db).matcher({ includeTombstones: false })
+      await new AcquisitionExclusionRepository(this.db).matcher({ includeTombstones: false }),
+      await listRoutingProblem(this.db, source)
     );
   }
 

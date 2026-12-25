@@ -27,6 +27,35 @@ it("ST023 applies the native CBZ profile to issue and pack decisions without vid
 
 describe("parseComicRelease", () => {
   it.each([
+    ["Saga Omnibus 01 (2012)", "omnibus"],
+    ["Saga Vol. 2 (HC)", "hardcover"],
+    ["Saga Hardcover (2012)", "hardcover"],
+    ["Saga (Omnibus) (2012)", "omnibus"],
+  ])("keeps the collection type without inventing issue coverage for %s", (title, editionType) => {
+    const parsed = parseComicRelease(title);
+    expect(parsed).toMatchObject({ series: "Saga", isPack: true, editionType, packIssues: [] });
+    expect(evaluatePackCoverage(parsed, ["1"]).automationEligible).toBe(false);
+  });
+
+  it("recognises a labelled manga volume range while preserving non-Latin series names", () => {
+    const title = "進撃の巨人 Vol. 03 #001-#006 (Hardcover)";
+    const parsed = parseComicRelease(title);
+    expect(parsed).toMatchObject({
+      series: "進撃の巨人", isPack: true, editionType: "hardcover",
+      packIssues: ["1", "2", "3", "4", "5", "6"],
+    });
+    expect(comicPackMatcher({ series: "進撃の巨人", wantedIssues: ["1", "6"] })
+      .matchIdentity(dummyParsed, title, target).ok).toBe(true);
+    expect(seriesMatches("進撃の巨人", "鋼の錬金術師")).toBe(false);
+    expect(seriesMatches("英雄 2", "物語 2")).toBe(false);
+  });
+
+  it("does not mistake the year interval or a fractional issue for a pack of issues", () => {
+    for (const title of ["Saga 2012-2016", "Saga #1.5-6", "Saga #1-6.5", "Saga 00001-6"]) {
+      expect(parseComicRelease(title).packIssues).toEqual([]);
+    }
+  });
+  it.each([
     ["100 Bullets 045 (2003)", "100 Bullets", "45", 2003],
     ["X-23 005 (2018)", "X-23", "5", 2018],
     ["52 017", "52", "17", null],
@@ -90,6 +119,17 @@ describe("seriesMatches", () => {
 
 describe("comicIssueMatcher", () => {
   const matcher = comicIssueMatcher({ series: "Saga", issueIdentifier: "12" });
+  it.each([
+    ["Saga #2 of 6 (2024) (Digital).cbz", "Saga"],
+    ["100.Bullets.002.OF.006.CBZ", "100 Bullets"],
+    ["Saga 002 (of 006) (2024)", "Saga"],
+  ])("matches the monitored issue, never the limited series count in %s", (title, series) => {
+    const matches = (issueIdentifier: string) =>
+      comicIssueMatcher({ series, issueIdentifier }).matchIdentity(dummyParsed, title, target).ok;
+    expect(matches("6")).toBe(false);
+    expect(matches("2")).toBe(true);
+    expect(parseComicRelease(title)).toMatchObject({ series, issueIdentifier: "2", isPack: false });
+  });
   it("accepts the exact issue and rejects the wrong one", () => {
     expect(matcher.matchIdentity(dummyParsed, "Saga 012 (2020)", target).ok).toBe(true);
     expect(matcher.matchIdentity(dummyParsed, "Saga 013 (2020)", target).ok).toBe(false);

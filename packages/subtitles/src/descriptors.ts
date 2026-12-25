@@ -62,6 +62,11 @@ export interface SubtitleProviderDescriptor {
    * never sent anywhere else (master TODO 186).
    */
   defaultBaseUrl: string;
+  /**
+   * The provider also accepts an optional account (username + password) on top of its key, e.g.
+   * OpenSubtitles, whose login raises the daily download quota.
+   */
+  optionalAccount?: boolean;
 }
 
 export const SUBTITLE_PROVIDER_DESCRIPTORS: Record<string, SubtitleProviderDescriptor> = {
@@ -85,10 +90,11 @@ export const SUBTITLE_PROVIDER_DESCRIPTORS: Record<string, SubtitleProviderDescr
       commercialUse: "unclear",
       termsUrl: "https://www.opensubtitles.com/en/terms",
       usageNotice:
-        "Requires a personal API key. Download quotas are enforced per account and per day; the engine backs off on 429 rather than burning the quota.",
+        "Requires a personal API key. Download quotas are enforced per account and per day; add your OpenSubtitles username and password to use your account's quota. The engine backs off on 429 rather than burning the quota.",
     },
     defaultPriority: 0,
     defaultBaseUrl: OPENSUBTITLES_DEFAULT_BASE_URL,
+    optionalAccount: true,
   },
   gestdown: {
     key: "gestdown",

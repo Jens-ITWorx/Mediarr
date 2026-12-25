@@ -42,3 +42,29 @@ export function observeIntentTarget(action: ObserveIntent) {
   if (action.kind === "search-item") { const [kind, id] = action.resourceRef.split(":"); return kind === "episode" ? "/wanted" : `/${kind === "movie" ? "movie" : "series"}/${id}`; }
   return `/${action.kind === "movie-monitor" ? "movie" : "series"}/${action.id}`;
 }
+
+
+export type ObserveIntentOutcome = "acknowledged" | "unknown" | "refused" | "not-started";
+export interface ObserveIntentReceipt<Row> { row: Row; outcome: ObserveIntentOutcome }
+
+/** Stop on a refusal or uncertain response. Never replay a possibly applied action. */
+export async function runObserveIntentBatch<Row extends { id: string }>(
+  rows: readonly Row[],
+  confirm: () => Promise<boolean>,
+  execute: (row: Row) => Promise<string>,
+): Promise<ObserveIntentReceipt<Row>[] | null> {
+  if (!rows.length || !await confirm()) return null;
+  let stopped = false;
+  const receipt: ObserveIntentReceipt<Row>[] = [];
+  for (const row of rows) {
+    let outcome: ObserveIntentOutcome = "not-started";
+    if (!stopped) {
+      let state: string;
+      try { state = await execute(row); } catch { state = "unknown"; }
+      outcome = state === "succeeded" ? "acknowledged" : state === "refused" ? "refused" : "unknown";
+      stopped = outcome !== "acknowledged";
+    }
+    receipt.push({ row, outcome });
+  }
+  return receipt;
+}

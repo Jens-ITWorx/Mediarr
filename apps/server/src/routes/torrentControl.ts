@@ -21,8 +21,9 @@ import type { Runtime } from "../services/runtime.js";
 import { loadClient } from "./downloadClients.js";
 import { downloadPauseControlParamsSchema, downloadPauseControlReadSchema, downloadPauseControlRequestSchema, downloadPauseControlReceiptSchema,
   downloadGlobalPauseQuerySchema, downloadGlobalPauseReviewSchema, downloadGlobalPauseRequestSchema, downloadGlobalPauseReceiptSchema } from "@mediarr/contracts";
-import { DownloadPauseControl } from "../services/downloadPauseControl.js";
+import { authorizeByActionToken, DownloadPauseControl } from "../services/downloadPauseControl.js";
 import { DownloadGlobalPause } from "../services/downloadGlobalPause.js";
+import { DownloadRemoval, downloadRemovalRequestSchema } from "../services/downloadRemoval.js";
 import { readFollowedPriority } from "../services/followedPriority.js";
 import { validateToken } from "../services/tokens.js";
 
@@ -66,6 +67,10 @@ export function registerTorrentControlRoutes(app: FastifyInstance, db: Db, runti
   app.post("/downloads/:grabId/pause-control", { schema: { params: downloadPauseControlParamsSchema, body: downloadPauseControlRequestSchema,
     response: { 200: downloadPauseControlReceiptSchema }, tags: ["download-clients"] } },
     req => pauseControl.apply(req, (req.params as { grabId: string }).grabId, downloadPauseControlRequestSchema.parse(req.body)));
+  // A stuck download leaves the client through its own proven job; optional block and new search.
+  const removal = new DownloadRemoval(db, runtime);
+  app.post("/downloads/:grabId/remove", { schema: { params: downloadPauseControlParamsSchema, body: downloadRemovalRequestSchema, tags: ["download-clients"] } },
+    req => removal.remove(req, (req.params as { grabId: string }).grabId, downloadRemovalRequestSchema.parse(req.body ?? {})));
   // FE101: one reviewed global pause/resume replayed through the per-download path above.
   const globalPause = new DownloadGlobalPause(db, pauseControl);
   app.get("/downloads/pause-all", { schema: { querystring: downloadGlobalPauseQuerySchema, response: { 200: downloadGlobalPauseReviewSchema }, tags: ["download-clients"] } },
@@ -306,6 +311,14 @@ export function registerActionWebhooks(app: FastifyInstance, db: Db, runtime: Ru
       const owner = await db.selectFrom("users").select(["id", "username", "role"]).where("id", "=", token.user_id).executeTakeFirst();
       if (!owner) throw new AppError(ErrorCode.UNAUTHENTICATED, "A valid action token is required", 401);
       req.sessionUser = { id: owner.id, username: owner.username, role: owner.role };
+      // Each download re-checks its actor; with no session cookie, that is this token and its owner.
+      const raw = bearer(req);
+      authorizeByActionToken(req, async () => {
+        const current = await validateToken(db, raw, "action:downloads-pause", req.ip);
+        if (!current) return null;
+        const user = await db.selectFrom("users").select(["id", "username", "role"]).where("id", "=", current.user_id).executeTakeFirst();
+        return user ? { id: user.id, username: user.username, role: user.role } : null;
+      });
       const review = await globalPause.review(req, action);
       const applied = await globalPause.apply(req, {
         action,

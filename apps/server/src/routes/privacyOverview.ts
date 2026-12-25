@@ -40,7 +40,10 @@ const INTEGRATION_CATEGORY: Record<string, PrivacyFlowCategory> = {
   audiobookshelf: "mediaServer",
   seerr: "requests",
   tdarr: "transcode",
+  "cross-seed": "downloadClient",
   slskd: "soulseek",
+  // RomM reads the same game folders Mediarr keeps, like a media server reads its libraries
+  romm: "mediaServer",
 };
 
 const bounded = (value: string): string => (value.length > 80 ? `${value.slice(0, 79)}…` : value);

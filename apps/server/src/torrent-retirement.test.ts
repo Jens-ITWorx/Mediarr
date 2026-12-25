@@ -312,6 +312,20 @@ async function fixture() {
 }
 
 describe("finding-bound unregistered torrent retirement", () => {
+  it.each([
+    ["comic-volume", "Saga Complete"],
+    ["comic-issue", "Saga #001-#006 (2012)"],
+    ["season", "Show S01"],
+    ["seasons", "Show S01-S02"],
+  ])("holds %s through its full pack obligation without touching client data", async (kind, title) => {
+    const f = await fixture();
+    await f.db.updateTable("grabs").set({ resource_ref: `${kind}:${randomUUID()}`, release_title: title }).execute();
+    await f.db.updateTable("seed_contracts").set({ pack_min_seed_time_seconds: 300 }).execute();
+    expect(await f.review()).toMatchObject({ canApply: false, reason: "seed_obligations_held" });
+    f.jobs = f.jobs.map(job => ({ ...job, seedingTimeSeconds: 300 }));
+    expect(await f.review()).toMatchObject({ canApply: true, deleteData: false });
+    expect(f.removeCalls).toBe(0);
+  });
   it("pure review does not satisfy seeding; actual durable intent removes exact hash without data and preserves crossseed bytes/claims", async () => {
     const f = await fixture();
     const original = await readFile(f.payload);

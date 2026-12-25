@@ -57,12 +57,14 @@ Requirements: Docker with Compose, and a persistent directory for configuration.
 git clone https://github.com/Jens-ITWorx/Mediarr.git
 cd Mediarr
 cp .env.example .env
-# Set MEDIARR_BOOTSTRAP_TOKEN to a new random value of at least 32 characters.
+# Set MEDIARR_BOOTSTRAP_TOKEN in .env to a unique random value of at least 32 characters.
+# For example, generate one with openssl rand -hex 32.
 docker compose -f compose.example.yml up --build -d
 ```
 
 Open <http://127.0.0.1:9494>, enter the bootstrap token once, and create the first administrator.
-Remove `MEDIARR_BOOTSTRAP_TOKEN` from the deployment after setup succeeds.
+Clear `MEDIARR_BOOTSTRAP_TOKEN` in `.env` after setup succeeds and run
+`docker compose -f compose.example.yml up -d` again to apply the change.
 
 ### First session in Observe
 

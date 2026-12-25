@@ -98,6 +98,36 @@ describe.each(dialects)("domain contract [$name]", ({ create }) => {
     }
   });
 
+  it("films of one collection share its number without a conflict; two collections do not", async () => {
+    const { handle, cleanup } = await create();
+    try {
+      const identities = new IdentityRepository(handle.db);
+      const alias = { provider: "tmdb", namespace: "collection", value: "1565" };
+      const [filmA, filmB, owner, rival] = [
+        await identities.create("movie"),
+        await identities.create("movie"),
+        await identities.create("collection"),
+        await identities.create("collection"),
+      ];
+      for (const id of [filmA, filmB, owner])
+        expect(await identities.setExternalAlias(id, alias)).toEqual({ conflictId: null });
+      expect((await identities.setExternalAlias(rival, alias)).conflictId).not.toBeNull();
+      const [real] = await identities.listOpenConflicts();
+      expect([real?.identity_a, real?.identity_b]).toEqual([owner, rival]);
+
+      // Conflicts older versions recorded between the films are closed; the real one stays open.
+      await handle.db
+        .insertInto("identity_conflicts")
+        .values({ ...real!, id: "old", identity_a: filmA, identity_b: filmB })
+        .execute();
+      expect(await identities.closeReferenceConflicts()).toBe(1);
+      expect(await identities.closeReferenceConflicts()).toBe(0);
+      expect((await identities.listOpenConflicts()).map((row) => row.id)).toEqual([real!.id]);
+    } finally {
+      await cleanup();
+    }
+  });
+
   it("duplicate provider alias records a conflict instead of silently merging", async () => {
     const { handle, cleanup } = await create();
     try {

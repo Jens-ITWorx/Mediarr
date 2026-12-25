@@ -32,7 +32,7 @@ function ScopedCollectionMissingParts({ target, scope, role }: { target: Target;
     },
   });
   const page = read.isSuccess && !read.isFetching ? read.data : null;
-  return <section aria-labelledby={headingId} className="space-y-4 rounded-panel border border-rule bg-raised p-4">
+  return <section aria-labelledby={headingId} className="space-y-4 border-t border-rule py-4">
     <h2 id={headingId} className="text-title font-semibold">{t("collectionCatalogue.partsTitle")}</h2>
     <p className="text-ui text-ink-2">{t("collectionCatalogue.partsExplanation")}</p>
     <Button type="button" variant="secondary" aria-expanded={open} onClick={() => { if (open) void qc.cancelQueries({ queryKey: key, exact: true }); setOpen(value => !value); }}>{t(open ? "collectionCatalogue.closeParts" : "collectionCatalogue.openParts")}</Button>

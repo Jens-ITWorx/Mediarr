@@ -5,6 +5,7 @@ import { useLogin, useMfaVerify, usePasskeyVerify, useSetup } from "../auth.js";
 import { api, ApiRequestError } from "../lib/api.js";
 import { t } from "../i18n/messages.js";
 import { readUiLocale, setUiLocale, UI_LOCALES } from "../i18n/locale.js";
+import { BrandMark } from "../components/BrandMark.js";
 import { Button, TextInput } from "../components/ui/index.js";
 import { useReplaceUrl } from "../lib/replace-url.js";
 import { rememberReturnTo } from "../lib/shell-continuity.js";
@@ -157,10 +158,10 @@ export function CredentialsPage({ mode }: { mode: "login" | "setup" }) {
       <main className="flex min-h-dvh items-center justify-center p-6">
         <form
           onSubmit={onVerify}
-          className="w-full max-w-sm rounded-panel border border-rule bg-raised p-8 shadow-e4"
+          className="w-full max-w-sm login-form"
         >
-          <p className="text-label uppercase tracking-label text-accent">{t("loginPage.mediarr")}</p>
-          <h1 className="mt-2 text-xl font-semibold">{t("auth.mfa.title")}</h1>
+          <p className="flex items-center gap-3 font-display text-heading font-normal text-ink"><BrandMark className="h-10 w-10" />{t("loginPage.mediarr")}</p>
+          <h1 className="mt-10 text-heading font-light">{t("auth.mfa.title")}</h1>
           <p className="mt-1 text-sm text-ink-2">
             {oidcResult === "mfa"
               ? t("loginPage.yourSsoIdentityWasVerified")
@@ -273,10 +274,10 @@ export function CredentialsPage({ mode }: { mode: "login" | "setup" }) {
       {mode === "setup" && setupPath === "restore" ? <BootstrapRestoreSetup onLockAccount={() => setRestoreLocked(true)} /> : <>
       <form
         onSubmit={onSubmit}
-        className="w-full max-w-sm rounded-panel border border-rule bg-raised p-8 shadow-e4"
+        className="w-full max-w-sm login-form"
       >
         <div className="flex items-center justify-between gap-2">
-          <p className="text-label uppercase tracking-label text-accent">{t("loginPage.mediarr")}</p>
+          <p className="flex items-center gap-3 font-display text-heading font-normal text-ink"><BrandMark className="h-10 w-10" />{t("loginPage.mediarr")}</p>
           {/* AU-K01: the language can be chosen before the first sign-in */}
           <span className="flex gap-1 text-meta">
             {UI_LOCALES.map((locale) => (
@@ -294,7 +295,7 @@ export function CredentialsPage({ mode }: { mode: "login" | "setup" }) {
             ))}
           </span>
         </div>
-        <h1 className="mt-2 text-xl font-semibold">
+        <h1 className="mt-10 text-heading font-light">
           {mode === "setup" ? t("auth.setup.title") : t("auth.login.title")}
         </h1>
         {mode === "setup" && <p className="mt-1 text-sm text-ink-2">{t("auth.setup.subtitle")}</p>}

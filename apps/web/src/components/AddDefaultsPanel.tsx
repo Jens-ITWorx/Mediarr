@@ -15,7 +15,7 @@ export function AddDefaultsPanel() {
   return (
     <details
       id="add-defaults"
-      className="mt-6 scroll-mt-6 rounded-panel border border-rule bg-raised px-4 py-3"
+      className="mt-6 scroll-mt-6 border-t border-rule py-4"
       onToggle={(event) => setOpen((event.currentTarget as HTMLDetailsElement).open)}
     >
       <summary className="cursor-pointer text-ui font-semibold">{t("addDefaults.title")}</summary>

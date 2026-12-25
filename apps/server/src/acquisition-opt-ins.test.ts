@@ -13,6 +13,7 @@ import { SubtitleInventory, foreignAudioOnly, type LanguageProfile } from "@medi
 import { buildApp } from "./app.js";
 import { createRuntime, type Runtime } from "./services/runtime.js";
 import { releaseHeldGrabs } from "./services/heldGrabs.js";
+import { createTag, setTags } from "./services/compat.js";
 import { upgradeStopReason } from "./services/upgradeStop.js";
 import { parseUpgradeStopRules } from "./services/acquisitionOptIns.js";
 import { ensureDefaultPolicies, loadDefaultPolicy } from "./services/policy.js";
@@ -60,6 +61,47 @@ beforeEach(async () => {
 });
 
 describe("opt-in acquisition rules", () => {
+  it("only applies an explicitly approved subtitle profile to tagged titles and allows clearing it", async () => {
+    const key = "tagSubtitleProfile";
+    const tag = await createTag(db, "Family");
+    const rule = { tagId: tag.id, profileId: await languageProfile("Family captions") };
+    const file = await new FileAssetRepository(db).upsertByPath({ path: path.join(tmp, "family.mkv"), sizeBytes: 10 });
+    const movie = await new MovieRepository(db).create({ title: "Test" });
+    const edition = await db.selectFrom("movie_editions").select("id")
+      .where("movie_identity_id", "=", movie).executeTakeFirstOrThrow();
+    await db.insertInto("movie_edition_files").values({ edition_id: edition.id, file_asset_id: file.id }).execute();
+    const fallback: LanguageProfile = { id: "fallback", name: "Fallback", requirements: [], audioExclusions: [], equivalences: {} };
+    const inventory = new SubtitleInventory(db);
+    const effective = async () => (await inventory.effectiveProfile(file.id, fallback)).profile.id;
+    const initial = await effective();
+    expect((await get()).json()).toMatchObject({ subtitleTags: expect.arrayContaining([tag]), tagSubtitleProfile: null });
+    await setDenyAll(true);
+    expect((await put({ key, rule })).statusCode).toBe(503);
+    await setDenyAll(false);
+    expect((await put({ key, rule: { ...rule, tagId: -1 } })).statusCode).toBe(400);
+    expect((await put({ key, rule: { ...rule, tagId: tag.id + 1000 } })).statusCode).toBe(404);
+    expect((await put({ key, rule: { ...rule, profileId: "unknown" } })).statusCode).toBe(404);
+    const saved = await put({ key, rule });
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(saved.json().tagSubtitleProfile).toEqual({ ...rule, missing: false });
+    expect(await effective()).toBe(initial);
+    await setTags(db, `movie:${movie}`, [tag.id]);
+    expect(await effective()).toBe(rule.profileId);
+    const filler = Array.from({ length: 201 }, (_, i) => ({
+      id: randomUUID(), name: `AAA ${i}`, requirements: "[]", audio_exclusions: "[]", equivalences: "{}", created_at: nowIso(),
+    }));
+    await db.insertInto("language_profiles").values(filler).execute();
+    try {
+      expect((await get()).json().languageProfiles).toContainEqual({ id: rule.profileId, name: "Family captions" });
+    } finally {
+      await db.deleteFrom("language_profiles").where("id", "in", filler.map(row => row.id)).execute();
+    }
+    await db.updateTable("app_settings").set({ value: "invalid" }).where("key", "=", "subtitles.tagProfile").execute();
+    expect((await get()).json()).toMatchObject({ tagSubtitleProfileInvalid: true, tagSubtitleProfile: null });
+    expect((await put({ key, rule: null })).json()).toMatchObject({ tagSubtitleProfileInvalid: false, tagSubtitleProfile: null });
+    expect(await effective()).toBe(initial);
+  });
+
   it("are all off by default and refuse writes under deny-all", async () => {
     const read = await get();
     expect(read.statusCode, read.body).toBe(200);

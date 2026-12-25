@@ -7,6 +7,10 @@ services:
     ports:
       - "127.0.0.1:9494:9494"
     environment:
+      # Only /usr/local/bin/mediarr-groups enables Rust. Unset to roll back.
+      MEDIARR_RUST_MEDIA: "${MEDIARR_RUST_MEDIA:-0}"
+      MEDIARR_RUST_SCANNER: "${MEDIARR_RUST_SCANNER:-0}"
+      MEDIARR_RUST_GROUPS: "${MEDIARR_RUST_GROUPS:-}"
       MEDIARR_ENV: production
       MEDIARR_HOST: 0.0.0.0
       MEDIARR_DATA_DIR: /config

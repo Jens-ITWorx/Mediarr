@@ -154,6 +154,8 @@ export interface DecisionPolicy {
   formatScores: Record<string, number>;
   sizeLimits: Record<string, SizeLimit>;
   minimumSeeders: number;
+  /** Per-indexer minimum seeders (indexer id → minimum); replaces minimumSeeders for that indexer's sources. */
+  indexerMinimumSeeders?: Record<string, number>;
   delay: {
     preferredProtocol: "torrent" | "usenet" | "either";
     torrentDelayMinutes: number;
@@ -647,11 +649,18 @@ export class DecisionEngine {
       }
 
       // seeders policy (torrents)
-      if (protocol === "torrent" && policy.minimumSeeders > 0) {
-        if (group.bestSeeders == null || group.bestSeeders < policy.minimumSeeders) {
-          rejections.push(
-            `seeders ${group.bestSeeders ?? 0} below minimum ${policy.minimumSeeders}`
-          );
+      if (protocol === "torrent") {
+        const perIndexer = policy.indexerMinimumSeeders ?? {};
+        const minimumFor = (indexerId: string) => perIndexer[indexerId] ?? policy.minimumSeeders;
+        if (group.sources.some((source) => minimumFor(source.indexerId) > 0)) {
+          // A release passes when at least one of its sources meets its own indexer's minimum.
+          const passes = Object.keys(perIndexer).length === 0
+            ? group.bestSeeders != null && group.bestSeeders >= policy.minimumSeeders
+            : group.sources.some((source) => (source.seeders ?? 0) >= minimumFor(source.indexerId));
+          if (!passes) {
+            const minimum = Math.min(...group.sources.map((source) => minimumFor(source.indexerId)));
+            rejections.push(`seeders ${group.bestSeeders ?? 0} below minimum ${minimum}`);
+          }
         }
       }
 
@@ -773,6 +782,7 @@ export class DecisionEngine {
     if (current.rules.length) effectivePolicy.releaseRestrictions = current;
     delete effectivePolicy.delayScope;
     await this.applyScopedDelay(target, effectivePolicy);
+    await this.applyIndexerMinimumSeeders(groups, effectivePolicy);
     // FE022 (opt-in): one extra virtual format for family titles; absent setting = unchanged policy.
     const family = await familyAudioPreference(this.db, target);
     if (family && !effectivePolicy.formats.some((format) => format.id === FAMILY_AUDIO_FORMAT_ID)) {
@@ -783,6 +793,21 @@ export class DecisionEngine {
       candidates: this.evaluate(groups, target, effectivePolicy, matcher, asOfMs),
       effectivePolicy,
     };
+  }
+
+  /** Each indexer's own minimum seeders, read fresh; indexers without one keep the policy minimum. */
+  private async applyIndexerMinimumSeeders(groups: ReleaseGroup[], policy: DecisionPolicy): Promise<void> {
+    delete policy.indexerMinimumSeeders;
+    const ids = [...new Set(groups.flatMap((group) => group.sources.map((source) => source.indexerId)))];
+    if (ids.length === 0) return;
+    const rows = await this.db
+      .selectFrom("indexers")
+      .select(["id", "minimum_seeders"])
+      .where("id", "in", ids)
+      .where("minimum_seeders", "is not", null)
+      .execute();
+    if (rows.length === 0) return;
+    policy.indexerMinimumSeeders = Object.fromEntries(rows.map((row) => [row.id, row.minimum_seeders!]));
   }
 
   /**

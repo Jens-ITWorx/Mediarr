@@ -3,6 +3,18 @@ import type { Db, IdentityKind, ExternalAliasesTable, TitleAliasesTable, Identit
 import { nowIso } from "@mediarr/database";
 
 /**
+ * Numbers that point at something a title belongs to: a film's TMDB collection, a comic issue's
+ * ComicVine volume. Only that thing itself owns the number, so everything else may share it.
+ * `null` means no Mediarr identity owns it.
+ */
+const REFERENCE_OWNERS: Readonly<Record<string, IdentityKind | null>> = {
+  "tmdb:collection": "collection",
+  "comicvine:comic": "comic-series",
+  "comicvine:comicvine-publisher": null,
+  "musicbrainz:musicbrainz-artist": null,
+};
+
+/**
  * Identity graph repository. The invariant everything else depends on: a Mediarr identity id,
  * once created, never changes. Provider IDs are aliases — they can be added, re-pointed
  * (provider changed its ID) or conflict, and none of that touches the primary identity.
@@ -25,6 +37,7 @@ export class IdentityRepository {
    * — a provider changing its ID for the same entity is an update, preserving identity stability.
    * If the same (provider, namespace, value) already points at a DIFFERENT identity, the alias is
    * still written for this identity and an IdentityConflict is recorded — never a silent merge.
+   * A shared reference (two films in one collection) is no conflict: see REFERENCE_OWNERS.
    * Returns the id of the open conflict when one was detected.
    */
   async setExternalAlias(
@@ -34,9 +47,11 @@ export class IdentityRepository {
     const now = nowIso();
     const confidence = alias.confidence ?? 1;
 
+    const ownerKind = REFERENCE_OWNERS[`${alias.provider}:${alias.namespace}`];
     const holders = await this.db
       .selectFrom("external_aliases")
-      .select(["identity_id"])
+      .innerJoin("media_identities", "media_identities.id", "external_aliases.identity_id")
+      .select(["identity_id", "media_identities.kind as kind"])
       .where("provider", "=", alias.provider)
       .where("namespace", "=", alias.namespace)
       .where("value", "=", alias.value)
@@ -74,7 +89,16 @@ export class IdentityRepository {
     }
 
     let conflictId: string | null = null;
-    const other = holders[0];
+    let other = holders[0];
+    if (other && ownerKind !== undefined) {
+      const self = await this.db
+        .selectFrom("media_identities")
+        .select("kind")
+        .where("id", "=", identityId)
+        .executeTakeFirst();
+      other =
+        self?.kind === ownerKind ? holders.find((holder) => holder.kind === ownerKind) : undefined;
+    }
     if (other) {
       const open = await this.db
         .selectFrom("identity_conflicts")
@@ -164,6 +188,32 @@ export class IdentityRepository {
       .selectAll()
       .where("status", "=", "open")
       .execute();
+  }
+
+  /**
+   * Closes conflicts that earlier versions recorded for a shared reference. Aliases and titles stay
+   * as they are; a conflict between two real owners stays open. Safe to repeat.
+   */
+  async closeReferenceConflicts(): Promise<number> {
+    let closed = 0;
+    for (const [key, ownerKind] of Object.entries(REFERENCE_OWNERS)) {
+      const [provider, namespace] = key.split(":") as [string, string];
+      const rows = await this.db
+        .selectFrom("identity_conflicts as c")
+        .innerJoin("media_identities as a", "a.id", "c.identity_a")
+        .innerJoin("media_identities as b", "b.id", "c.identity_b")
+        .select(["c.id", "a.kind as kindA", "b.kind as kindB"])
+        .where("c.status", "=", "open")
+        .where("c.provider", "=", provider)
+        .where("c.namespace", "=", namespace)
+        .execute();
+      for (const row of rows) {
+        if (row.kindA === ownerKind && row.kindB === ownerKind) continue;
+        await this.resolveConflict(row.id, "shared-reference: not the same title");
+        closed++;
+      }
+    }
+    return closed;
   }
 
   async resolveConflict(conflictId: string, resolution: string): Promise<void> {

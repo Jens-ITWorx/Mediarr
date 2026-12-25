@@ -251,6 +251,7 @@ describe("DENY_ALL route gate", () => {
     // dev cannot silently re-add a `/test$`/`/preview$` suffix exemption that shadows an effectful route.
     const gatedPaths = [
       "/api/v1/indexers/abc/test",
+      "/api/v1/indexers/definitions/abc/test",
       "/api/v1/integrations/abc/test",
       "/api/v1/notifications/targets/abc/test",
       "/api/v1/subtitles/providers/gestdown/test",

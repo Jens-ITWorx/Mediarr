@@ -83,6 +83,22 @@ export class ClientRouter {
     return null;
   }
 
+  /** The protocol of one configured client (enabled or not); null when it cannot be resolved. */
+  async protocolOf(clientId: string): Promise<ClientProtocol | null> {
+    const row = await this.db
+      .selectFrom("download_clients")
+      .selectAll()
+      .where("id", "=", clientId)
+      .executeTakeFirst();
+    if (!row) return null;
+    try {
+      return configuredClientCapabilities(this.registry.get(row.kind), toClientConfig(row, this.cipher))
+        .protocol;
+    } catch {
+      return null;
+    }
+  }
+
   async listConfigured(): Promise<{ adapter: DownloadClientAdapter; config: ClientConfig }[]> {
     const rows = await this.db
       .selectFrom("download_clients")

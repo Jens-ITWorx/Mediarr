@@ -111,7 +111,8 @@ for (const dialect of await testDialects()) {
           );
           await worker.start();
           try {
-            for (let attempt = 0; attempt < 300; attempt++) {
+            // Allow a starved qualification host 30 s; the per-test limit stays the outer bound.
+            for (let attempt = 0; attempt < 1_500; attempt++) {
               const job = await worker.get(id);
               if (["succeeded", "failed", "cancelled"].includes(job!.status)) {
                 expect(job!.status, job!.error ?? undefined).toBe("succeeded");

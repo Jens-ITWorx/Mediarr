@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api.js";
 import { t } from "../i18n/messages.js";
 import { confirmDestructive } from "./ConfirmHost.js";
+import { Button, SelectInput, TextInput } from "./ui/index.js";
+import { Tooltip } from "./ui/Tooltip.js";
 
 interface DefinitionRow {
   id: string;
@@ -11,8 +13,24 @@ interface DefinitionRow {
   sha256: string;
   importedAt: string;
   valid: boolean;
+  /** compatibility with the current runtime: ready, unsupported (features named) or invalid */
+  status?: "ready" | "unsupported" | "invalid";
+  unsupported?: string[];
   errors: string[];
   inUse: boolean;
+}
+interface DefinitionTestReport {
+  status: "ready" | "unsupported" | "invalid";
+  ran: boolean;
+  skipped: { reason: string; retryAt: string | null } | null;
+  login: { required: boolean; ok: boolean | null; message: string | null } | null;
+  requests: { purpose: string; method: string; path: string; ok: boolean; statusCode: number | null; error: string | null }[];
+  rows: number;
+  releases: number;
+  titles: string[];
+  emptySelectors: string[];
+  error: string | null;
+  durationMs: number;
 }
 interface SyncReport {
   created: string[];
@@ -131,7 +149,7 @@ export function IndexerDefinitionsPanel({
                   <span className="font-medium">{row.name}</span>
                   <span className="font-mono text-meta text-ink-3">{row.id}</span>
                   <span className={row.valid ? "text-success" : "text-danger"}>
-                    {row.valid ? t("indexerDefinitionsPanel.valid") : t("indexerDefinitionsPanel.invalid")}
+                    {statusLabel(row)}
                   </span>
                   {row.inUse && <span className="text-ink-3">{t("indexerDefinitionsPanel.inUse")}</span>}
                   <button
@@ -152,10 +170,19 @@ export function IndexerDefinitionsPanel({
                 <span className="break-all text-meta text-ink-3">
                   {t("indexerDefinitionsPanel.sha256", { sourceUrl: row.sourceUrl ?? t("residual.authored_locally_e8e14f"), slice: row.sha256.slice(0, 12) })}
                 </span>
-                {!row.valid && row.errors.length > 0 && (
+                {row.status === "unsupported" && (row.unsupported ?? []).length > 0 ? (
                   <span className="text-meta text-danger">
-                    {row.errors.slice(0, 3).join("; ")}
+                    {t("indexerDefinitionsPanel.unsupportedFeatures", { features: (row.unsupported ?? []).slice(0, 5).join("; ") })}
                   </span>
+                ) : (
+                  !row.valid && row.errors.length > 0 && (
+                    <span className="text-meta text-danger">
+                      {row.errors.slice(0, 3).join("; ")}
+                    </span>
+                  )
+                )}
+                {row.valid && (
+                  <DefinitionTest definitionId={row.id} effectsDisabled={effectsDisabled} disabledReason={disabledReason} />
                 )}
               </li>
             ))}
@@ -163,5 +190,151 @@ export function IndexerDefinitionsPanel({
         )}
       </div>
     </details>
+  );
+}
+
+function statusLabel(row: DefinitionRow): string {
+  const status = row.status ?? (row.valid ? "ready" : "invalid");
+  if (status === "ready") return t("indexerDefinitionsPanel.statusReady");
+  if (status === "unsupported") return t("indexerDefinitionsPanel.statusUnsupported");
+  return t("indexerDefinitionsPanel.invalid");
+}
+
+/**
+ * "Test this definition": one real search against the operator's own site — an indexer that uses
+ * this definition (its proxy, budget and timeout apply) or a URL. Refused under Observe.
+ */
+function DefinitionTest({
+  definitionId,
+  effectsDisabled,
+  disabledReason,
+}: {
+  definitionId: string;
+  effectsDisabled: boolean;
+  disabledReason: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [indexerId, setIndexerId] = useState("");
+  const [url, setUrl] = useState("");
+  const [query, setQuery] = useState("");
+  const indexers = useQuery({
+    queryKey: ["indexers", "definition-test"],
+    queryFn: () => api<{ indexers: { id: string; name: string; definitionId: string | null }[] }>("/indexers"),
+    enabled: open,
+  });
+  const using = (indexers.data?.indexers ?? []).filter((indexer) => indexer.definitionId === definitionId);
+  const run = useMutation({
+    mutationFn: () =>
+      api<DefinitionTestReport>(`/indexers/definitions/${encodeURIComponent(definitionId)}/test`, {
+        method: "POST",
+        body: JSON.stringify({
+          ...(indexerId ? { indexerId } : { url: url.trim() }),
+          ...(query.trim() ? { q: query.trim() } : {}),
+        }),
+      }),
+  });
+  if (!open) {
+    return (
+      <Tooltip content={effectsDisabled ? disabledReason : undefined}><span className="inline-flex" tabIndex={effectsDisabled ? 0 : undefined}><Button
+        className="justify-self-start"
+        disabled={effectsDisabled}
+        onClick={() => setOpen(true)}
+      >{t("indexerDefinitionsPanel.testDefinition")}</Button></span></Tooltip>
+    );
+  }
+  const report = run.data;
+  return (
+    <div className="mt-1 grid gap-2 rounded-control border border-rule p-2">
+      <p className="text-meta text-ink-3">{t("indexerDefinitionsPanel.testExplain")}</p>
+      <form
+        className="flex flex-wrap items-end gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (indexerId || url.trim()) run.mutate();
+        }}
+      >
+        {using.length > 0 && (
+          <label className="grid gap-1">
+            <span>{t("indexerDefinitionsPanel.testIndexer")}</span>
+            <SelectInput
+              value={indexerId}
+              onChange={(event) => setIndexerId(event.target.value)}
+            >
+              <option value="">{t("indexerDefinitionsPanel.testUseUrl")}</option>
+              {using.map((indexer) => (
+                <option key={indexer.id} value={indexer.id}>{indexer.name}</option>
+              ))}
+            </SelectInput>
+          </label>
+        )}
+        {!indexerId && (
+          <label className="grid min-w-0 flex-1 gap-1">
+            <span>{t("indexerDefinitionsPanel.testUrl")}</span>
+            <TextInput
+              type="url"
+              required
+              value={url}
+              onChange={(event) => setUrl(event.target.value)}
+              placeholder="https://tracker.example/"
+              className="min-w-0"
+            />
+          </label>
+        )}
+        <label className="grid gap-1">
+          <span>{t("indexerDefinitionsPanel.testQuery")}</span>
+          <TextInput
+            type="search"
+            value={query}
+            maxLength={200}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
+        <Button type="submit" variant="primary" disabled={effectsDisabled || run.isPending}>
+          {run.isPending ? t("indexerDefinitionsPanel.testRunning") : t("indexerDefinitionsPanel.testRun")}
+        </Button>
+        <Button onClick={() => setOpen(false)}>
+          {t("indexerDefinitionsPanel.testClose")}
+        </Button>
+      </form>
+      {run.error && <p role="alert">{run.error.message}</p>}
+      {report && (
+        <div role="status" className="grid gap-1 text-meta">
+          {!report.ran && report.skipped && (
+            <span>{t("indexerDefinitionsPanel.testSkipped", { reason: report.skipped.reason })}</span>
+          )}
+          {!report.ran && !report.skipped && <span>{t("indexerDefinitionsPanel.testNotRun")}</span>}
+          {report.ran && report.login?.required && (
+            <span className={report.login.ok ? "text-success" : "text-danger"}>
+              {report.login.ok
+                ? t("indexerDefinitionsPanel.testLoginOk")
+                : t("indexerDefinitionsPanel.testLoginFailed", { message: report.login.message ?? "" })}
+            </span>
+          )}
+          {report.requests.map((request, index) => (
+            <span key={index} className={request.ok ? "text-success" : "text-danger"}>
+              {t(request.ok ? "indexerDefinitionsPanel.testRequestOk" : "indexerDefinitionsPanel.testRequestFailed", {
+                method: request.method,
+                path: request.path,
+                status: request.statusCode ?? "—",
+              })}
+            </span>
+          ))}
+          {report.ran && (
+            <span>{t("indexerDefinitionsPanel.testRows", { rows: report.rows, releases: report.releases, ms: report.durationMs })}</span>
+          )}
+          {report.titles.length > 0 && (
+            <ul className="list-inside list-disc" aria-label={t("indexerDefinitionsPanel.testTitles")}>
+              {report.titles.map((title, index) => <li key={index} className="break-all">{title}</li>)}
+            </ul>
+          )}
+          {report.emptySelectors.length > 0 && (
+            <span className="text-danger">
+              {t("indexerDefinitionsPanel.testEmptySelectors", { selectors: report.emptySelectors.join(", ") })}
+            </span>
+          )}
+          {report.error && <span className="text-danger">{report.error}</span>}
+        </div>
+      )}
+    </div>
   );
 }

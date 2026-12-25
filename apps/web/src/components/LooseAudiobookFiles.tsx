@@ -26,7 +26,7 @@ export function LooseAudiobookFiles({ editionId }: { editionId: string }) {
   const [open, setOpen] = useState(false);
   if (session.data?.user.role !== "admin") return null;
   return (
-    <details className="mt-6 rounded-panel border border-rule bg-raised p-4" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details className="mt-6 border-t border-rule py-4" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary className="cursor-pointer text-ui font-semibold">{t("looseAudiobook.title")}</summary>
       <p className="mt-1 text-meta text-ink-3">{t("looseAudiobook.explain")}</p>
       {open ? <LooseFilesReview editionId={editionId} /> : null}

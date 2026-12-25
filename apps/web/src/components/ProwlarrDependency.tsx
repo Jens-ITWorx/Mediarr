@@ -45,7 +45,7 @@ export function ProwlarrDependencyPanel({
   const Heading = heading;
   const data = provenance.data;
   return (
-    <section aria-labelledby={titleId} className="mt-5 rounded-panel border border-rule bg-raised px-4 py-3">
+    <section aria-labelledby={titleId} className="mt-5 border-t border-rule py-4">
       <Heading id={titleId} className="text-ui font-semibold text-ink">
         {t("indexerProvenance.title")}
       </Heading>

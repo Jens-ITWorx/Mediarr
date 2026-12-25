@@ -56,7 +56,8 @@ export function summarizeArrConnections(rows: readonly Record<string, unknown>[]
     if (!implementation) return [];
     const fields = fieldValues(row);
     const kind = KINDS[implementation] ?? "other";
-    const triggered = row.onDownload === true || row.onUpgrade === true || row.onImportComplete === true;
+    const triggered = row.onDownload === true || row.onUpgrade === true || row.onImportComplete === true ||
+      row.onReleaseImport === true;
     const updatesLibrary = kind === "plex" || kind === "emby" ? fields.get("updateLibrary") !== false : true;
     return [{
       name: typeof row.name === "string" && row.name.trim() ? row.name.trim().slice(0, 120) : implementation,

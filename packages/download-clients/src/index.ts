@@ -12,6 +12,7 @@ export * from "./aria2.js";
 export * from "./flood.js";
 export * from "./rtorrent.js";
 export * from "./realdebrid.js";
+export * from "./getcomics.js";
 export * from "./xmlrpc.js";
 export * from "./router.js";
 export * from "./seedContracts.js";

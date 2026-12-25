@@ -125,7 +125,7 @@ export function PeriodicalDetailPage() {
   };
 
   return (
-    <div className="space-y-5">
+    <div className="mx-auto max-w-[1600px] space-y-5 px-3 pb-12 md:px-4">
       <PageHeader
         eyebrow={t("periodicalDetailPage.periodical")}
         title={publication.title}

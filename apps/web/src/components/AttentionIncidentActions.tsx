@@ -5,9 +5,9 @@ import type { AttentionIncident, AttentionPage, AttentionActionReceipt } from "@
 import { mixedReadScope, useSession } from "../auth.js";
 import { api } from "../lib/api.js";
 import { isCurrentLibraryAdmin, requireLibraryBatchAuthority } from "../lib/library-batch-authority.js";
-import { useObserveMode } from "../lib/observe-mode.js";
+import { OBSERVE_QUERY_KEY, RUNTIME_STATE_STALE_MS, useObserveMode, type ObserveState } from "../lib/observe-mode.js";
 import { createRequestId } from "../lib/request-id.js";
-import { attentionInternalHref, readAttentionReceipt, sameAttentionReview, settleAttentionFlow, type AttentionFlow as Flow } from "../lib/attention-inbox.js";
+import { attentionInternalHref, canReviewDelugeRejection, readAttentionReceipt, sameAttentionReview, settleAttentionFlow, type AttentionFlow as Flow } from "../lib/attention-inbox.js";
 import { t } from "../i18n/messages.js";
 import { Button } from "./ui/index.js";
 
@@ -36,6 +36,7 @@ function ScopedAttentionIncidentActions({ incident, queryKey, refresh, scope, ro
   const flowKey = ["attention-action-flow", incident.id, ...scope, role];
   const flow = useQuery<Flow>({ queryKey: flowKey, queryFn: async () => null, enabled: false, initialData: null, staleTime: Infinity, gcTime: Infinity });
   const observe = useObserveMode({ enabled: role === "admin" });
+  const delugeReview = observe.observing && canReviewDelugeRejection(incident);
   const current = () => isCurrentLibraryAdmin(qc, scope);
   const currentIncident = () => {
     const state = qc.getQueryState<AttentionPage>(queryKey), age = state ? Date.now() - state.dataUpdatedAt : NaN;
@@ -43,11 +44,21 @@ function ScopedAttentionIncidentActions({ incident, queryKey, refresh, scope, ro
   };
   const settle = (operationId: string, next: Flow) => qc.setQueryData<Flow>(flowKey, previous => settleAttentionFlow(previous, operationId, next));
   const mutate = useMutation({ retry: false,
-    mutationFn: async ({ action, operationId, snapshot }: { action: Action; operationId: string; snapshot: AttentionIncident }) => {
-      requireLibraryBatchAuthority(qc, scope, true);
+    mutationFn: async ({ action, operationId, snapshot, deluge = false }: { action: Action; operationId: string; snapshot: AttentionIncident; deluge?: boolean }) => {
+      requireLibraryBatchAuthority(qc, scope, !deluge);
+      if (deluge) {
+        const state = qc.getQueryState<ObserveState>(OBSERVE_QUERY_KEY);
+        const age = state ? Date.now() - state.dataUpdatedAt : NaN;
+        if (action !== "resolve" || !delugeReview || !canReviewDelugeRejection(snapshot) ||
+            state?.status !== "success" || state.isInvalidated || state.data?.observe !== true ||
+            !(age >= 0 && age < RUNTIME_STATE_STALE_MS)) throw new Error(t("attentionFlow.reviewRequired"));
+      }
       if (!alive.current || !sameAttentionReview(currentIncident(), snapshot, action) || reviewed !== snapshot.revision || qc.getQueryData<Flow>(flowKey)) throw new Error(t("attentionFlow.reviewRequired"));
       qc.setQueryData<Flow>(flowKey, (): Flow => ({ operationId, stage: "pending" }));
-      try { return readAttentionReceipt(await api<unknown>(`/operations/attention/${encodeURIComponent(snapshot.id)}/action`, { method: "POST", body: JSON.stringify({ action, expectedRevision: snapshot.revision, operationId, ...(action === "snooze" ? { hours: 24 } : {}) }) }), snapshot.id, action, operationId); }
+      const endpoint = deluge ? "resolve-deluge-rejection" : "action";
+      const payload = deluge ? { expectedRevision: snapshot.revision, operationId, confirm: true }
+        : { action, expectedRevision: snapshot.revision, operationId, ...(action === "snooze" ? { hours: 24 } : {}) };
+      try { return readAttentionReceipt(await api<unknown>(`/operations/attention/${encodeURIComponent(snapshot.id)}/${endpoint}`, { method: "POST", body: JSON.stringify(payload) }), snapshot.id, action, operationId); }
       catch (error) { settle(operationId, { operationId, stage: "uncertain" }); throw error; }
     },
     onSuccess: async (value, variables) => {
@@ -81,7 +92,14 @@ function ScopedAttentionIncidentActions({ incident, queryKey, refresh, scope, ro
       {actions.includes("retest") && <div>{actionButton("retest")}</div>}
       {actions.includes("retest") && <p className="text-ink-3">{t("attentionFlow.recheckHint")}</p>}
       <details><summary className="cursor-pointer text-accent">{t("attentionFlow.manualActions")}</summary><p className="my-2 text-ink-3">{t("attentionFlow.manualHint")}</p><div className="flex flex-wrap gap-2">{actionButton("resolve")}{actionButton("snooze")}</div></details>
-      {!observe.mutationsAllowed && <p>{t("attentionFlow.observeBlocked")}</p>}
+      {delugeReview ? <>
+        <p>{t("attentionFlow.delugeHint")}</p>
+        <Button disabled={pending || reading || Boolean(flow.data) || reviewed !== incident.revision ||
+          !sameAttentionReview(currentIncident(), incident, "resolve")}
+          onClick={() => mutate.mutate({ action: "resolve", deluge: true, operationId: createRequestId(), snapshot: incident })}>
+          {t("attentionFlow.delugeConfirm")}
+        </Button>
+      </> : !observe.mutationsAllowed && <p>{t("attentionFlow.observeBlocked")}</p>}
       <Button variant="ghost" disabled={pending || reading} onClick={() => void readCurrent()}>{t("attentionFlow.refresh")}</Button>
     </>}
     {links.length === 0 && actions.length === 0 && <p className="text-ink-3">{t("attentionFlow.noAction")}</p>}

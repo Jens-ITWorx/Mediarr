@@ -456,6 +456,11 @@ export interface ReconcileReport {
     linksCreated: number;
     representationsFilled: number;
     markedMissing: number;
+    /**
+     * links of an item whose donor file was just verified, to files missing for longer than
+     * `STALE_MISSING_LINK_GRACE_MS` (the link is forgotten; the file record and history stay)
+     */
+    staleLinksRemoved?: number;
   };
   unmountedRoots: string[];
   findings: {
@@ -828,8 +833,68 @@ export async function reconcileDonorFiles(
     }
   }
 
+  // -- links to long-missing files of items whose donor file was just verified -------------------
+  if (apply && !reviewedLinks && (domain === "movie" || domain === "series") && seenPaths.size > 0) {
+    const removed = await unlinkStaleMissingFiles(db, domain === "movie" ? "movie" : "episode", [...seenPaths]);
+    if (removed) report.changes.staleLinksRemoved = removed;
+  }
+
   report.finishedAt = nowIso();
   return report;
+}
+
+/** A file missing for less than this keeps its links (a remount, a move in progress). */
+export const STALE_MISSING_LINK_GRACE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Audit 2026-12-24: when the donor replaced a file (an upgrade, a rename outside Mediarr), the old
+ * file was marked missing but stayed linked to its episode or movie next to the new one, so 8,219
+ * episodes showed only missing files. For every item linked to one of `verifiedPaths` (files just
+ * verified present on disk), forget its links to files missing since before the grace period.
+ * Nothing else changes: the file records, their history and their representation stay, and an
+ * integrity review can retire a record that is no longer linked anywhere. Returns links removed.
+ */
+export async function unlinkStaleMissingFiles(
+  db: Db,
+  owner: "movie" | "episode",
+  verifiedPaths: readonly string[],
+  now: Date = new Date()
+): Promise<number> {
+  const cutoff = new Date(now.getTime() - STALE_MISSING_LINK_GRACE_MS).toISOString();
+  let removed = 0;
+  for (let offset = 0; offset < verifiedPaths.length; offset += 200) {
+    const chunk = verifiedPaths.slice(offset, offset + 200);
+    const unlink = async (trx: Db): Promise<number> => {
+      const longMissing = trx.selectFrom("file_assets").select("id")
+        .where("missing_since", "is not", null).where("missing_since", "<", cutoff);
+      if (owner === "movie") {
+        const verified = await trx.selectFrom("file_assets as asset")
+          .innerJoin("movie_edition_files as link", "link.file_asset_id", "asset.id")
+          .select(["asset.id as assetId", "link.edition_id as ownerId"])
+          .where("asset.path", "in", chunk).where("asset.missing_since", "is", null).execute();
+        if (!verified.length) return 0;
+        const result = await trx.deleteFrom("movie_edition_files")
+          .where("edition_id", "in", [...new Set(verified.map((row) => row.ownerId))])
+          .where("file_asset_id", "not in", [...new Set(verified.map((row) => row.assetId))])
+          .where("file_asset_id", "in", longMissing)
+          .executeTakeFirst();
+        return Number(result.numDeletedRows ?? 0);
+      }
+      const verified = await trx.selectFrom("file_assets as asset")
+        .innerJoin("episode_file_mappings as link", "link.file_asset_id", "asset.id")
+        .select(["asset.id as assetId", "link.episode_identity_id as ownerId"])
+        .where("asset.path", "in", chunk).where("asset.missing_since", "is", null).execute();
+      if (!verified.length) return 0;
+      const result = await trx.deleteFrom("episode_file_mappings")
+        .where("episode_identity_id", "in", [...new Set(verified.map((row) => row.ownerId))])
+        .where("file_asset_id", "not in", [...new Set(verified.map((row) => row.assetId))])
+        .where("file_asset_id", "in", longMissing)
+        .executeTakeFirst();
+      return Number(result.numDeletedRows ?? 0);
+    };
+    removed += db.isTransaction ? await unlink(db) : await db.transaction().execute(unlink);
+  }
+  return removed;
 }
 
 async function markMissingByPath(db: Db, filePath: string): Promise<number> {
@@ -1124,6 +1189,19 @@ async function linkTracks(
   for (const rec of file.recordings ?? []) {
     const hit = trackRows.find((t) => t.recording_external_id === rec);
     if (hit) targets.add(hit.id);
+  }
+  // The scan can have filed this track under another position or edition of the same album. The
+  // file is already where it belongs then; a second link would show it as two tracks.
+  if (targets.size === 0 && assetExisted) {
+    const held = await db
+      .selectFrom("track_file_mappings")
+      .innerJoin("tracks", "tracks.id", "track_file_mappings.track_id")
+      .innerJoin("album_editions", "album_editions.id", "tracks.album_edition_id")
+      .select("tracks.id")
+      .where("track_file_mappings.file_asset_id", "=", assetId)
+      .where("album_editions.album_group_identity_id", "=", albumIdentityId)
+      .executeTakeFirst();
+    if (held) return;
   }
   if (targets.size === 0) {
     for (const pos of file.trackNumbers ?? []) {

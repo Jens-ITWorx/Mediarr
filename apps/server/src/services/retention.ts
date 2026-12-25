@@ -2,6 +2,7 @@ import type { Db } from "@mediarr/database";
 import { sql } from "@mediarr/database";
 import { MfaService } from "./mfa.js";
 import { PasskeyService } from "./passkeys.js";
+import { pruneMigrationReports } from "./migrationReportRetention.js";
 
 /**
  * Retention & pruning (M15): bounded growth for append-heavy tables. Defaults are deliberately
@@ -35,6 +36,12 @@ export const RETENTION_DEFAULTS = {
   /** Dead-lettered outbox rows stay retryable from the UI for this long, then go. */
   outboxDeadDays: 30,
   jobsDays: 30,
+  /**
+   * A succeeded run of a job the scheduler starts every 15 minutes or more often (download and
+   * client observation, sweeps). Those runs were 60k of 76k job rows on a live install and say
+   * nothing a newer run does not; failed and manually started runs keep the full jobs window.
+   */
+  routineJobsDays: 3,
   /** Released resource leases are pure history (the governor only reads unreleased rows). */
   resourceLeasesDays: 7,
   loginLockoutsDays: 7,
@@ -42,8 +49,23 @@ export const RETENTION_DEFAULTS = {
   indexerEventsDays: 30,
   /** A finished browser request is only replayed while its tab still retries it. */
   browserMutationReceiptsDays: 30,
+  /**
+   * Provider responses expired this long ago. An expired row is still served while the provider
+   * is down, and any lookup that is still made refreshes it, so a row that stays expired for a
+   * month belongs to a lookup nobody makes anymore.
+   */
+  metadataCacheExpiredDays: 30,
+  /**
+   * Soulseek candidate snapshots older than this go, except the newest search of each resource (the
+   * one Explore and Explain show) and any snapshot a transfer names.
+   */
+  soulseekCandidateSnapshotsDays: 30,
   recycleExpired: true,
 } as const;
+
+
+/** Schedules at least this frequent count as routine for `routineJobsDays`. */
+export const ROUTINE_JOB_MAX_INTERVAL_MS = 15 * 60 * 1000;
 
 export const RETENTION_BATCH_SIZE = 2_000;
 export const RETENTION_MAX_BATCHES = 100;
@@ -76,7 +98,13 @@ export interface PruneReport {
   recycleItems: number;
   indexerEvents: number;
   browserMutationReceipts: number;
+  metadataCache: number;
   admissionDeniedEvents: number;
+  routineJobs: number;
+  remountedClaims: number;
+  unclaimedPhysicalFiles: number;
+  migrationReports: number;
+  soulseekCandidateSnapshots: number;
   /** Steps that threw; every other step still ran. Messages are bounded. */
   failedSteps: { step: string; error: string }[];
 }
@@ -122,7 +150,13 @@ export async function pruneRetention(db: Db, options: PruneOptions = {}): Promis
     recycleItems: 0,
     indexerEvents: 0,
     browserMutationReceipts: 0,
+    metadataCache: 0,
     admissionDeniedEvents: 0,
+    routineJobs: 0,
+    remountedClaims: 0,
+    unclaimedPhysicalFiles: 0,
+    migrationReports: 0,
+    soulseekCandidateSnapshots: 0,
     failedSteps: [],
   };
   const step = async (
@@ -312,6 +346,51 @@ export async function pruneRetention(db: Db, options: PruneOptions = {}): Promis
     );
   });
 
+  await step("routineJobs", async () => {
+    const cut = cutoff(await overrideDays(db, "routineJobs", RETENTION_DEFAULTS.routineJobsDays));
+    const types = (await db.selectFrom("job_schedules").select(["job_type", "schedule"]).execute())
+      .filter((row) => {
+        try {
+          const schedule = JSON.parse(row.schedule) as { kind?: unknown; everyMs?: unknown };
+          return (
+            schedule.kind === "interval" &&
+            typeof schedule.everyMs === "number" &&
+            schedule.everyMs <= ROUTINE_JOB_MAX_INTERVAL_MS
+          );
+        } catch {
+          return false;
+        }
+      })
+      .map((row) => row.job_type);
+    if (types.length === 0) return 0;
+    return batched(
+      (limit) =>
+        db
+          .deleteFrom("jobs")
+          .where(
+            "id",
+            "in",
+            db
+              .selectFrom("jobs")
+              .select("id")
+              .where("type", "in", [...new Set(types)])
+              .where("status", "=", "succeeded")
+              .where("actor_user_id", "is", null)
+              .where("finished_at", "<", cut)
+              // the newest success of each type stays, so a stopped schedule keeps its last evidence
+              .where(
+                sql<boolean>`exists (select 1 from jobs newer where newer.type = jobs.type and newer.status = 'succeeded' and newer.finished_at > jobs.finished_at)`
+              )
+              .where(
+                sql<boolean>`not exists (select 1 from music_add_requests r where r.current_job_id = jobs.id)`
+              )
+              .limit(limit)
+          )
+          .executeTakeFirst(),
+      bounds
+    );
+  });
+
   // Released leases are history: the governor, engine and heartbeat only ever read rows with
   // released_at IS NULL. A short window keeps recent diagnosis (who held what) visible.
   await step("resourceLeases", async () => {
@@ -420,6 +499,133 @@ export async function pruneRetention(db: Db, options: PruneOptions = {}): Promis
         db
       );
     return Number(result.numAffectedRows ?? 0);
+  });
+
+  await step("metadataCache", async () => {
+    const cut = cutoff(
+      await overrideDays(db, "metadataCacheExpired", RETENTION_DEFAULTS.metadataCacheExpiredDays)
+    );
+    return batched(
+      (limit) =>
+        db
+          .deleteFrom("metadata_cache")
+          .where(
+            "cache_key",
+            "in",
+            db.selectFrom("metadata_cache").select("cache_key").where("expires_at", "<", cut).limit(limit)
+          )
+          .executeTakeFirst(),
+      bounds
+    );
+  });
+
+  // A remount can give a filesystem a new device number, and before the ownership graph followed
+  // that it recorded every file again and kept the previous claim as inactive history: one full
+  // copy of the graph per container restart. Such a claim says nothing its active successor does
+  // not: same owner, same path, same inode and size. Other inactive claims are real history (a
+  // replaced file, a removed torrent) that reconstruction and orphan repair read, and stay.
+  await step("remountedClaims", async () =>
+    batched(
+      (limit) =>
+        db
+          .deleteFrom("ownership_claims")
+          .where(
+            "id",
+            "in",
+            db
+              .selectFrom("ownership_claims as old")
+              .innerJoin("physical_files as oldFile", "oldFile.id", "old.physical_file_id")
+              .select("old.id")
+              .where("old.active", "=", 0)
+              .where((eb) =>
+                eb.exists(
+                  eb
+                    .selectFrom("ownership_claims as cur")
+                    .innerJoin("physical_files as curFile", "curFile.id", "cur.physical_file_id")
+                    .select(sql`1`.as("one"))
+                    .whereRef("cur.owner_kind", "=", "old.owner_kind")
+                    .whereRef("cur.owner_ref", "=", "old.owner_ref")
+                    .where("cur.active", "=", 1)
+                    .whereRef("cur.path", "=", "old.path")
+                    .whereRef("curFile.inode", "=", "oldFile.inode")
+                    .whereRef("curFile.size_bytes", "=", "oldFile.size_bytes")
+                    .whereRef("curFile.device_id", "!=", "oldFile.device_id")
+                )
+              )
+              .limit(limit)
+          )
+          .executeTakeFirst(),
+      bounds
+    )
+  );
+
+  // A physical file is only ever written together with a claim, so one left without any claim (and
+  // not named by torrent content) is the remainder of the step above. A day's grace keeps a row
+  // that is being written right now.
+  await step("unclaimedPhysicalFiles", async () => {
+    const cut = cutoff(1);
+    return batched(
+      (limit) =>
+        db
+          .deleteFrom("physical_files")
+          .where(
+            "id",
+            "in",
+            db
+              .selectFrom("physical_files as f")
+              .select("f.id")
+              .where("f.last_seen_at", "<", cut)
+              .where((eb) =>
+                eb.not(
+                  eb.exists(
+                    eb
+                      .selectFrom("ownership_claims as c")
+                      .select(sql`1`.as("one"))
+                      .whereRef("c.physical_file_id", "=", "f.id")
+                  )
+                )
+              )
+              .where(
+                sql<boolean>`f.id not in (select t.physical_file_id from torrent_content t where t.physical_file_id is not null)`
+              )
+              .limit(limit)
+          )
+          .executeTakeFirst(),
+      bounds
+    );
+  });
+
+  await step("migrationReports", () => pruneMigrationReports(db, { maxBatches: bounds.maxBatches }));
+
+  // Every Soulseek search stores up to five immutable candidate snapshots and nothing removed them.
+  // Kept: the newest search per resource (Explore/Explain read it), every snapshot a transfer names
+  // (its import evidence), and everything inside the window.
+  await step("soulseekCandidateSnapshots", async () => {
+    const cut = cutoff(
+      await overrideDays(db, "soulseekCandidateSnapshots", RETENTION_DEFAULTS.soulseekCandidateSnapshotsDays)
+    );
+    return batched(
+      (limit) =>
+        db
+          .deleteFrom("soulseek_candidate_snapshots")
+          .where(
+            "id",
+            "in",
+            db
+              .selectFrom("soulseek_candidate_snapshots as s")
+              .select("s.id")
+              .where("s.captured_at", "<", cut)
+              .where(
+                sql<boolean>`exists (select 1 from soulseek_candidate_snapshots newer where newer.resource_ref = s.resource_ref and newer.search_id <> s.search_id and newer.captured_at > s.captured_at)`
+              )
+              .where(
+                sql<boolean>`not exists (select 1 from soulseek_transfers t where t.snapshot_id = s.id)`
+              )
+              .limit(limit)
+          )
+          .executeTakeFirst(),
+      bounds
+    );
   });
 
   // feed_seen (A24) is deliberately NOT pruned: FeedCatchup.process() re-checks every item still

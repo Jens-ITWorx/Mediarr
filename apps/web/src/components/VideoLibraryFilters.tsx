@@ -111,7 +111,7 @@ export function VideoLibraryFilters({ path, search, scope, role, busy, unavailab
   // AU-A08/D02: families start closed (an active one opens), and the loading line keeps the closed
   // panel's height so the grid does not jump when the options arrive.
   if (busy || unavailable) return <p className="my-3 min-h-60 text-meta text-ink-2" role="status">{t(busy ? "videoLibrary.loading" : "videoLibrary.optionsUnavailable")}</p>;
-  return <section className="video-library-filters my-3 rounded-panel border border-rule bg-raised px-3 py-1" aria-label={t("videoLibrary.filters")}>
+  return <section className="video-library-filters my-3 border-t border-rule py-1" aria-label={t("videoLibrary.filters")}>
     {VIDEO_FACET_FAMILIES.map(family => {
       const state = options[family], first = state.first;
       const pages = state.failed ? [] : state.replaced ? state.pages : first ? [first, ...state.pages] : [];

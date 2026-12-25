@@ -25,7 +25,7 @@ export function FeaturedNewcomer({
   const backdrop = failed === item.id ? null : `/api/v1/artwork/backdrop/${encodeURIComponent(item.id)}`;
   const image = backdrop ?? item.posterUrl;
   return (
-    <section aria-labelledby="featured-newcomer-title" className="relative mt-4 overflow-hidden rounded-panel border border-rule bg-raised">
+    <section aria-labelledby="featured-newcomer-title" className="relative mt-4 overflow-hidden border-y border-rule">
       {image && (
         <img
           src={image}
@@ -36,20 +36,20 @@ export function FeaturedNewcomer({
           className={`absolute inset-0 h-full w-full object-cover ${backdrop ? "" : "scale-110 blur-md"}`}
         />
       )}
-      <div className="relative flex min-h-40 flex-col justify-end gap-1 bg-gradient-to-t from-canvas via-canvas/80 to-canvas/10 p-4 sm:min-h-48">
+      <div className="relative flex min-h-40 flex-col justify-end gap-1 bg-gradient-to-t from-canvas via-canvas/80 to-canvas/10 py-5 sm:min-h-56">
         <span className="text-label uppercase tracking-label text-ink-2">
           {t("featuredNewcomer.eyebrow", { when: formatRelative(item.addedAt) })}
         </span>
-        <h2 id="featured-newcomer-title" className="text-heading font-semibold text-ink">
+        <h2 id="featured-newcomer-title" className="font-display text-display font-light text-ink">
           {item.title}
-          {item.year ? <span className="font-normal text-ink-2"> ({item.year})</span> : null}
+          {item.year ? <span className="text-ink-3"> ({item.year})</span> : null}
         </h2>
         <span>
           {item.kind === "movie" ? (
             <Link
               to="/movie/$id"
               params={{ id: item.id }}
-              className="mt-1 inline-flex min-h-11 items-center rounded-control bg-accent px-4 text-ui font-semibold text-on-accent hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-info md:min-h-9"
+              className="mt-1 inline-flex min-h-11 items-center cut-corner rounded-control bg-accent px-4 text-ui font-semibold text-on-accent hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-info md:min-h-9"
             >
               {t("featuredNewcomer.open")}
             </Link>
@@ -57,7 +57,7 @@ export function FeaturedNewcomer({
             <Link
               to="/series/$id"
               params={{ id: item.id }}
-              className="mt-1 inline-flex min-h-11 items-center rounded-control bg-accent px-4 text-ui font-semibold text-on-accent hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-info md:min-h-9"
+              className="mt-1 inline-flex min-h-11 items-center cut-corner rounded-control bg-accent px-4 text-ui font-semibold text-on-accent hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-info md:min-h-9"
             >
               {t("featuredNewcomer.open")}
             </Link>

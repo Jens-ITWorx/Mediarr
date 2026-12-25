@@ -209,7 +209,38 @@ function terminal(phase: ActivityPhase): boolean {
   return phase === "COMPLETED" || phase === "FAILED" || phase === "CANCELLED";
 }
 
-function jobPhase(row: JobsTable): ActivityPhase {
+/** An Attention item an administrator dismissed stays in History but leaves Attention. */
+function notDismissed(prefix: string, idColumn: string) {
+  return sql<boolean>`not exists (select 1 from activity_attention_dismissals d where d.activity_id = ${prefix} || ${sql.ref(idColumn)})`;
+}
+
+const SUBJOB_COLUMNS = [
+  "id", "type", "status", "phase", "attempt", "execution_generation", "started_at", "finished_at",
+] as const;
+const ACTIVITY_JOB_COLUMNS = [
+  "status", "waiting_reason", "phase", "type", "progress_total", "progress_current",
+  "cancel_requested", "error", "id", "resource_ref", "started_at", "queued_at",
+  "finished_at", "heartbeat_at", "correlation_id", "actor_user_id",
+] as const;
+type ActivityJob = Pick<JobsTable, (typeof ACTIVITY_JOB_COLUMNS)[number]>;
+
+// Preserve the first match in query order across both keys, including nulls.
+function relatedLookup<T extends { correlation_id: string | null; resource_ref: string | null }>(
+  rows: readonly T[]
+) {
+  const correlations = new Map<string | null | undefined, number>();
+  const resources = new Map<string | null | undefined, number>();
+  for (let i = rows.length - 1; i >= 0; i--) {
+    correlations.set(rows[i]!.correlation_id, i);
+    resources.set(rows[i]!.resource_ref, i);
+  }
+  return (item: ActivityDraft) => rows[Math.min(
+    correlations.get(item.correlationId) ?? rows.length,
+    resources.get(item.entityRef) ?? rows.length
+  )];
+}
+
+function jobPhase(row: ActivityJob): ActivityPhase {
   if (row.status === "succeeded") return "COMPLETED";
   if (row.status === "failed") return "FAILED";
   if (row.status === "cancelled") return "CANCELLED";
@@ -372,7 +403,7 @@ function explainFailure(reason: string | null, phase: ActivityPhase) {
   };
 }
 
-function progressFromJob(row: JobsTable): ActivityProgress {
+function progressFromJob(row: ActivityJob): ActivityProgress {
   const total = row.progress_total;
   const current = row.progress_current;
   return {
@@ -431,7 +462,8 @@ function baseActions(input: {
       label: "Open Attention item",
       enabled: true,
       disabledReason: null,
-      href: `/operations?attention=${encodeURIComponent(input.attentionId)}`,
+      // The Operations page scrolls to and highlights `#attention-<id>` (it reads no query parameter).
+      href: `/operations#attention-${encodeURIComponent(input.attentionId)}`,
       command: null,
     });
   if (
@@ -522,6 +554,27 @@ export class ActivityProjection {
         limit: query.limit,
       },
     };
+  }
+
+  /**
+   * Dismiss a finished failure from Attention. Only an item the caller can see, that is in
+   * Attention now and is finished (failed, cancelled or completed) can be dismissed; one that still
+   * needs an action (reconciliation, review, a waiting job) stays. Idempotent.
+   */
+  async dismiss(
+    id: string,
+    scope: { adult: boolean },
+    actor: string
+  ): Promise<"dismissed" | "not_found" | "not_dismissable"> {
+    const item = await this.detail(id, scope);
+    if (!item) return "not_found";
+    if (item.item.bucket !== "ATTENTION" || !terminal(item.item.phase)) return "not_dismissable";
+    await this.db
+      .insertInto("activity_attention_dismissals")
+      .values({ activity_id: item.item.id, dismissed_at: new Date().toISOString(), dismissed_by: actor })
+      .onConflict((conflict) => conflict.column("activity_id").doNothing())
+      .execute();
+    return "dismissed";
   }
 
   /**
@@ -641,27 +694,27 @@ export class ActivityProjection {
     const jobs = correlations.length
       ? await this.db
           .selectFrom("jobs")
-          .selectAll()
+          .select(SUBJOB_COLUMNS)
           .where("correlation_id", "in", correlations)
           .orderBy("queued_at")
           .limit(100)
           .execute()
       : draft.jobRef
-        ? await this.db.selectFrom("jobs").selectAll().where("id", "=", draft.jobRef).execute()
+        ? await this.db.selectFrom("jobs").select(SUBJOB_COLUMNS).where("id", "=", draft.jobRef).execute()
         : [];
     const events = await this.#eventsFor(draft, 200);
     const importId = draft.importRef;
     const plan = importId
       ? await this.db
           .selectFrom("import_plans")
-          .selectAll()
+          .select(["id", "status", "op_count", "error"])
           .where("id", "=", importId)
           .executeTakeFirst()
       : null;
     const ops = importId
       ? await this.db
           .selectFrom("file_operations")
-          .selectAll()
+          .select("state")
           .where("plan_id", "=", importId)
           .orderBy("step_index")
           .limit(1000)
@@ -755,6 +808,15 @@ export class ActivityProjection {
       .selectAll("g")
       .select(["dc.name as client_name", "dc.kind as client_kind", "ix.name as indexer_name"])
       .where("g.status", "in", statuses);
+    if (bucket === "ATTENTION")
+      q = q.where(notDismissed("grab:", "g.id")).where(
+        // A failed grab is settled once a later grab of the same item (and version) imported.
+        sql<boolean>`not (g.status = 'failed' and exists (select 1 from grabs later
+          where later.resource_ref = g.resource_ref
+            and coalesce(later.representation_slot_key, '') = coalesce(g.representation_slot_key, '')
+            and later.status = 'imported'
+            and later.grabbed_at > g.grabbed_at))`
+      );
     if (hide)
       q = q.where(hideAdultRef("g.resource_ref")).where(hidePrivateCorrelation("g.correlation_id"));
     const grabUpdated = sql<string>`coalesce(g.last_progress_at, g.completed_at, g.grabbed_at)`;
@@ -793,7 +855,7 @@ export class ActivityProjection {
     observe: boolean,
     hide: boolean
   ): Promise<ActivityDraft[]> {
-    let q = this.db.selectFrom("jobs").selectAll();
+    let q = this.db.selectFrom("jobs").select(ACTIVITY_JOB_COLUMNS);
     if (hide)
       q = q
         .where(hideAdultRef("jobs.resource_ref"))
@@ -801,11 +863,13 @@ export class ActivityProjection {
         .where(hidePrivateCorrelation("jobs.correlation_id"));
     if (bucket === "ACTIVE") q = q.where("status", "in", ["queued", "running"]);
     else if (bucket === "ATTENTION")
-      q = q.where((eb) =>
-        eb("status", "=", "failed").or(
-          eb("status", "in", ["queued", "running"]).and("waiting_reason", "is not", null)
+      q = q
+        .where((eb) =>
+          eb("status", "=", "failed").or(
+            eb("status", "in", ["queued", "running"]).and("waiting_reason", "is not", null)
+          )
         )
-      );
+        .where(notDismissed("job:", "jobs.id"));
     else q = q.where("status", "in", ["succeeded", "failed", "cancelled"]);
     const jobUpdated = sql<string>`coalesce(finished_at, heartbeat_at, started_at, queued_at)`;
     if (cursor) {
@@ -844,7 +908,8 @@ export class ActivityProjection {
         .where(hideAdultRef("soulseek_transfers.resource_ref"))
         .where(hidePrivateCorrelation("soulseek_transfers.correlation_id"));
     if (bucket === "ACTIVE") q = q.where("state", "in", ["queued", "downloading", "completed"]);
-    else if (bucket === "ATTENTION") q = q.where("state", "in", ["failed", "needs_review"]);
+    else if (bucket === "ATTENTION")
+      q = q.where("state", "in", ["failed", "needs_review"]).where(notDismissed("soulseek:", "soulseek_transfers.id"));
     else q = q.where("state", "in", ["imported", "failed"]);
     if (cursor) {
       q = q.where("updated_at", query.order === "asc" ? ">=" : "<=", cursor.at);
@@ -872,6 +937,7 @@ export class ActivityProjection {
       .selectFrom("events")
       .select(PUBLIC_EVENT_COLUMNS)
       .where("type", "in", history ? HISTORY_AUDIT_EVENTS : ["search.interactive_started"]);
+    if (bucket === "ATTENTION") q = q.where(notDismissed("event:", "events.id"));
     if (hide)
       q = q
         .where(hideAdultRef("events.resource_ref"))
@@ -946,7 +1012,7 @@ export class ActivityProjection {
     let q = this.db.selectFrom("outbox").selectAll();
     if (hide) q = q.where(hideAdultOutbox);
     if (bucket === "ACTIVE") q = q.where("status", "in", ["pending", "delivering"]);
-    else if (bucket === "ATTENTION") q = q.where("status", "=", "dead");
+    else if (bucket === "ATTENTION") q = q.where("status", "=", "dead").where(notDismissed("outbox:", "outbox.id"));
     else q = q.where("status", "in", ["delivered", "dead"]);
     if (cursor) {
       q = q.where("created_at", query.order === "asc" ? ">=" : "<=", cursor.at);
@@ -982,7 +1048,7 @@ export class ActivityProjection {
   async #jobById(id: string, observe: boolean, hide: boolean): Promise<ActivityDraft | null> {
     const row = await this.db
       .selectFrom("jobs")
-      .selectAll()
+      .select(ACTIVITY_JOB_COLUMNS)
       .where("id", "=", id)
       .$if(hide, (q) =>
         q
@@ -1109,7 +1175,7 @@ export class ActivityProjection {
     return item;
   }
 
-  #mapJob(row: JobsTable, observe: boolean): ActivityDraft {
+  #mapJob(row: ActivityJob, observe: boolean): ActivityDraft {
     const phase = jobPhase(row);
     const active = row.status === "queued" || row.status === "running";
     const cancellation: ActivityItem["cancellation"] = !active
@@ -1483,23 +1549,33 @@ export class ActivityProjection {
       this.#entityTitles(resources),
       existingBookContext ?? this.#bookEntityContext(resources),
     ]);
+    const eventFor = relatedLookup(events);
+    const decisionFor = relatedLookup(decisions);
+    const affected = new Map<string, string>();
     for (const item of items) {
       const book = item.entityRef ? bookContext.get(item.entityRef) : undefined;
       if (book) item.entityTitle = book.title;
       if (item.entityRef && entityTitles.has(item.entityRef))
         item.entityTitle = entityTitles.get(item.entityRef)!;
       if (HISTORY_AUDIT_EVENTS.includes(item.type)) continue;
-      const event = events.find(
-        (row) => row.correlation_id === item.correlationId || row.resource_ref === item.entityRef
-      );
+      const event = eventFor(item);
       if (event) item.lastEvent = { type: event.type, occurredAt: event.occurred_at };
-      const decision = decisions.find(
-        (row) => row.correlation_id === item.correlationId || row.resource_ref === item.entityRef
-      );
+      const decision = decisionFor(item);
       if (decision) item.decisionRef = decision.id;
-      const incident = incidents.find((row) =>
-        this.#incidentMatches(row.fingerprint, row.affected, item)
-      );
+      const refs = [item.grabRef, item.jobRef, item.entityRef, item.correlationId];
+      const incident = incidents.find(({ fingerprint, affected: raw }) => {
+        if (refs.some(value => value && fingerprint.includes(value))) return true;
+        if (!raw) return false;
+        if (!affected.has(raw)) {
+          try {
+            affected.set(raw, JSON.stringify(JSON.parse(raw)));
+          } catch {
+            affected.set(raw, "");
+          }
+        }
+        const text = affected.get(raw)!;
+        return refs.some(value => value && text.includes(value));
+      });
       if (incident) {
         item.attentionRef = incident.id;
         item.attention = true;
@@ -1879,24 +1955,6 @@ export class ActivityProjection {
       return typeof match?.formatScore === "number" ? match.formatScore : null;
     } catch {
       return null;
-    }
-  }
-
-  #incidentMatches(fingerprint: string, raw: string | null, item: ActivityDraft): boolean {
-    if (
-      [item.grabRef, item.jobRef, item.entityRef, item.correlationId].some(
-        (value) => value && fingerprint.includes(value)
-      )
-    )
-      return true;
-    if (!raw) return false;
-    try {
-      const text = JSON.stringify(JSON.parse(raw));
-      return [item.grabRef, item.jobRef, item.entityRef, item.correlationId].some(
-        (value) => value && text.includes(value)
-      );
-    } catch {
-      return false;
     }
   }
 

@@ -10,8 +10,9 @@ import {
   type ProviderFieldValues,
 } from "./orchestrator.js";
 import { CircuitOpenError, makeResilient, ProviderHealthStore } from "./resilient.js";
+import { ProviderCredentialStore } from "./credentials.js";
 import { AniListProvider } from "./providers/anilist.js";
-import { MetadataNoMatchError } from "./governance.js";
+import { CredentialRejectedError, MetadataNoMatchError } from "./governance.js";
 
 let ctx: TestDbContext;
 
@@ -68,6 +69,78 @@ describe("makeResilient — caching", () => {
     ]);
     expect((await metadata.getField(id, "title"))?.value).toBe("Existing Title");
     expect(inner.calls).toBe(1);
+  });
+  it("reports a refused key once, without retrying, and skips the provider in the refresh", async () => {
+    const db = ctx.handle.db;
+    const id = await new IdentityRepository(db).create("movie");
+    const inner = new ScriptedProvider();
+    inner.fetch = async () => {
+      inner.calls++;
+      throw new CredentialRejectedError(inner.key);
+    };
+    const orch = new MetadataOrchestrator(db);
+    orch.register(makeResilient(inner, db, { retries: 2 }));
+    const report = await orch.refresh(id, "movie", { title: "Dune" }, { providerPriority: [inner.key] });
+    expect(report.providersFailed).toEqual([]);
+    expect(report.providersSkipped).toEqual([{ provider: inner.key, reason: "credential rejected" }]);
+    expect(inner.calls).toBe(1);
+    const health = (await new ProviderHealthStore(db).list()).find((h) => h.provider === inner.key);
+    expect(health?.lastError).toContain("rejected the configured credential");
+  });
+  it("pauses a refused key for hours, across restarts, until new credentials are saved", async () => {
+    const db = ctx.handle.db;
+    const inner = new ScriptedProvider();
+    let refuse = true;
+    inner.fetch = async () => {
+      inner.calls++;
+      if (refuse) throw new CredentialRejectedError(inner.key);
+      return inner.okPayload;
+    };
+    // default threshold (5) and cooldown (60 s): a refusal opens the circuit at once, for hours
+    const wrapped = makeResilient(inner, db, { retries: 0 });
+    await expect(wrapped.fetch({ domain: "movie", title: "A" })).rejects.toBeInstanceOf(CredentialRejectedError);
+    const openUntil = await new ProviderHealthStore(db).breakerOpenUntil(inner.key);
+    expect(openUntil! - Date.now()).toBeGreaterThan(5 * 60 * 60 * 1000);
+    // a new wrapper (a restart) still names the key, without calling the provider
+    const afterRestart = makeResilient(inner, db, { retries: 0 });
+    await expect(afterRestart.fetch({ domain: "movie", title: "B" })).rejects.toBeInstanceOf(CredentialRejectedError);
+    expect(inner.calls).toBe(1);
+    // saving new credentials closes the circuit: the next request goes out immediately
+    refuse = false;
+    await new ProviderCredentialStore(db, () => undefined).set(inner.key, { API_KEY: "new" });
+    await expect(afterRestart.fetch({ domain: "movie", title: "C" })).resolves.toBeDefined();
+    expect(inner.calls).toBe(2);
+  });
+  it("keeps naming the refused key while the circuit it opened is cooling down", async () => {
+    const db = ctx.handle.db;
+    const inner = new ScriptedProvider();
+    let next: () => Error | null = () => new CredentialRejectedError(inner.key);
+    inner.fetch = async () => {
+      inner.calls++;
+      const error = next();
+      if (error) throw error;
+      return inner.okPayload;
+    };
+    const wrapped = makeResilient(inner, db, { retries: 0, breakerThreshold: 1, breakerCooldownMs: 60_000 });
+    const reopen = () =>
+      db.updateTable("metadata_provider_health").set({ breaker_open_until: null }).where("provider", "=", inner.key).execute();
+    await expect(wrapped.fetch({ domain: "movie", title: "A" })).rejects.toBeInstanceOf(CredentialRejectedError);
+    // The breaker is open now: no second call, and still the real cause instead of an "outage".
+    await expect(wrapped.fetch({ domain: "movie", title: "B" })).rejects.toBeInstanceOf(CredentialRejectedError);
+    expect(inner.calls).toBe(1);
+    // The HTTP client's own circuit, opened by the same refusals, is no new cause either.
+    await reopen();
+    next = () => new HttpCircuitOpenError("https://provider.invalid");
+    await expect(wrapped.fetch({ domain: "movie", title: "C" })).rejects.toBeInstanceOf(CredentialRejectedError);
+    // Once the provider fails for another reason, an open circuit means an outage again.
+    await reopen();
+    next = () => new Error("provider 500");
+    await expect(wrapped.fetch({ domain: "movie", title: "D" })).rejects.toThrow("provider 500");
+    await expect(wrapped.fetch({ domain: "movie", title: "E" })).rejects.toBeInstanceOf(CircuitOpenError);
+    // A working key clears everything.
+    await reopen();
+    next = () => null;
+    await expect(wrapped.fetch({ domain: "movie", title: "F" })).resolves.toMatchObject({ fields: { title: "Dune" } });
   });
   it("caches negative catalog matches without retrying or opening the provider breaker", async () => {
     const inner = new ScriptedProvider();

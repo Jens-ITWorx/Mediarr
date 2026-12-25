@@ -92,6 +92,18 @@ interface Preview {
     contentPath: string | null;
   };
 }
+/** Dutch-ready labels for the readiness the server reports; its English guidance text is not shown. */
+const ADOPTION_STATE_LABEL = {
+  owned: "downloadAdoptionPanel.stateOwned",
+  blocked: "downloadAdoptionPanel.stateBlocked",
+  ready: "downloadAdoptionPanel.stateReady",
+} as const;
+const ADOPTION_GUIDANCE = {
+  owned: "downloadAdoptionPanel.guidanceOwned",
+  blocked: "downloadAdoptionPanel.guidanceBlocked",
+  ready: "downloadAdoptionPanel.guidanceReady",
+} as const;
+
 const targetKey = (target: Target) =>
   JSON.stringify([target.resourceRef, target.representationSlotId]);
 const initialHandoffKey = (): string => {
@@ -234,7 +246,7 @@ export function DownloadAdoptionPanel() {
               <span className="text-meta text-ink-2">{t("downloadAdoptionPanel.assessed", { formatDateTime: formatDateTime(readiness.data.assessedAt) })}
               </span>
             </div>
-            <p className="text-meta text-ink-2">{readiness.data.notice}</p>
+            <p className="text-meta text-ink-2">{t("downloadAdoptionPanel.readinessNotice")}</p>
             <div className="grid gap-1 text-meta text-ink-2 sm:grid-cols-2 lg:grid-cols-3">
               <span>{t("downloadAdoptionPanel.clients", { clients: readiness.data.totals.clients })}</span>
               <span>{t("downloadAdoptionPanel.observedJobs", { observedJobs: readiness.data.totals.observedJobs })}</span>
@@ -257,7 +269,7 @@ export function DownloadAdoptionPanel() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span>
                         <StateChip tone={job.readiness === "blocked" ? "warning" : "info"}>
-                          {job.readiness}
+                          {t(ADOPTION_STATE_LABEL[job.readiness])}
                         </StateChip>{t("downloadAdoptionPanel.observed", { formatDateTime: formatDateTime(job.observedAt) })}
                       </span>
                       {job.readiness === "ready" ? (
@@ -272,7 +284,7 @@ export function DownloadAdoptionPanel() {
                     {job.blockerCodes.length > 0 ? (
                       <p className="text-ink-2">{t("downloadAdoptionPanel.blockers", { blockerCodes: job.blockerCodes.join(", ") })}</p>
                     ) : null}
-                    <p className="text-ink-2">{job.refreshGuidance}</p>
+                    <p className="text-ink-2">{t(ADOPTION_GUIDANCE[job.readiness])}</p>
                   </div>
                 ))}
                 {readiness.data.jobsTruncated ? (
@@ -332,7 +344,7 @@ export function DownloadAdoptionPanel() {
         ) : choices.data ? (
           <>
             <p className="text-meta text-ink-2">
-              {t("downloadAdoptionPanel.upToTargetsPerDomain", { notice: choices.data.notice, limitPerDomain: choices.data.limitPerDomain })}</p>
+              {t("downloadAdoptionPanel.upToTargetsPerDomain", { notice: t("downloadAdoptionPanel.choicesNotice"), limitPerDomain: choices.data.limitPerDomain })}</p>
             <div className="grid min-w-0 gap-4 md:grid-cols-2">
               <div className="min-w-0">
                 <FormField label={t("downloadAdoptionPanel.observedDownload")} htmlFor="adoption-observation">

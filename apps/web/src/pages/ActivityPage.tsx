@@ -34,6 +34,10 @@ import { musicTransferId } from "../lib/music-import-recovery.js";
 import { journalResumeView } from "../lib/activity-resume.js";
 import { MusicImportRecovery } from "../components/MusicImportRecovery.js";
 import { DownloadPauseControls } from "../components/DownloadPauseControls.js";
+import { DownloadRemoveControl } from "../components/DownloadRemoveControl.js";
+import { AttentionDismissButton } from "../components/AttentionDismissButton.js";
+import { canDismissAttention } from "../lib/attention-dismiss.js";
+import { canRemoveFromClient } from "../lib/download-removal.js";
 import { formatBytes, formatClockTime, formatDate, formatDateTime } from "../lib/format.js";
 import { readyAround } from "../lib/eta.js";
 import {
@@ -52,6 +56,7 @@ import {
   type StateTone,
 } from "../components/ui/index.js";
 import { BlocklistPanel } from "../components/BlocklistPanel.js";
+import { BLOCKLIST_FIRST_PAGE_KEY } from "../lib/blocklist-keys.js";
 import { t, type MessageKey } from "../i18n/messages.js";
 import { disabledReasonLabel } from "../lib/operator-copy.js";
 import { useReplaceUrl } from "../lib/replace-url.js";
@@ -185,12 +190,12 @@ function queryString(filters: Filters, cursor: string | null): string {
 function activityColumns(): ColumnDefinition[] {
   return [
     { id: "entity", label: t("activityCenter.col.entity"), required: true },
-    { id: "representation", label: t("activityCenter.col.representation") },
+    { id: "representation", label: t("activityCenter.col.representation"), offByDefault: true },
     { id: "phase", label: t("activityCenter.col.phase"), required: true },
     { id: "progress", label: t("activityColumns.progressOrDuration") },
-    { id: "client", label: t("activityCenter.col.client") },
-    { id: "source", label: t("activityCenter.col.source") },
-    { id: "status", label: t("activityCenter.col.status") },
+    { id: "client", label: t("activityCenter.col.client"), offByDefault: true },
+    { id: "source", label: t("activityCenter.col.source"), offByDefault: true },
+    { id: "status", label: t("activityCenter.col.status"), offByDefault: true },
     { id: "eta", label: t("activityColumns.etaOrOutcome") },
     { id: "updated", label: t("activityCenter.col.updated") },
     { id: "actions", label: t("activityCenter.col.actions"), required: true },
@@ -301,21 +306,39 @@ function ProgressCell({ item }: { item: ActivityItem }) {
   );
 }
 
+const ACTION_LABELS = {
+  RETRY: "activityAction.retry",
+  RETRY_SEARCH: "activityAction.retrySearch",
+  CANCEL: "activityAction.cancel",
+  BLOCK_RELEASE: "activityAction.blockRelease",
+  OPEN_SEARCH: "activityAction.openSearch",
+  INSPECT_DECISION: "activityAction.inspectDecision",
+  OPEN_ENTITY: "activityAction.openEntity",
+  OPEN_ATTENTION: "activityAction.openAttention",
+} as const satisfies Record<ActivityAction["kind"], MessageKey>;
+
+/** The server names its actions in English; the kind says the same in the reader's language. */
+function actionLabel(action: ActivityAction): string {
+  if (action.kind === "CANCEL" && action.label === "Cancel requested") return t("activityAction.cancelRequested");
+  return t(ACTION_LABELS[action.kind]);
+}
+
 function ActivityActionButton({
   action,
   onDetail,
   onCommand,
 }: {
   action: ActivityAction;
-  onDetail: () => void;
+  /** In a row, "Open Attention item" opens the row's own detail; in the detail it follows the link. */
+  onDetail?: () => void;
   onCommand: (action: ActivityAction) => void;
 }) {
   // In-app navigation keeps the loaded app and its cached data; a full reload would not.
   const router = useRouter();
-  if (action.kind === "OPEN_ATTENTION")
+  if (action.kind === "OPEN_ATTENTION" && onDetail)
     return (
       <Button variant="ghost" onClick={onDetail}>
-        {action.label}
+        {actionLabel(action)}
       </Button>
     );
   if (action.command)
@@ -327,7 +350,7 @@ function ActivityActionButton({
             disabled={!action.enabled}
             onClick={() => onCommand(action)}
           >
-            {action.label}
+            {actionLabel(action)}
           </Button>
         </span>
       </Tooltip>
@@ -340,7 +363,7 @@ function ActivityActionButton({
         title={disabledReasonLabel(action.disabledReason)}
         onClick={() => router.history.push(action.href!)}
       >
-        {action.label}
+        {action.kind === "OPEN_ATTENTION" ? t("activityAction.openAttentionItem") : actionLabel(action)}
       </Button>
     );
   return null;
@@ -406,9 +429,10 @@ function ActivityRow({
             <DomainBadge domain={item.domain} />
             <span className="min-w-0">
               <span className="block truncate text-ui font-medium">{item.entityTitle}</span>
-              <span className="block truncate text-meta text-ink-3">
-                {item.entityRef ?? jobTypeLabel(item.type)}
-              </span>
+              {/* a grab is already named by its phase; other work says which job it is */}
+              {item.type !== "acquisition" && (
+                <span className="block truncate text-meta text-ink-3">{jobTypeLabel(item.type)}</span>
+              )}
               {activityOriginLabel(item.origin) && (
                 // OP017: why this was grabbed, from the search that found it
                 <span className="mt-0.5 block">
@@ -640,10 +664,14 @@ function ActivityDetailPanel({
             <ActivityActionButton
               key={action.kind}
               action={action}
-              onDetail={() => undefined}
               onCommand={onCommand}
             />
           ))}
+          {/* A stuck grab can leave its download client, with an optional block and new search */}
+          {item.id.startsWith("grab:") && item.grabRef && canRemoveFromClient(item.state) && (
+            <DownloadRemoveControl grabId={item.grabRef} title={item.entityTitle} />
+          )}
+          {canDismissAttention(item) && <AttentionDismissButton activityId={item.id} />}
         </div>
         {(value.mediaTruth || value.journal || value.recovery) && (
           <div className="grid gap-3 sm:grid-cols-3">
@@ -833,7 +861,7 @@ function FilterBar({
   onClear: () => void;
 }) {
   return (
-    <div className="grid gap-2 rounded-panel border border-rule bg-raised p-3 sm:grid-cols-2 lg:grid-cols-[minmax(13rem,2fr)_repeat(5,minmax(7rem,1fr))_auto]">
+    <div className="grid gap-2 border-t border-rule py-4 sm:grid-cols-2 lg:grid-cols-[minmax(13rem,2fr)_repeat(5,minmax(7rem,1fr))_auto]">
       <TextInput
         aria-label={t("activityCenter.filter.search")}
         placeholder={t("activityCenter.filter.searchPlaceholder")}
@@ -968,7 +996,7 @@ export function ActivityPage() {
   });
   const counts = withReadableQueryData(countsRead);
   // the blocklist tab counts from its own first page once that has been read (no extra request)
-  const blocklistFirstPage = queryClient.getQueryData<{ total: number }>(["blocklist", 0, "", ""]);
+  const blocklistFirstPage = queryClient.getQueryData<{ total: number }>(BLOCKLIST_FIRST_PAGE_KEY);
   const tabCount = (id: ActivityTab): string | null =>
     id === "blocklist"
       ? blocklistFirstPage
@@ -1192,7 +1220,7 @@ export function ActivityPage() {
       {/* FS074: recorded upgrades imported since the last look */}
       <UpgradeSuccessNotice />
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-b border-rule">
-        <div onKeyDown={(event) => onRovingKeyDown(event, true)} role="tablist" aria-label={t("activityCenter.view")} className="flex gap-1">
+        <div onKeyDown={(event) => onRovingKeyDown(event, true)} role="tablist" aria-label={t("activityCenter.view")} className="flex max-w-full gap-1 overflow-x-auto">
           {TABS.map((entry) => (
             <button
               key={entry.id}
@@ -1203,7 +1231,7 @@ export function ActivityPage() {
               tabIndex={tab === entry.id ? 0 : -1}
               aria-selected={tab === entry.id}
               onClick={() => changeTab(entry.id)}
-              className={`border-b-2 px-3 py-2 text-meta font-medium ${tab === entry.id ? "border-accent text-ink" : "border-transparent text-ink-3 hover:text-ink"}`}
+              className={`shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-meta font-medium ${tab === entry.id ? "border-accent text-ink" : "border-transparent text-ink-3 hover:text-ink"}`}
             >
               {t(entry.label)}
               {tabCount(entry.id) !== null && (
@@ -1281,7 +1309,7 @@ export function ActivityPage() {
       {afterCancel && !isReadAccessRefusal(list.error) && (
         <div
           role="status"
-          className="mt-4 flex flex-wrap items-center gap-2 rounded-panel border border-rule bg-raised px-3 py-2 text-ui"
+          className="mt-4 flex flex-wrap items-center gap-2 border-t border-rule py-4 text-ui"
         >
           <span className="min-w-0 flex-1">
             <span className="font-medium">{afterCancel.title}</span>{" "}
@@ -1374,7 +1402,7 @@ export function ActivityPage() {
               {causes.map((cause) => (
                 <li
                   key={cause.code}
-                  className="flex flex-wrap items-center gap-2 rounded-panel border border-rule bg-raised px-3 py-2 text-ui"
+                  className="flex flex-wrap items-center gap-2 border-t border-rule py-4 text-ui"
                 >
                   <span>{t("activityGroups.causeCount", { count: cause.count, cause: cause.label })}</span>
                   {cause.resourceRefs.length > 0 && (
@@ -1463,7 +1491,7 @@ export function ActivityPage() {
       {sideItem && (
         <aside
           aria-label={t("tabletSplit.detailFor", { title: sideItem.entityTitle })}
-          className="sticky top-[calc(var(--app-header-height,0px)+0.75rem)] max-h-[calc(100dvh-var(--app-header-height,0px)-1.5rem)] overflow-y-auto rounded-panel border border-rule bg-raised p-4"
+          className="sticky top-[calc(var(--app-header-height,0px)+0.75rem)] max-h-[calc(100dvh-var(--app-header-height,0px)-var(--strip-height)-1.5rem)] overflow-y-auto rounded-panel border border-rule bg-raised p-4"
         >
           <div className="mb-2 flex items-start justify-between gap-2">
             <h2 className="min-w-0 break-words text-ui font-semibold">{sideItem.entityTitle}</h2>

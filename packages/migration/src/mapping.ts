@@ -379,3 +379,49 @@ export function mapNamingFormat(arrFormat: string): MappedTemplate {
     ? { template: null, substitutions, unsupported }
     : { template: out, substitutions, unsupported };
 }
+
+// -- Lidarr (music) naming ---------------------------------------------------
+
+/** Lidarr naming token → Mediarr music token. Case-insensitive on the Lidarr side. */
+const MUSIC_NAMING_TOKEN_MAP: Record<string, string> = {
+  "artist name": "{Artist}",
+  "artist cleanname": "{Artist}",
+  "artist namethe": "{Artist}",
+  "album title": "{Album}",
+  "album cleantitle": "{Album}",
+  "album titlethe": "{Album}",
+  "release year": "{Year}",
+  "track title": "{Title}",
+  "track cleantitle": "{Title}",
+  "medium format": "{Medium}",
+};
+
+/**
+ * Maps one Lidarr path segment (no "/") to Mediarr's music grammar. {track:00} and {medium:00}
+ * keep their padding as {Track:00} and {Disc:00}. As with video formats, any unmapped token
+ * rejects the whole segment, so a half-mapped template never names files.
+ */
+export function mapMusicNamingFormat(lidarrFormat: string): MappedTemplate {
+  const substitutions: string[] = [];
+  const unsupported: string[] = [];
+  const out = lidarrFormat.replace(/\{([^{}]+)\}/g, (match, inner: string) => {
+    const raw = inner.trim();
+    const numbered = /^(track|medium)(?::(0+))?$/i.exec(raw);
+    if (numbered) {
+      const token = numbered[1]!.toLowerCase() === "track" ? "Track" : "Disc";
+      const mapped = numbered[2] ? `{${token}:${numbered[2]}}` : `{${token}}`;
+      substitutions.push(`{${raw}} → ${mapped}`);
+      return mapped;
+    }
+    const mapped = MUSIC_NAMING_TOKEN_MAP[raw.toLowerCase()];
+    if (mapped) {
+      if (/clean|the$/i.test(raw)) substitutions.push(`{${raw}} → ${mapped}`);
+      return mapped;
+    }
+    unsupported.push(`{${raw}}`);
+    return match;
+  });
+  return unsupported.length > 0
+    ? { template: null, substitutions, unsupported }
+    : { template: out, substitutions, unsupported };
+}

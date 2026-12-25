@@ -29,6 +29,7 @@ import {
 } from "../services/qualityRelaxation.js";
 import { readReleaseActions, recordReleaseAction } from "../services/releaseActionHistory.js";
 import { quarantineContents } from "../services/quarantineContents.js";
+import { rehuntDispatchFor } from "../services/rehuntDispatch.js";
 
 /**
  * Download Problems / Recovery API (§17–§21).
@@ -420,15 +421,13 @@ export function registerRecoveryRoutes(app: FastifyInstance, db: Db, runtime: Ru
           409
         );
       }
-      const jobId = b.resourceRef.startsWith("book-")
-        ? await runtime.engine.enqueue("books.acquire", {
-            resourceRef: b.resourceRef,
-            format: b.representation ?? "epub",
-          }, { resourceRef: b.resourceRef })
-        : await runtime.engine.enqueue("acquire.search", {
-            resourceRef: b.resourceRef,
-            ...(b.representation ? { representationSlot: b.representation } : {}),
-          }, { resourceRef: b.resourceRef });
+      // the same mapping the automatic re-hunt sweep uses; visibility was checked above, and any
+      // other kind keeps the generic search as before
+      const dispatch = rehuntDispatchFor(b.resourceRef, b.representation, true) ?? {
+        type: "acquire.search" as const,
+        payload: { resourceRef: b.resourceRef, ...(b.representation ? { representationSlot: b.representation } : {}) },
+      };
+      const jobId = await runtime.engine.enqueue(dispatch.type, dispatch.payload, { resourceRef: b.resourceRef });
       await recordReleaseAction(db, { action: "rehunt", resourceRef: b.resourceRef, actorUserId: user.id });
       reply.code(202);
       return { queued: true, jobId, resourceRef: b.resourceRef };

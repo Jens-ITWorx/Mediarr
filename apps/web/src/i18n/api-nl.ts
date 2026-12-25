@@ -1090,5 +1090,7 @@ export const nlApiMessages = {
   "apiMessage.newItemRules.limit": "Er zijn al 50 regels; verwijder er eerst een.",
   "apiMessage.importUndo.notFound": "Deze import is niet gevonden.",
   "apiMessage.mfaRemote.signInRefused": "Van buiten het lokale netwerk is een tweede factor verplicht. Stel er eerst een in vanaf je thuisnetwerk.",
-  "apiMessage.mfaRemote.selfLockout": "Dit nu inschakelen zou je afmelden: deze sessie komt van buiten het lokale netwerk zonder tweede factor."
+  "apiMessage.mfaRemote.selfLockout": "Dit nu inschakelen zou je afmelden: deze sessie komt van buiten het lokale netwerk zonder tweede factor.",
+  "apiMessage.subtitleProviderAccount.unsupported": "{apiValue0} gebruikt geen account.",
+  "apiMessage.subtitleProviderAccount.passwordRequired": "Vul het wachtwoord van het {apiValue0}-account in."
 } satisfies Record<ApiMessageKey, string>;

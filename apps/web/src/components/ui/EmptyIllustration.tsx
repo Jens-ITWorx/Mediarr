@@ -146,7 +146,7 @@ export function EmptyIllustration({ kind }: { kind: IllustrationKind }) {
       strokeLinecap="round"
       strokeLinejoin="round"
       data-empty-illustration={kind}
-      className="mx-auto mb-3 block h-16 w-auto text-ink-3"
+      className="mb-3 block h-16 w-auto text-ink-3"
     >
       {DRAWINGS[kind]}
     </svg>

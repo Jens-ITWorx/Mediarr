@@ -9,7 +9,9 @@ import { Outbox } from "./outbox.js";
 
 const dialects = await testDialects();
 
-const FAST = { pollMs: 25, leaseMs: 400 };
+// Poll quickly, but keep the production lease. A stalled worker can lose a 400 ms
+// lease during claim notification, before the handler or timeout watcher runs.
+const FAST = { pollMs: 25 };
 
 async function waitFor(cond: () => Promise<boolean>, timeoutMs = 8000): Promise<void> {
   const start = Date.now();
@@ -157,15 +159,22 @@ describe.each(dialects)("job engine [$name]", ({ create }) => {
   it("records timeout authority when a cooperative handler throws its own abort error", async () => {
     const { handle, cleanup } = await create();
     const engine = new JobEngine(handle.db, FAST);
+    let observedAbort: unknown;
     try {
       engine.registerHandler("cooperative-timeout", async (ctx) => {
         while (!ctx.signal.aborted) await sleep(10);
+        observedAbort = ctx.signal.reason;
         throw new Error("handler stopped after abort");
       });
       await engine.start();
       const id = await engine.enqueue("cooperative-timeout", null, { timeoutMs: 150, maxAttempts: 1 });
       await waitFor(async () => (await engine.get(id))?.status === "failed");
-      const error = JSON.parse((await engine.get(id))!.error!);
+      const failed = (await engine.get(id))!;
+      expect(failed.attempt).toBe(1);
+      const error = JSON.parse(failed.error!);
+      expect(observedAbort).toBeInstanceOf(Error);
+      expect(observedAbort).toMatchObject({ message: "Job exceeded timeout of 150ms" });
+      expect(error.message).toBe((observedAbort as Error).message);
       expect(error.code).toBe("TIMEOUT");
       expect(error.message).not.toBe("handler stopped after abort");
     } finally {
@@ -204,31 +213,47 @@ describe.each(dialects)("job engine [$name]", ({ create }) => {
 
   it("recovers an abandoned lease after a worker dies (restart recovery)", async () => {
     const { handle, cleanup } = await create();
-    // Worker A claims and "dies" (never heartbeats, never finishes).
-    const workerA = new JobEngine(handle.db, { pollMs: 25, leaseMs: 150 });
+    // Keep the normal lease until the first worker has actually stopped. A short
+    // timer can expire during a busy poll and cause a second claim by A itself.
+    const workerA = new JobEngine(handle.db, { pollMs: 25, workerId: "worker-a" });
+    const workerB = new JobEngine(handle.db, { pollMs: 25, workerId: "worker-b" });
+    const stalled = Promise.withResolvers<void>();
     try {
       let aStarted = false;
       workerA.registerHandler("work", async () => {
         aStarted = true;
-        await sleep(60_000); // hangs forever
+        await stalled.promise;
         return null;
       });
       await workerA.start();
       const id = await workerA.enqueue("work", null, { maxAttempts: 3 });
       await waitFor(async () => aStarted);
-      await workerA.stop(); // simulated crash: lease left behind, expires in ≤150ms
+      await workerA.stop();
+      expect(await workerA.get(id)).toMatchObject({ status: "running", worker_id: "worker-a", attempt: 1 });
+      expect(await workerB.recoverAbandoned()).toBe(0);
 
-      // Worker B (fresh process) recovers the abandoned job and completes it.
-      const workerB = new JobEngine(handle.db, { pollMs: 25, leaseMs: 400 });
-      workerB.registerHandler("work", async () => "done by B");
-      await sleep(200); // let the lease expire
+      // Simulate expiry of just A's claim, then exercise real start-up recovery.
+      const expired = await handle.db.updateTable("jobs")
+        .set({ lease_expires_at: "2000-01-01T00:00:00.000Z" })
+        .where("id", "=", id).where("worker_id", "=", "worker-a")
+        .where("status", "=", "running").where("attempt", "=", 1)
+        .executeTakeFirst();
+      expect(Number(expired.numUpdatedRows)).toBe(1);
+      let recoveredRuns = 0;
+      workerB.registerHandler("work", async () => {
+        recoveredRuns++;
+        return "done by B";
+      });
       await workerB.start();
       await waitFor(async () => (await workerB.get(id))?.status === "succeeded");
       const job = (await workerB.get(id))!;
       expect(JSON.parse(job.result!)).toBe("done by B");
-      expect(job.attempt).toBe(2);
-      await workerB.stop();
+      // the abandoned claim is not a handler failure, so B runs the same attempt again
+      expect(job.attempt).toBe(1);
+      expect(recoveredRuns).toBe(1);
     } finally {
+      stalled.resolve();
+      await workerB.stop();
       await workerA.stop();
       await cleanup();
     }

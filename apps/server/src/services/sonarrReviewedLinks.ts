@@ -57,6 +57,11 @@ export const sonarrEpisodeTitleKey = (title: string | null) =>
     .replace(/\s+&\s+/g, " and ")
     .replace(/[^\p{L}\p{N}]/gu, "") || null;
 
+/** What the source says a file holds, in a stable form to compare a settled decision with. */
+export const sourceEpisodeKey = (file: DonorFileSnapshot["files"][number]) =>
+  JSON.stringify((file.sonarrEpisodeLinks ?? [])
+    .map((native) => native.tvdbId ? String(native.tvdbId) : `s${native.season}e${native.episode}`).sort());
+
 export async function isMissingSonarrFile(filePath: string, rootPrefixes: string[]) {
   if (!path.posix.isAbsolute(filePath) || path.posix.normalize(filePath) !== filePath ||
       !rootPrefixes.some((root) => root !== "/" && filePath.startsWith(root))) return false;
@@ -128,6 +133,7 @@ export async function planSonarrLinks(
     episodeOrders,
     refreshAssets,
     seriesAssignments,
+    decisions,
   ] = await Promise.all([
     db
       .selectFrom("root_folders")
@@ -183,6 +189,9 @@ export async function planSonarrLinks(
     verifyRetained
       ? db.selectFrom("series_file_assignments").select(["file_asset_id", "series_identity_id"]).execute()
       : [],
+    refreshOnly
+      ? []
+      : db.selectFrom("source_link_decisions").selectAll().where("source_app", "=", "sonarr").execute(),
   ]);
   const allowedRoots = roots.map((r) => r.path.replace(/\\/g, "/").replace(/\/$/, "") + "/");
   const nativeOwners = Map.groupBy(owners, (owner) => owner.value);
@@ -210,6 +219,7 @@ export async function planSonarrLinks(
   );
   const selectedOrders = new Set(episodeOrders.map((row) => row.series_identity_id));
   const explicitSeriesOwners = new Map(seriesAssignments.map(row => [row.file_asset_id, row.series_identity_id]));
+  const decisionsByPath = new Map(decisions.map((row) => [row.path, row]));
   const donorPaths = Map.groupBy(snapshot.files, (file) => file.donorPath);
   const refreshAssetsByPath = new Map(refreshAssets.map((asset) => [asset.path, asset]));
   const claims = snapshot.files.flatMap((file) =>
@@ -256,6 +266,18 @@ export async function planSonarrLinks(
     }
     const existing = asset ? (linksByAsset.get(asset.id) ?? []) : [];
     const nativeLinks = file.sonarrEpisodeLinks ?? [];
+    // An administrator settled this file. That stands until the source, the file or its links change.
+    const decision = decisionsByPath.get(filePath);
+    if (decision && decision.source_episodes === sourceEpisodeKey(file) &&
+        Number(decision.size_bytes) === file.sizeBytes && !(asset && movieAssets.has(asset.id)) &&
+        !asset?.missing_since && !asset?.post_processing_until &&
+        (!asset || Number(asset.size_bytes) === file.sizeBytes) &&
+        decision.episode_ids === JSON.stringify([...new Set(
+          (asset ? (ownershipByAsset.get(asset.id) ?? []) : []).map((row) => row.episode_identity_id))].sort()) &&
+        (await probe(filePath))?.sizeBytes === file.sizeBytes) {
+      retained.add(filePath);
+      continue;
+    }
     if (!nativeLinks.length) {
       hold("donor-episode-unassigned");
       continue;

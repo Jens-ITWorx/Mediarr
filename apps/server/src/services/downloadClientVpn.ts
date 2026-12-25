@@ -8,7 +8,7 @@ import { isPrivateAddress, type HttpRequester } from "@mediarr/networking";
 import type { JobContext } from "@mediarr/jobs";
 import type { AttentionInbox } from "./operations.js";
 
-const CONFIG = "vpnNamespaceProbe", TOKEN = "vpnProbeToken", STATE = "download-client.vpn-observation.";
+const CONFIG = "vpnNamespaceProbe", TOKEN = "vpnProbeToken", STATE = "download-client.vpn-observation."; // repopulse:allow-secret (settings key names)
 const OBSERVATION_PAGE = 10;
 const processName = z.string().max(15).regex(/^[A-Za-z0-9_.-]+$/);
 function subnet(value: string) {

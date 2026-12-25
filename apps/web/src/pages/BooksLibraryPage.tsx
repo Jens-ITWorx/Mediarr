@@ -108,10 +108,12 @@ const BOOK_SORTS = ["title", "author", "year", "wanted", "size-asc", "size-desc"
 type BookSort = (typeof BOOK_SORTS)[number];
 const BOOK_VIEWS = ["library", "upcoming"] as const;
 
+function isRequiredFormatWanted(target: FormatTarget) {
+  return target.requirement === "required" && target.state === "wanted";
+}
+
 function cardState(work: Work) {
-  const wanted = work.formats.filter(
-    (target) => target.requirement === "required" && target.state === "wanted"
-  ).length;
+  const wanted = work.formats.filter(isRequiredFormatWanted).length;
   if (wanted)
     return <StateChip tone="wanted">{t("booksLibraryPage.wanted", { wanted })}</StateChip>;
   if (work.formats.length)
@@ -220,9 +222,7 @@ export function BooksLibraryPage() {
         if (filter === "wanted" && wantedAvailable && wantedCount === 0) return false;
         if (
           filter === "complete" &&
-          work.formats.some(
-            (target) => target.requirement === "required" && target.state === "wanted"
-          )
+          (work.formats.length === 0 || work.formats.some(isRequiredFormatWanted))
         )
           return false;
         if (filter === "monitored" && !work.monitored) return false;

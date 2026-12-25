@@ -294,6 +294,20 @@ interface Classification {
   detail?: string | null;
 }
 
+/** Direct (non-grab) import outcomes, by event type. */
+const DIRECT_IMPORT_EVENTS: Readonly<
+  Record<string, { class: "IMPORT_COMPLETED" | "IMPORT_FAILED"; domain: string; title: string }>
+> = {
+  "soulseek.fulfilled": { class: "IMPORT_COMPLETED", domain: "music", title: "Album imported from Soulseek" },
+  "soulseek.partial": { class: "IMPORT_COMPLETED", domain: "music", title: "Album partly imported from Soulseek" },
+  "soulseek.failed": { class: "IMPORT_FAILED", domain: "music", title: "Soulseek album import failed" },
+  "podcast.episode.imported": { class: "IMPORT_COMPLETED", domain: "podcast", title: "Podcast episode imported" },
+  "podcast.episode.failed": { class: "IMPORT_FAILED", domain: "podcast", title: "Podcast episode import failed" },
+  "periodical.issue.imported": { class: "IMPORT_COMPLETED", domain: "periodical", title: "Periodical issue imported" },
+  "periodical.issue.failed": { class: "IMPORT_FAILED", domain: "periodical", title: "Periodical issue import failed" },
+  "creator.media.imported": { class: "IMPORT_COMPLETED", domain: "creator", title: "Creator video imported" },
+};
+
 function classify(event: RawEvent, payload: Record<string, unknown>): Classification | null {
   const type = event.type;
   const reason = typeof payload.reason === "string" ? payload.reason : null;
@@ -329,6 +343,19 @@ function classify(event: RawEvent, payload: Record<string, unknown>): Classifica
   }
   if (type === "import.reconciliation_required" || status === "needs_review") {
     return { class: "DOWNLOAD_RECONCILIATION_REQUIRED", detail: reason };
+  }
+  // Imports that do not run through a grab (audit 2026-12-24): Soulseek albums, podcast episodes,
+  // periodical issues and creator media announce their own outcome. They notify like any import,
+  // with a title that says what arrived. A periodical issue held by the operator's own exclusion
+  // (`periodical.issue.blocked`) stays an internal transition.
+  const directImport = DIRECT_IMPORT_EVENTS[type];
+  if (directImport) {
+    return {
+      class: directImport.class,
+      domain: directImport.domain,
+      title: directImport.title,
+      detail: directImport.class === "IMPORT_FAILED" || type === "soulseek.partial" ? reason : null,
+    };
   }
 
   if (type.startsWith("provider.unhealthy")) return { class: "PROVIDER_UNHEALTHY", detail: reason };

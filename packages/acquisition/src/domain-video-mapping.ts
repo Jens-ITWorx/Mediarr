@@ -17,9 +17,21 @@ import { videoUpgradeDispatchProtected, readVideoUpgradeProtectionRow, videoUpgr
 } from "@mediarr/domain";
 import type { SeedContractStore } from "@mediarr/download-clients";
 import { AdultRepository, parseAdultItemRef, adultQuality } from "@mediarr/adult";
-import { classifyQuality, parseRelease } from "@mediarr/release-engine";
+import {
+  classifyQuality,
+  isRevisionNonRegression,
+  isStrictRevisionUpgrade,
+  parseRelease,
+  qualityRank,
+  readReleaseRevision,
+  releaseRevision,
+  REVISION_PREFERENCES,
+  scoreFormats,
+  type DecisionPolicy,
+  type QualityName,
+} from "@mediarr/release-engine";
 import { namingMediaInfo, seriesUsesSeasonFolder, type NamingEngine, type NamingMediaInfo } from "@mediarr/naming";
-import { adultDomainEnabled } from "./domain-target-handlers.js";
+import { adultDomainEnabled, currentFileFormatScore } from "./domain-target-handlers.js";
 import { readAdoptionPackPin } from "./adoption-pack-pin.js";
 import type { OrchestratorDeps, ImportResult } from "./orchestrator.js";
 
@@ -108,6 +120,63 @@ export async function probeNamingMediaInfo(
   } catch {
     return null;
   }
+}
+
+/** Live library files among `paths` that the pack file does not upgrade; empty when it upgrades all. */
+async function filesPackDoesNotUpgrade(
+  db: Db,
+  paths: string[],
+  candidate: { quality: QualityName; title: string; sizeBytes: number },
+  policy: DecisionPolicy | null
+): Promise<string[]> {
+  const current = await db
+    .selectFrom("file_assets")
+    .select(["id", "path", "import_quality", "import_revision"])
+    .where("path", "in", paths)
+    .where("missing_since", "is", null)
+    .execute();
+  const kept: string[] = [];
+  for (const file of current)
+    if (!(await packFileUpgrades(db, file, candidate, policy))) kept.push(file.path);
+  return kept;
+}
+
+/**
+ * A higher quality rank is an upgrade and a lower one never is. At the same rank only a strict
+ * revision upgrade or a higher known custom-format score (without a revision regression) is.
+ * An unknown candidate quality, or a profile without upgrades, keeps the current file.
+ */
+async function packFileUpgrades(
+  db: Db,
+  current: { id: string; path: string; import_quality: string | null; import_revision: string | null },
+  candidate: { quality: QualityName; title: string; sizeBytes: number },
+  policy: DecisionPolicy | null
+): Promise<boolean> {
+  if (candidate.quality === "Unknown") return false;
+  if (policy && !policy.upgradesAllowed) return false;
+  const currentQuality =
+    (current.import_quality as QualityName | null) ??
+    classifyQuality(parseRelease(path.basename(current.path)).quality);
+  const currentRank = qualityRank(currentQuality, policy?.qualityGroups);
+  const candidateRank = qualityRank(candidate.quality, policy?.qualityGroups);
+  if (candidateRank !== currentRank) return candidateRank > currentRank;
+  const installed = readReleaseRevision(current.import_revision);
+  if (!installed) return false;
+  const parsed = parseRelease(candidate.title);
+  const revision = releaseRevision(parsed);
+  if (!isRevisionNonRegression(revision, installed)) return false;
+  const preference = policy?.revisionPreference?.series;
+  const upgradeToRevision =
+    preference === undefined || !REVISION_PREFERENCES.includes(preference) || preference === "preferAndUpgrade";
+  if (upgradeToRevision && isStrictRevisionUpgrade(revision, installed)) return true;
+  const currentScore = policy
+    ? await currentFileFormatScore(db, current.id, "series", policy)
+    : null;
+  if (currentScore === null || !policy) return false;
+  return (
+    scoreFormats(policy.formats, policy.formatScores, parsed, candidate.title, candidate.sizeBytes, "series")
+      .totalScore > currentScore
+  );
 }
 
 export function createVideoMappingRegistry(deps: OrchestratorDeps, services: VideoMappingServices) {
@@ -400,6 +469,21 @@ export function createVideoMappingRegistry(deps: OrchestratorDeps, services: Vid
             `grab ${grab.id} has an unavailable series representation root`
           );
         const episodeRoot = root?.path ?? deps.libraryRoots.series;
+        // The profile an occupied episode's upgrade is judged by (loaded once, only for packs).
+        let packPolicy: DecisionPolicy | null | undefined;
+        const packUpgradePolicy = async (): Promise<DecisionPolicy | null> => {
+          if (packPolicy !== undefined) return packPolicy;
+          const profileId =
+            slot?.qualityProfileId ??
+            (repSlotKey === null
+              ? profile?.slots.find((candidate) => candidate.key === "default")?.qualityProfileId
+              : undefined);
+          packPolicy =
+            profileId && deps.loadPolicyForProfile
+              ? await deps.loadPolicyForProfile(profileId, deps.db)
+              : ((await deps.loadDefaultPolicy?.(deps.db)) ?? null);
+          return packPolicy;
+        };
 
         for (const file of mediaFiles) {
           const parsedFile = parseRelease(path.basename(file.path));
@@ -515,6 +599,32 @@ export function createVideoMappingRegistry(deps: OrchestratorDeps, services: Vid
             });
             packEpisodesSkipped += 1;
             continue;
+          }
+          if (pack && replaces.length > 0) {
+            // A pack is grabbed for its missing episodes. An occupied episode keeps its file unless
+            // this pack file is an upgrade for it under the profile (Sonarr's import upgrade check).
+            const kept = await filesPackDoesNotUpgrade(
+              deps.db,
+              replaces,
+              {
+                quality: quality === "Unknown" ? classifyQuality(parsedGrab.quality) : quality,
+                title: grab.release_title,
+                sizeBytes: file.size,
+              },
+              await packUpgradePolicy()
+            );
+            if (kept.length > 0) {
+              await deps.events.append("import.pack_episode_skipped", {
+                ...(grab.resource_ref ? { resourceRef: grab.resource_ref } : {}),
+                payload: {
+                  grabId: grab.id,
+                  episodes: episodeIds,
+                  reason: "the pack file is not an upgrade for the episode's current file",
+                },
+              });
+              packEpisodesSkipped += 1;
+              continue;
+            }
           }
           mappings.push({
             sourcePath: file.path,

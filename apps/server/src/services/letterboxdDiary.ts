@@ -64,20 +64,28 @@ export class LetterboxdDiary {
     const rows = parseDiaryCsv(csv, kind), state = await snapshot(db);
     const matches: Receipt["matches"] = [], unresolved: { row: number; title: string; year: number; reason: "unmatched" | "ambiguous" | "conflicting-entries" }[] = [];
     const grouped = new Map<string, typeof rows>();
-    const catalog = new Map<string, typeof state.movies>();
+    const wanted = new Set(rows.map(row => row.year + ":" + normalize(row.title)));
+    const catalog = new Map<string, string | null>();
     for (const movie of state.movies) {
       const key = `${movie.year}:${normalize(movie.title)}`;
-      catalog.set(key, [...catalog.get(key) ?? [], movie]);
+      if (wanted.has(key)) catalog.set(key, catalog.has(key) ? null : movie.identity_id);
     }
     for (const row of rows) {
-      const candidates = catalog.get(`${row.year}:${normalize(row.title)}`) ?? [];
-      if (candidates.length !== 1) { unresolved.push({ row: row.row, title: row.title, year: row.year, reason: candidates.length ? "ambiguous" : "unmatched" }); continue; }
-      const id = candidates[0]!.identity_id; grouped.set(id, [...grouped.get(id) ?? [], row]);
+      const id = catalog.get(`${row.year}:${normalize(row.title)}`);
+      if (id == null) { unresolved.push({ row: row.row, title: row.title, year: row.year, reason: id === null ? "ambiguous" : "unmatched" }); continue; }
+      const entries = grouped.get(id);
+      if (entries) entries.push(row);
+      else grouped.set(id, [row]);
+    }
+    const previousById = new Map<string, (typeof state.history)[number]>();
+    for (const previous of state.history) {
+      if (grouped.has(previous.movie_id) && !previousById.has(previous.movie_id))
+        previousById.set(previous.movie_id, previous);
     }
     for (const [movieId, entries] of grouped) {
       const ratings = [...new Set(entries.map(x => x.ratingHalfStars).filter(x => x !== null))];
       if (ratings.length > 1 || new Set(entries.map(x => x.sourceKey)).size !== 1) { for (const entry of entries) unresolved.push({ row: entry.row, title: entry.title, year: entry.year, reason: "conflicting-entries" }); continue; }
-      const first = entries[0]!, previous = state.history.find(x => x.movie_id === movieId);
+      const first = entries[0]!, previous = previousById.get(movieId);
       const watchedDates = [...entries.map(x => x.watchedDate), previous?.watched_date].filter((x): x is string => !!x);
       matches.push({ movieId, rows: entries.map(x => x.row), title: first.title, year: first.year, sourceKey: first.sourceKey, ratingHalfStars: ratings[0] ?? previous?.rating_half_stars ?? null, watchedDate: watchedDates.sort().at(-1) ?? null, previousRating: previous?.rating_half_stars ?? null, previousWatchedDate: previous?.watched_date ?? null });
     }

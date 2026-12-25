@@ -3,6 +3,8 @@ import { AttentionIncidentActions } from "../components/AttentionIncidentActions
 import { LibraryQualityCard } from "../components/LibraryQualityCard.js";
 import { entriesWithoutSource, needsCoverage, readCoverage } from "../lib/source-gaps.js";
 import { accountMediaTypes, navAllowedForMediaTypes } from "../lib/account-media-types.js";
+import { failureText } from "../lib/failure-text.js";
+import { incidentText } from "../lib/incident-text.js";
 import { readAttentionPage } from "../lib/attention-inbox.js";
 import type { DownloadRow as SharedDownloadRow } from "@mediarr/contracts/list-responses";
 import { MilestoneMark } from "../components/MilestoneMark.js";
@@ -28,7 +30,6 @@ import {
   attentionSince,
   failingNotificationChannels,
   firstSentence,
-  healthLinkSearch,
   nextSearchRound,
   addedDayLabels,
   splitStuckImports,
@@ -388,7 +389,7 @@ function HomeContent({ scope }: { scope: readonly [string, boolean] }) {
 
   const dashboardBlocks: Record<DashboardBlockId, ReactNode> = {
     ledger: (
-      <section className="mt-3 rounded-panel border border-rule bg-raised p-3">
+      <section className="mt-3 border-t border-rule py-4">
         <SectionLabel
           trailing={activeDownloads.isSuccess ? t("homePage.activeDownloads", { total: activeDownloads.data.total, shown: active.length }) : undefined}
         >{t("homePage.acquisitionLedger")}</SectionLabel>
@@ -584,7 +585,7 @@ function HomeContent({ scope }: { scope: readonly [string, boolean] }) {
                 <p className="truncate text-ui">{download.title}</p>
                 {download.failureReason && (
                   <p className="truncate text-meta text-danger">
-                    {download.failureReason}
+                    {failureText(download.failureReason)}
                   </p>
                 )}
               </LedgerRow>
@@ -716,7 +717,7 @@ function HomeContent({ scope }: { scope: readonly [string, boolean] }) {
 
       {mightNeedSetup && onboarding.isSuccess && !onboarding.isFetching && onboarding.data?.steps?.libraryItems === 0 && (
           <section aria-label={t("onboardingPage.guidedSetup")}
-            className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-panel border border-rule bg-raised p-4">
+            className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-rule py-4">
             <h2 className="text-title font-medium">{t("onboarding.title")}</h2>
             <Link to="/onboarding"
               className="inline-flex min-h-11 items-center gap-2 rounded-control border border-info/35 px-3 text-ui font-medium text-accent hover:bg-interactive focus-visible:outline-2 focus-visible:outline-info">
@@ -736,69 +737,6 @@ function HomeContent({ scope }: { scope: readonly [string, boolean] }) {
         movies={unavailableBlocks.includes("recentMovies") ? undefined : recentMovies.data}
         series={unavailableBlocks.includes("recentSeries") ? undefined : recentSeries.data}
       />
-
-      {/* Compact ledger-style KPI strip (hairline rules, not tall card walls) */}
-      <section
-        aria-label={t("homePage.operationalOverview")}
-        className="mt-3 grid divide-y divide-rule rounded-panel border border-rule bg-raised max-sm:order-4 sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4"
-      >
-        {[
-          {
-            label: t("downloads.active"),
-            value: activeDownloads.isSuccess ? String(activeDownloads.data.total) : "—",
-            icon: "download",
-            to: "/downloads" as const,
-            hash: "active",
-            alert: false,
-          },
-          {
-            label: t("homePage.systemHealth"),
-            value: health.isSuccess
-              ? `${health.data.checks.filter((check) => check.status === "healthy").length}/${health.data.checks.length}`
-              : "—",
-            icon: "monitor_heart",
-            to: "/system" as const,
-            hash: "health",
-            search: healthLinkSearch(unhealthyChecks.length),
-            alert: unhealthyChecks.length > 0,
-          },
-          {
-            label: t("homePage.attentionIncidents"),
-            value: attention.isSuccess ? String(attention.data.counts.open) : "—",
-            icon: "warning",
-            to: "/operations" as const,
-            hash: "attention",
-            search: { attentionState: "open" as const },
-            alert: (attention.data?.counts.open ?? 0) > 0,
-          },
-          {
-            label: t("homePage.recentTransferOutcomes"),
-            value: downloads.isSuccess ? String(recentTransfers.length) : "—",
-            icon: "task_alt",
-            to: "/downloads" as const,
-            hash: "history",
-            alert: false,
-          },
-        ].map((metric) => (
-          <Link
-            key={metric.label}
-            to={metric.to}
-            hash={metric.hash}
-            search={"search" in metric ? metric.search : {}}
-            className="group flex min-w-0 items-center justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-interactive/50 focus-visible:outline-2 focus-visible:outline-accent"
-          >
-            <div className="min-w-0">
-              <p className="truncate text-label uppercase tracking-label text-ink-3">
-                {metric.label}
-              </p>
-              <p className={`mt-0.5 text-title font-semibold tabular-nums ${metric.alert ? "text-warning" : "text-ink"}`}>
-                {metric.value}
-              </p>
-            </div>
-            <UiIcon name={metric.icon} className={`shrink-0 ${metric.alert ? "text-warning" : "text-ink-3 group-hover:text-accent"}`} />
-          </Link>
-        ))}
-      </section>
 
       {failingChannels.map((channel) => (
         <div
@@ -821,11 +759,10 @@ function HomeContent({ scope }: { scope: readonly [string, boolean] }) {
 
       {attention.isError && <QueryErrorState error={attention.error} onRetry={() => void attention.refetch()} code="HOME-ATTENTION" />}
       {openIncidents.length > 0 ? (
-        <section className="mt-3 rounded-panel border border-warning/40 bg-warning/5 p-3 max-sm:order-2">
+        <section className="mt-8 border-t border-warning/60 pt-4 max-sm:order-2">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <p className="text-label font-medium uppercase tracking-label text-ink-2">{t("homePage.needsAttention")}</p>
-              <h2 className="mt-1 text-title font-semibold">
+              <h2 className="text-title font-semibold">
                 {(Boolean(attentionData!.counts.open === 1) ? t("homePage.openIncident", { open: attentionData!.counts.open }) : t("homePage.openIncidents", { open: attentionData!.counts.open }))}
               </h2>
               <p className="mt-1 text-ui text-ink-2">
@@ -837,10 +774,12 @@ function HomeContent({ scope }: { scope: readonly [string, boolean] }) {
             </Link>
           </div>
           <div className="mt-3 grid gap-2 lg:grid-cols-2">
-            {openIncidents.map((incident) => (
+            {openIncidents.map((incident) => {
+              const words = incidentText(incident.kind);
+              return (
               <div
                 key={incident.id}
-                className="rounded-panel border border-rule bg-raised px-3 py-2.5"
+                className="border-t border-rule py-4"
               >
                 <div className="flex items-start gap-2">
                   <StateChip
@@ -855,12 +794,12 @@ function HomeContent({ scope }: { scope: readonly [string, boolean] }) {
                     {t(`attentionFlow.severity.${incident.severity}`)}
                   </StateChip>
                   <div className="min-w-0 flex-1">
-                    <p className="break-words text-ui font-medium">{incident.title}</p>
-                    {incident.detail && (
-                      <p className="mt-0.5 line-clamp-2 text-meta text-ink-3">
-                        {incident.detail}
-                      </p>
-                    )}
+                    <p className="break-words text-ui text-ink">{words?.what ?? incident.title}</p>
+                    {words ? (
+                      <p className="mt-0.5 break-words text-meta text-ink-2">{words.next}</p>
+                    ) : incident.detail ? (
+                      <p className="mt-0.5 line-clamp-2 text-meta text-ink-3">{failureText(incident.detail)}</p>
+                    ) : null}
                     <p className="mt-1 text-meta text-ink-3">
                       {incident.occurrences > 1 ? `${incident.occurrences}× · ` : ""}
                       <ExactTime at={attentionSince(incident)}>
@@ -869,10 +808,15 @@ function HomeContent({ scope }: { scope: readonly [string, boolean] }) {
                     </p>
                   </div>
                 </div>
-                {incident.explanation?.recommended && <p className="mt-2 break-words text-meta text-ink-2"><strong>{t("incidentExplanation.nextStep")}: </strong>{incident.explanation.recommended}</p>}
-                <AttentionIncidentActions incident={incident} queryKey={attentionKey} refresh={() => refreshAttention(incident.id)} />
+                {!words && incident.explanation?.recommended && <p className="mt-2 break-words text-meta text-ink-2"><strong>{t("incidentExplanation.nextStep")}: </strong>{incident.explanation.recommended}</p>}
+                <details className="mt-2 text-meta">
+                  <summary className="cursor-pointer text-ink-2 hover:text-ink">{t("homePage.handleIncident")}</summary>
+                  <p className="mt-2 break-words text-ink-3">{incident.title}</p>
+                  <AttentionIncidentActions incident={incident} queryKey={attentionKey} refresh={() => refreshAttention(incident.id)} />
+                </details>
               </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       ) : null}

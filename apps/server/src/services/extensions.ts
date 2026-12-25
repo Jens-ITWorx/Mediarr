@@ -75,6 +75,8 @@ export function registerDownloadExtension(
           ? ["filesystem-read", "filesystem-write"]
           : adapter.kind === "realdebrid"
             ? ["network", "secrets", "filesystem-write"]
+            : adapter.kind === "getcomics"
+              ? ["network", "filesystem-write"]
             : ["network", "secrets"],
     })
   );

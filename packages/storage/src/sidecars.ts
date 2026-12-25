@@ -25,7 +25,8 @@ export interface SidecarClassification {
 }
 
 const SUBTITLE_EXT = new Set([".srt", ".ass", ".ssa", ".sub", ".vtt", ".idx", ".sup"]);
-const ARTWORK_NAMES = /^(poster|folder|cover|fanart|banner|logo|clearart|thumb|backdrop|landscape|disc|discart)(\d+)?$/i;
+const ARTWORK_NAMES =
+  /^(poster|folder|cover|fanart|banner|logo|clearart|thumb|backdrop|landscape|disc|discart)(\d+)?$/i;
 const ARTWORK_EXT = new Set([".jpg", ".jpeg", ".png", ".tbn", ".webp"]);
 const PLAYLIST_EXT = new Set([".m3u", ".m3u8", ".pls"]);
 const VIDEO_EXT = new Set([".mkv", ".mp4", ".avi", ".mov", ".wmv", ".m4v"]);
@@ -34,11 +35,19 @@ export function classifySidecar(fileName: string): SidecarClassification {
   const base = path.basename(fileName);
   const ext = path.extname(base).toLowerCase();
   const stem = base.slice(0, base.length - ext.length);
-  const none: SidecarClassification = { kind: "unknown", language: null, forced: false, hearingImpaired: false };
+  const none: SidecarClassification = {
+    kind: "unknown",
+    language: null,
+    forced: false,
+    hearingImpaired: false,
+  };
 
   if (SUBTITLE_EXT.has(ext)) {
     // "Movie (2020).en.forced.srt" — trailing dot-tokens carry language/forced/sdh flags
-    const tokens = stem.split(".").slice(1).map((t) => t.toLowerCase());
+    const tokens = stem
+      .split(".")
+      .slice(1)
+      .map((t) => t.toLowerCase());
     let language: string | null = null;
     let forced = false;
     let hearingImpaired = false;
@@ -65,6 +74,16 @@ export function classifySidecar(fileName: string): SidecarClassification {
   }
 
   return none;
+}
+
+/**
+ * Kodi names a title's own artwork "<title>-poster.jpg", "<title>-fanart.jpg", "<title>-thumb.jpg".
+ * `suffix` is what follows the media file's stem; true when it is such an artwork suffix.
+ */
+export function isTitleArtworkSuffix(suffix: string): boolean {
+  if (!suffix.startsWith("-")) return false;
+  const ext = path.extname(suffix).toLowerCase();
+  return ARTWORK_EXT.has(ext) && ARTWORK_NAMES.test(suffix.slice(1, suffix.length - ext.length));
 }
 
 /**

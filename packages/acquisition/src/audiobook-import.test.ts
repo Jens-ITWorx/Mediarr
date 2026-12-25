@@ -23,6 +23,7 @@ import {
   preflightAcquiredAudiobookImport,
   type AcquiredAudiobookImportDeps,
 } from "./audiobook-import.js";
+import { createAcquisitionImportRegistry } from "./domain-import-handlers.js";
 
 describe.each(await testDialects())("Acquired Audio import [$name]", ({ create, name }) => {
   let ctx: TestDbContext, db: Db;
@@ -390,6 +391,60 @@ describe.each(await testDialects())("Acquired Audio import [$name]", ({ create, 
     expect(result.planId).toBe(before.intent.plan_id);
     expect(probeCalls).toBe(1);
     expect((await retained()).plans).toHaveLength(1);
+  });
+  it("announces a resumed import's completion through the domain import registry, once", async () => {
+    const grant = deps.authorizeMetadata;
+    deps.authorizeMetadata = async (trx) => {
+      if (
+        await (trx ?? db)
+          .selectFrom("import_plans")
+          .select("id")
+          .where("status", "=", "completed")
+          .executeTakeFirst()
+      )
+        return null;
+      return grant(trx);
+    };
+    expect((await run()).status).toBe("review");
+    deps.authorizeMetadata = grant;
+    const appended: { type: string; options: Record<string, unknown> }[] = [];
+    const registry = createAcquisitionImportRegistry(
+      {
+        db,
+        events: {
+          append: async (type: string, options: Record<string, unknown> = {}) => {
+            appended.push({ type, options });
+            return {} as never;
+          },
+        },
+        libraryRoots: { movie: tmp, series: tmp, audiobook: library },
+        importPolicy: deps.importPolicy,
+        filesystemWriteCapability: async () => mintTestCapability("FILESYSTEM_WRITE"),
+        audiobookImportMetadataCapability: deps.authorizeMetadata,
+        audiobookProbeRunner: probe,
+        resolveAudiobookIntent: deps.resolveCurrent,
+      } as never,
+      { isSeedingSource: async () => false, markGrabFailed: async () => undefined, payloadFiles: async () => [] }
+    );
+    const grab = await db.selectFrom("grabs").selectAll().where("id", "=", grabId).executeTakeFirstOrThrow();
+    const preflight = () =>
+      registry.forResource(grab.resource_ref!)!.ports.preflight!({
+        grab: grab as never,
+        opts: { jobId: "resume-job", assertActive: async () => undefined },
+      });
+    const resumed = await preflight();
+    expect(resumed.kind).toBe("result");
+    expect(resumed.kind === "result" && resumed.result.status).toBe("imported");
+    const completed = appended.filter((event) => event.type === "import.completed");
+    expect(completed).toHaveLength(1);
+    expect(completed[0]!.options).toMatchObject({
+      correlationId: grab.correlation_id,
+      resourceRef: `audiobook-edition:${editionId}`,
+      payload: { grabId, resumed: true, importedFiles: [expect.any(String)] },
+    });
+    // a replayed job finds the import already finished: no second announcement
+    expect((await preflight()).kind).toBe("result");
+    expect(appended.filter((event) => event.type === "import.completed")).toHaveLength(1);
   });
   it("rolls final child completion and grab import back together, then recovers the same completed fulfillment", async () => {
     if (name === "postgres") {

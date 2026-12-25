@@ -223,7 +223,7 @@ function HuntStudio() {
   return (
     <section
       id="studio-hunt"
-      className="mt-3 scroll-mt-6 rounded-panel border border-rule bg-raised p-3"
+      className="mt-3 scroll-mt-6 border-t border-rule py-4"
     >
       <SectionLabel>{t("studio.hunt")}</SectionLabel>
       {denied && <p className="mt-2 text-sm text-ink-3">{denied}</p>}
@@ -862,7 +862,7 @@ export function IntegrityStudio() {
   return (
     <section
       id="studio-integrity"
-      className="mt-3 scroll-mt-6 rounded-panel border border-rule bg-raised p-3"
+      className="mt-3 scroll-mt-6 border-t border-rule py-4"
     >
       <SectionLabel>{t("studio.integrity")}</SectionLabel>
       {denied && <p className="mt-2 text-sm text-ink-3">{denied}</p>}
@@ -1150,7 +1150,7 @@ export function StudioPage() {
         </>}
       </WorkspacePanel>
       <WorkspacePanel id="studio-desired-state" active={active}>
-        {mounted("studio-desired-state") && <section className="mt-3 rounded-panel border border-rule bg-raised p-3">
+        {mounted("studio-desired-state") && <section className="mt-3 border-t border-rule py-4">
           <SectionLabel>{t("studioPage.desiredState")}</SectionLabel>
           <div className="mt-2">
             <DesiredStatePanel />

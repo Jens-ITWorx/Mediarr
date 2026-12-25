@@ -49,3 +49,12 @@ export function sameAttentionReview(current: AttentionIncident | undefined, revi
   return current?.id === reviewed.id && current.revision === reviewed.revision && current.state !== "resolved" &&
     (action !== "retest" || (current.actions.includes("retest") && current.nextSteps.some(step => step.kind === "action" && step.action === "retest")));
 }
+
+/** Only the server can prove the terminal client outcome. This is eligibility to ask it. */
+export function canReviewDelugeRejection(incident: AttentionIncident) {
+  return incident.state !== "resolved" && incident.kind === "download-reconciliation" &&
+    incident.severity === "critical" && incident.source === "download-recovery" &&
+    incident.detail === "dispatch_unknown_unprovable_absence" &&
+    incident.actions.includes("resolve") &&
+    incident.nextSteps.some(step => step.kind === "action" && step.action === "resolve");
+}

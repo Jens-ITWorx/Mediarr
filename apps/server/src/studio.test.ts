@@ -1561,101 +1561,124 @@ describe("subtitle studio", () => {
     }
   });
 
-  it("re-verify (adversarial): the sweep rotates through a library LARGER than the batch via a durable cursor — no file starves, and the cursor survives a restart", async () => {
-    // Seed 450 sweepable files (> the 200 SWEEP_BATCH). Lexicographically ordered ids ("subrot-####")
-    // that sort AFTER the pre-existing UUID file, so the id order is deterministic for boundary math.
+  it("re-verify (adversarial): the sweep takes never-searched files first (newest first), then the oldest searches — no file starves and the order survives a restart", async () => {
+    // Seed 450 sweepable files (> the 200 batch) with staggered creation times. The old cursor
+    // walked random UUID order, so a new import in a big library waited weeks for its turn.
+    const db = dbCtx.handle.db;
     const N = 450;
-    const rows = Array.from({ length: N }, (_, i) => ({
-      id: `subrot-${String(i).padStart(4, "0")}`,
-      path: `/library/Rot ${i}/movie.mkv`,
+    const base = Date.now() - 10 * 24 * 60 * 60 * 1000;
+    const fileRow = (id: string, createdAt: string) => ({
+      id,
+      path: `/library/${id}/movie.mkv`,
       size_bytes: 100,
       mtime: null,
       media_info: JSON.stringify({
         audio: [{ codec: "aac", channels: 2, language: "ja" }],
         subtitles: [],
       }),
-      discovered_at: nowIso(),
+      discovered_at: createdAt,
       verified_at: null,
       missing_since: null,
-      created_at: nowIso(),
-      updated_at: nowIso(),
+      created_at: createdAt,
+      updated_at: createdAt,
       device_id: null,
       inode: null,
       link_count: null,
       quick_hash: null,
       import_quality: null,
       post_processing_until: null,
-    }));
+    });
+    const rows = Array.from({ length: N }, (_, i) =>
+      fileRow(`subrot-${String(i).padStart(4, "0")}`, new Date(base + i * 60_000).toISOString())
+    );
     for (let i = 0; i < rows.length; i += 150)
-      await dbCtx.handle.db
-        .insertInto("file_assets")
-        .values(rows.slice(i, i + 150))
-        .execute();
+      await db.insertInto("file_assets").values(rows.slice(i, i + 150)).execute();
+    const rotIds = rows.map((row) => row.id);
 
-    // the exact set the sweep walks, in the SAME id order it uses
-    const sweepable = async () =>
-      (
-        await dbCtx.handle.db
-          .selectFrom("file_assets")
-          .select("id")
-          .where("missing_since", "is", null)
-          .where("media_info", "is not", null)
-          .orderBy("id")
-          .execute()
-      ).map((r) => r.id);
-    const ids = await sweepable();
-    const T = ids.length; // 450 + the 1 pre-existing "Subtitle Target"
-    expect(T).toBe(N + 1); // batch size is 200; the tail (ids 400..450) is smaller than one batch
-    const readCursor = async () =>
-      (
-        await dbCtx.handle.db
-          .selectFrom("app_settings")
-          .select("value")
-          .where("key", "=", "subtitles.sweepCursor")
-          .executeTakeFirst()
-      )?.value ?? "";
-
+    const states = async () =>
+      new Map(
+        (await db.selectFrom("subtitle_search_state").select(["file_asset_id", "last_searched_at"]).execute())
+          .map((row) => [row.file_asset_id, row.last_searched_at])
+      );
     const runSweep = async () => {
       const jobId = await runtime.engine.enqueue("subtitles.sweep", null, {});
-      for (let i = 0; i < 200; i++) {
+      // 200 evaluations per sweep: bounded by time, not by a poll count, on a loaded machine
+      const deadline = Date.now() + 60_000;
+      while (Date.now() < deadline) {
         const job = await runtime.engine.get(jobId);
         if (job?.status === "succeeded" || job?.status === "failed") break;
-        await new Promise((r) => setTimeout(r, 25));
+        await new Promise((r) => setTimeout(r, 50));
       }
       expect((await runtime.engine.get(jobId))?.status).toBe("succeeded");
     };
+    const searchedIn = (before: Map<string, string>, after: Map<string, string>) =>
+      [...after].filter(([id, at]) => before.get(id) !== at).map(([id]) => id);
 
-    // reset the cursor to the start so this test is independent of the previous sweep
-    await dbCtx.handle.db
-      .updateTable("app_settings")
-      .set({ value: "" })
-      .where("key", "=", "subtitles.sweepCursor")
+    // sweep 1 → only never-searched files, the newest of them first
+    const before1 = await states();
+    await runSweep();
+    const after1 = await states();
+    const sweep1 = searchedIn(before1, after1);
+    expect(sweep1).toHaveLength(200);
+    expect(sweep1.filter((id) => before1.has(id))).toEqual([]);
+    const rotInSweep1 = sweep1.filter((id) => id.startsWith("subrot-")).sort();
+    expect(rotInSweep1.length).toBeGreaterThan(150);
+    expect(rotInSweep1).toEqual(rotIds.slice(N - rotInSweep1.length));
+
+    // a fresh import arrives: the very next sweep evaluates it, not when a cursor reaches it
+    const fresh = fileRow("subrot-fresh", new Date().toISOString());
+    await db.insertInto("file_assets").values(fresh).execute();
+    await runSweep();
+    const after2 = await states();
+    const sweep2 = searchedIn(after1, after2);
+    expect(sweep2).toContain("subrot-fresh");
+    expect(sweep2.filter((id) => after1.has(id))).toEqual([]);
+
+    // sweep 3 → the last never-searched files, then the oldest searches: nothing starves
+    await runSweep();
+    const after3 = await states();
+    expect(rotIds.every((id) => after3.has(id))).toBe(true);
+
+    // "restart": the order lives only in subtitle_search_state. Sweep 4 re-evaluates exactly the
+    // files whose last search is oldest.
+    const sweepable = await db
+      .selectFrom("file_assets")
+      .select("id")
+      .where("missing_since", "is", null)
+      .where("media_info", "is not", null)
       .execute();
-
-    // sweep 1 → covers ids[0..199], cursor parks at the 200th id (durably, in app_settings)
+    expect(sweepable.every((row) => after3.has(row.id))).toBe(true);
+    const expected4 = sweepable
+      .map((row) => ({ id: row.id, at: after3.get(row.id)! }))
+      .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .slice(0, 200)
+      .map((row) => row.id)
+      .sort();
     await runSweep();
-    expect(await readCursor()).toBe(ids[199]);
+    const after4 = await states();
+    expect(searchedIn(after3, after4).sort()).toEqual(expected4);
 
-    // "restart": the cursor lives ONLY in the DB — the handler holds no in-memory position. The value
-    // a freshly restarted process would resume from is exactly what is persisted now.
-    const persistedAfter1 = await readCursor();
-    expect(persistedAfter1).toBe(ids[199]);
+    // the Wanted report is a query over every evaluated file, not the last batch's sample
+    const wanted = await app.inject({
+      method: "GET",
+      url: "/api/v1/subtitles/wanted?limit=10",
+      headers: { cookie },
+    });
+    expect(wanted.statusCode).toBe(200);
+    expect(wanted.json().wantedTotal).toBeGreaterThanOrEqual(N + 1);
+    expect(wanted.json().wantedFiles).toBeGreaterThanOrEqual(N + 1);
+    expect(wanted.json().wanted).toHaveLength(10);
+    expect(wanted.json().wanted[0].reason).toContain("no en subtitle");
+    const lastSweep = JSON.parse(
+      (await db.selectFrom("app_settings").select("value").where("key", "=", "subtitles.lastSweep").executeTakeFirstOrThrow()).value
+    ) as { wantedTotal: number; filesChecked: number };
+    expect(lastSweep.filesChecked).toBe(200);
+    expect(lastSweep.wantedTotal).toBe(wanted.json().wantedTotal);
 
-    // sweep 2 resumes from the persisted cursor → covers ids[200..399] (it does NOT re-scan 0..199)
-    await runSweep();
-    expect(await readCursor()).toBe(ids[399]);
-
-    // sweep 3 → only 51 remain (< batch) → wraps the cursor back to the start
-    await runSweep();
-    expect(await readCursor()).toBe("");
-
-    // sweep 4 → rotation restarts from the beginning: every file is eventually revisited (fairness —
-    // a library larger than one batch never starves the tail).
-    await runSweep();
-    expect(await readCursor()).toBe(ids[199]);
-
-    // coverage sanity: the three-sweep rotation's boundaries partition the whole set with no gap.
-    expect([ids[199], ids[399]].every((x) => ids.includes(x!))).toBe(true);
-    expect(ids.slice(0, 200).length + ids.slice(200, 400).length + ids.slice(400).length).toBe(T);
-  });
+    // a file that leaves the library leaves the report with it
+    await db.deleteFrom("file_assets").where("id", "=", "subrot-fresh").execute();
+    expect(
+      await db.selectFrom("subtitle_wanted").select("file_asset_id").where("file_asset_id", "=", "subrot-fresh").execute()
+    ).toEqual([]);
+  }, 300_000);
 });

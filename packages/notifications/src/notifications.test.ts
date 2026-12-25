@@ -11,6 +11,7 @@ import {
   NotificationRouter,
   inQuietHours,
   resourceLink,
+  resourcePath,
   normalizeEvent,
   renderDigest,
   type NormalizedEvent,
@@ -159,6 +160,30 @@ describe("taxonomy normalizes rather than forwarding internal noise", () => {
         payload: { reason: "unpack_needs_review: reconciliation" },
       })!.class
     ).toBe("DOWNLOAD_RECONCILIATION_REQUIRED");
+  });
+
+  it("notifies imports that do not run through a grab, with a title that says what arrived", () => {
+    const cases = [
+      ["soulseek.fulfilled", "album:a1", "IMPORT_COMPLETED", "music", "Album imported from Soulseek"],
+      ["soulseek.partial", "album:a1", "IMPORT_COMPLETED", "music", "Album partly imported from Soulseek"],
+      ["soulseek.failed", "album:a1", "IMPORT_FAILED", "music", "Soulseek album import failed"],
+      ["podcast.episode.imported", "podcast-episode:e1", "IMPORT_COMPLETED", "podcast", "Podcast episode imported"],
+      ["podcast.episode.failed", "podcast-episode:e1", "IMPORT_FAILED", "podcast", "Podcast episode import failed"],
+      ["periodical.issue.imported", "periodical-issue:i1", "IMPORT_COMPLETED", "periodical", "Periodical issue imported"],
+      ["periodical.issue.failed", "periodical-issue:i1", "IMPORT_FAILED", "periodical", "Periodical issue import failed"],
+      ["creator.media.imported", "creator-media:c1", "IMPORT_COMPLETED", "creator", "Creator video imported"],
+    ] as const;
+    for (const [type, resourceRef, eventClass, domain, title] of cases) {
+      const n = normalizeEvent({ type, resourceRef, occurredAt: nowIso(), payload: { reason: "feed returned 404" } })!;
+      expect({ type, class: n.class, domain: n.domain, title: n.title }).toEqual({ type, class: eventClass, domain, title });
+      expect(n.detail).toBe(eventClass === "IMPORT_FAILED" || type === "soulseek.partial" ? "feed returned 404" : null);
+      expect(n.resourceRef).toBe(resourceRef);
+    }
+    // the operator's own exclusion and non-outcomes stay internal transitions
+    for (const type of ["periodical.issue.blocked", "soulseek.no-winner", "soulseek.unconfigured", "creator.media.skipped"])
+      expect(normalizeEvent({ type, occurredAt: nowIso() })).toBeNull();
+    expect(resourcePath("periodical-issue:i1")).toBe("/periodicals");
+    expect(resourcePath("creator-media:c1")).toBe("/creators");
   });
 
   it("derives the book domain from a book resource ref", () => {

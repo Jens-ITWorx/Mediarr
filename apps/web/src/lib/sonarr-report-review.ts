@@ -23,12 +23,21 @@ export interface SonarrReportApply {
   retainedConfirmed?: number;
   aliasesVerified?: number;
   linksRebound?: number;
+  decisionsRecorded?: number;
 }
 
 const object = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const nonempty = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** A correction moves a file off at least one episode and onto episodes it does not keep. */
+export function validCorrection(episodeIds: unknown[], previousEpisodeId: unknown, previousEpisodeIds?: unknown) {
+  const previous = Array.isArray(previousEpisodeIds) ? previousEpisodeIds : [previousEpisodeId];
+  return nonempty(previousEpisodeId) && previous[0] === previousEpisodeId && previous.length > 0 &&
+    previous.every((id) => typeof id === "string" && id !== "" && !episodeIds.includes(id)) &&
+    new Set(previous).size === previous.length;
+}
 
 export function validSonarrReportSource(source?: unknown): string | null {
   if (!object(source) || source.app !== "sonarr" || !nonempty(source.location) ||
@@ -52,7 +61,15 @@ export function reviewOperationAllows(operation: SonarrReportOperation, reason: 
       return reason === "episode-identity-unverified" || reason === "sonarr-existing-link-unverified" ||
         reason === "local-file-owner-conflict";
     case "rebind":
+    case "release":
       return reason === "local-file-owner-conflict";
+    case "accept":
+      return reason === "donor-episode-unassigned" || reason === "episode-identity-unverified" ||
+        reason === "sonarr-link-requires-review" || reason === "sonarr-existing-link-unverified" ||
+        reason === "local-file-owner-conflict";
+    case "detach":
+      return reason === "donor-episode-unassigned" || reason === "episode-identity-unverified" ||
+        reason === "sonarr-existing-link-unverified" || reason === "local-file-owner-conflict";
   }
 }
 
@@ -86,10 +103,11 @@ export function verifiedSonarrReportPreview(
     const operation = expected.get(row.path);
     if (!operation || !expected.delete(row.path)) return false;
     if (operation === "metadata") return nonempty(row.title) && fileWitness(row.before) && fileWitness(row.after);
-    if (row.disposition !== operation || !Array.isArray(row.episodeIds) ||
-        !row.episodeIds.length || !row.episodeIds.every(nonempty)) return false;
-    return operation !== "rebind" || (row.episodeIds.length === 1 && nonempty(row.previousEpisodeId) &&
-      row.previousEpisodeId !== row.episodeIds[0]);
+    // A released, detached or accepted file may have no episode at all.
+    if (row.disposition !== operation || !Array.isArray(row.episodeIds) || !row.episodeIds.every(nonempty) ||
+        (!row.episodeIds.length && !["release", "accept", "detach"].includes(operation))) return false;
+    if (operation === "detach" && row.episodeIds.length) return false;
+    return !["rebind", "release", "detach"].includes(operation) || validCorrection(row.episodeIds, row.previousEpisodeId, row.previousEpisodeIds);
   });
 }
 

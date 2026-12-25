@@ -666,6 +666,7 @@ export function registerJobRoutes(
         videoComparisonReview?: VideoComparisonReview;
         representationTag?: string;
         representationSlotKey?: string;
+        override?: { reasons: string[] };
       };
       if (isAdultRef(body.resourceRef)) await requireAdult(req, db);
       const hideAdultReleases = !(await privacyScope(req, db)).adult;
@@ -750,6 +751,7 @@ export function registerJobRoutes(
           representationTag: body.representationTag ?? null,
           representationSlotKey: body.representationSlotKey ?? null,
           hideAdultReleases,
+          ...(body.override ? { override: body.override } : {}),
           ...(body.videoComparisonReview ? { videoComparisonReview: body.videoComparisonReview, currentVideoComparisonScope: () => currentVideoComparisonScope(req,db,true) } : {}),
         }
       );

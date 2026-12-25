@@ -1702,6 +1702,12 @@ export interface Database {
   music_catalogs: MusicCatalogsTable;
   music_catalog_generations: MusicCatalogGenerationsTable;
   music_catalog_entries: MusicCatalogEntriesTable;
+  music_artist_follows: MusicArtistFollowsTable;
+  source_links: SourceLinksTable;
+  source_item_states: SourceItemStatesTable;
+  subtitle_profile_assignments: SubtitleProfileAssignmentsTable;
+  subtitle_search_state: SubtitleSearchStateTable;
+  subtitle_wanted: SubtitleWantedTable;
   album_groups: AlbumGroupsTable;
   album_editions: AlbumEditionsTable;
   tracks: TracksTable;
@@ -1785,6 +1791,9 @@ export interface Database {
   videos: VideosTable;
   courses: CoursesTable;
   course_lessons: CourseLessonsTable;
+  course_lesson_progress: CourseLessonProgressTable;
+  music_album_acquisitions: MusicAlbumAcquisitionsTable;
+  activity_attention_dismissals: ActivityAttentionDismissalsTable;
   adult_scenes: AdultScenesTable;
   adult_studios: AdultStudiosTable;
   adult_performers: AdultPerformersTable;
@@ -1817,6 +1826,18 @@ export interface Database {
   notification_incidents: NotificationIncidentsTable;
   migration_reports: MigrationReportsTable;
   sonarr_report_holds: { report_id: string; position: number; reason: string; finding: string };
+  /** 0350: links an administrator settled for source files no provider can prove. */
+  source_link_decisions: {
+    source_app: string;
+    path: string;
+    /** JSON, sorted: the source's own episode ids for this file */
+    source_episodes: string;
+    /** JSON, sorted: the Mediarr episodes the file stays linked to (none = deliberately unlinked) */
+    episode_ids: string;
+    size_bytes: number;
+    decided_at: string;
+    decided_by: string | null;
+  };
   arr_history_imports: ArrHistoryImportsTable;
   trakt_watched: TraktWatchedTable;
   migration_conflict_reviews: MigrationConflictReviewsTable;
@@ -2342,6 +2363,7 @@ export interface ComicReadingListsTable {
 }
 
 export interface ComicReadingListItemsTable {
+  cbl_volume_year: Generated<number | null>;
   list_id: string;
   position: number;
   issue_identity_id: string | null;
@@ -2637,7 +2659,7 @@ export interface ResourceTagsTable {
 }
 
 export type IntegrationKind =
-  "seerr" | "tdarr" | "plex" | "jellyfin" | "emby" | "slskd" | "audiobookshelf" | "kavita" | "komga" | "navidrome" | "lastfm";
+  "seerr" | "tdarr" | "plex" | "jellyfin" | "emby" | "slskd" | "audiobookshelf" | "kavita" | "komga" | "navidrome" | "lastfm" | "romm" | "booklore" | "cross-seed" | "calibre";
 
 export interface IntegrationsTable {
   id: string;
@@ -2654,7 +2676,8 @@ export interface IntegrationsTable {
 }
 
 export type NotificationKind =
-  "webhook" | "discord" | "slack" | "telegram" | "pushover" | "gotify" | "ntfy" | "smtp" | "webpush";
+  | "webhook" | "discord" | "slack" | "telegram" | "pushover" | "gotify" | "ntfy" | "smtp" | "webpush"
+  | "arr-webhook" | "notifiarr" | "apprise" | "custom-script" | "pushbullet" | "join" | "signal";
 
 export interface NotificationTargetsTable {
   id: string;
@@ -2846,6 +2869,8 @@ export interface AlbumEditionsTable {
   disc_count: number;
   external_release_id: string | null;
   artist_credits: Generated<string | null>;
+  /** JSON array of medium names indexed by disc number - 1; null entries are unknown. */
+  media_formats: Generated<string | null>;
 }
 
 export interface TracksTable {
@@ -3446,6 +3471,8 @@ export interface CoursesTable {
   site: string | null;
   creator: string | null;
   monitored: number;
+  /** 0329: optional plain-text description entered by the operator */
+  description: string | null;
 }
 
 export interface CourseLessonsTable {
@@ -3456,6 +3483,37 @@ export interface CourseLessonsTable {
   lesson_position: number;
   title: string;
   file_asset_id: string | null;
+}
+
+/** 0329: one account's place in one course lesson (resume position and finished state). */
+export interface CourseLessonProgressTable {
+  user_id: string;
+  lesson_id: string;
+  position_seconds: number;
+  duration_seconds: number | null;
+  finished: number;
+  updated_at: string;
+}
+
+/** 0335: the music wanted sweep's per-album round (indexers first, then one Soulseek handover). */
+export interface MusicAlbumAcquisitionsTable {
+  album_identity_id: string;
+  round_started_at: string | null;
+  last_searched_at: string | null;
+  search_count: Generated<number>;
+  first_grab_at: string | null;
+  soulseek_requested_at: string | null;
+  next_attempt_at: string | null;
+  last_outcome: string | null;
+  updated_at: string;
+}
+
+/** 0345: an administrator acknowledged a finished failure; it leaves the Activity Attention tab. */
+export interface ActivityAttentionDismissalsTable {
+  /** the activity id, e.g. `grab:<id>` or `job:<id>` */
+  activity_id: string;
+  dismissed_at: string;
+  dismissed_by: string | null;
 }
 
 export interface AdultScenesTable {
@@ -3752,7 +3810,7 @@ export interface ConfigDocsTable {
 export interface IndexersTable {
   id: string;
   name: string;
-  protocol: "torznab" | "newznab" | "rss" | "definition";
+  protocol: "torznab" | "newznab" | "rss" | "definition" | "getcomics";
   enabled: number;
   priority: number;
   url: string;
@@ -3851,6 +3909,67 @@ export interface MusicCatalogGenerationsTable {
   created_at: string;
   updated_at: string;
   completed_at: string | null;
+}
+/** migration 0323 — Lidarr "monitor new items": artists whose new release groups are added */
+/** A kept, opted-in donor app link for the scheduled source sync (0326). `api_key` is sealed. */
+export interface SourceLinksTable {
+  id: string;
+  app: string;
+  location: string;
+  api_key: string;
+  path_mappings: Generated<string>;
+  enabled: Generated<number>;
+  created_at: string;
+  updated_at: string;
+  last_run_at: string | null;
+  last_status: string | null;
+  last_detail: string | null;
+}
+/** What a kept source app last said about one item (0327). */
+export interface SourceItemStatesTable {
+  source_app: string;
+  source_location: string;
+  item_key: string;
+  kind: string;
+  resource_ref: string;
+  title: string;
+  donor_monitored: number;
+  mediarr_owned: Generated<number>;
+  missing_since: string | null;
+  review: string | null;
+  updated_at: string;
+}
+/** Per-item subtitle language profile (0328); `source` "bazarr" follows a kept Bazarr source. */
+/** When the subtitle sweep or an import-triggered search last evaluated a file (0340). */
+export interface SubtitleSearchStateTable {
+  file_asset_id: string;
+  last_searched_at: string;
+  /** "sweep" or "import" */
+  trigger: string;
+  wanted_count: number;
+}
+/** One still-wanted subtitle requirement of an evaluated file, replaced on each evaluation (0340). */
+export interface SubtitleWantedTable {
+  file_asset_id: string;
+  position: number;
+  language: string;
+  forced: string;
+  hearing_impaired: string;
+  reason: string;
+  existing_score: number | null;
+  recorded_at: string;
+}
+export interface SubtitleProfileAssignmentsTable {
+  /** `movie:<identity>` or `series:<identity>` */
+  resource_ref: string;
+  language_profile_id: string;
+  source: string;
+  updated_at: string;
+}
+export interface MusicArtistFollowsTable {
+  artist_identity_id: string;
+  created_at: string;
+  updated_at: string;
 }
 export interface MusicCatalogEntriesTable {
   generation_id: string;

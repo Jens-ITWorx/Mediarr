@@ -115,6 +115,20 @@ for (const dialect of await testDialects()) {
       expect(filter!.refusals.map((row) => row.reason)).toContain(refusal.reason);
     });
 
+    it("counts a repeated resource key once per live lease, including after an empty poll", async () => {
+      const g = gov({ global: { maxConcurrent: 20, reservedInteractive: 0 },
+        keyLimits: { "client:busy": 2 } });
+      const task = job("downloads.poll", { clientId: "busy" });
+      expect((await g.admit(task)).admit).toBe(true);
+      const profile = g.profileFor(task);
+      await g.acquireLease("repeat-1", { ...profile, keys: ["client:busy", "client:busy"] });
+      expect((await g.admit(task)).admit).toBe(true);
+      await g.acquireLease("repeat-2", profile);
+      const decision = await g.admit(task);
+      expect(decision.reason).toMatch(/client:busy limit reached/);
+      expect((await g.claimFilter(new Date()))?.refusals.map(r => r.reason)).toContain(decision.reason);
+    });
+
     it("filters more than 200 key-saturated jobs before selecting a runnable tail", async () => {
       const g = gov({
         global: { maxConcurrent: 20, reservedInteractive: 0 },

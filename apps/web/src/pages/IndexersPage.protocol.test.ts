@@ -2,11 +2,12 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
+import type { DefinitionSettingsAnswer } from "../components/IndexerDefinitionSettings.js";
 import { IndexerEditor } from "./IndexersPage.js";
 
 type EditorRow = NonNullable<Parameters<typeof IndexerEditor>[0]["row"]>;
 
-function render(protocol: EditorRow["protocol"], releaseProtocol: EditorRow["releaseProtocol"], extra: Partial<EditorRow> = {}) {
+function render(protocol: EditorRow["protocol"], releaseProtocol: EditorRow["releaseProtocol"], extra: Partial<EditorRow> = {}, client = new QueryClient()) {
   const row: EditorRow = {
     id: "fixture",
     name: "Fixture",
@@ -37,7 +38,7 @@ function render(protocol: EditorRow["protocol"], releaseProtocol: EditorRow["rel
   return renderToStaticMarkup(
     createElement(
       QueryClientProvider,
-      { client: new QueryClient() },
+      { client },
       createElement(IndexerEditor, { row, effectsDisabled: false, disabledReason: "" })
     )
   );
@@ -58,9 +59,30 @@ describe("indexer release transport editor", () => {
   });
 
   it("explains how definition transport is declared", () => {
-    const html = render("definition", "unknown");
-    expect(html).toContain("protocol: torrent");
-    expect(html).toContain("protocol: usenet");
+    expect(render("definition", "torrent")).toContain("Results of a definition are torrents");
+  });
+
+  it("shows the fields a definition asks for, without a stored secret", () => {
+    const client = new QueryClient();
+    client.setQueryData<DefinitionSettingsAnswer>(["indexer-definition-settings", "fixture", "fixture"], {
+      links: ["https://a.example/", "https://b.example/"],
+      login: "form",
+      prepared: ["username", "password"],
+      settings: [
+        { name: "username", type: "text", label: "Username", options: null, default: null, stored: true, value: "ann" },
+        { name: "password", type: "password", label: "Password", options: null, default: null, stored: true, value: null },
+        { name: "sort", type: "select", label: "Sort", options: { added: "Date", seeders: "Seeders" }, default: "added", stored: false, value: null },
+        { name: "freeleech", type: "checkbox", label: "Only freeleech", options: null, default: "false", stored: false, value: null },
+      ],
+    });
+    const html = render("definition", "torrent", {}, client);
+    expect(html).toMatch(/id="fixture-setting-username"[^>]*value="ann"/);
+    expect(html).toMatch(/id="fixture-setting-password"[^>]*placeholder="[^"]+"[^>]*value=""/);
+    expect(html).toContain("Leave blank to keep it");
+    expect(html).toMatch(/<option value="added" selected="">Date/);
+    expect(html).toContain("Only freeleech");
+    expect(html).toContain("https://b.example/");
+    expect(html).toContain("Use the account prepared on the server (username, password)");
   });
 });
 

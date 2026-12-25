@@ -196,7 +196,7 @@ export async function uploadOffsiteBackup(
   let uploadId: string | null = null;
   const parts: { partNumber: number; etag: string }[] = [];
   const flush = async (final: boolean) => {
-    const body = Buffer.concat(pending);
+    const body = Buffer.concat(pending, pendingBytes);
     pending = [];
     pendingBytes = 0;
     if (final && uploadId === null) {
@@ -218,17 +218,14 @@ export async function uploadOffsiteBackup(
     )) {
       digest.update(chunk);
       total += chunk.length;
-      pending.push(chunk);
-      pendingBytes += chunk.length;
-      // Keep one extra byte back so the final part is never empty.
-      while (pendingBytes > partBytes) {
-        const joined = Buffer.concat(pending);
-        pending = [joined.subarray(0, partBytes)];
-        pendingBytes = partBytes;
-        const rest = joined.subarray(partBytes);
-        await flush(false);
-        pending = [rest];
-        pendingBytes = rest.length;
+      // A full part may still be the final single-object upload.
+      let offset = 0;
+      while (offset < chunk.length) {
+        if (pendingBytes === partBytes) await flush(false);
+        const take = Math.min(partBytes - pendingBytes, chunk.length - offset);
+        pending.push(chunk.subarray(offset, offset + take));
+        pendingBytes += take;
+        offset += take;
       }
     }
     await flush(true);

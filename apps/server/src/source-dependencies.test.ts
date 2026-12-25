@@ -55,6 +55,6 @@ describe("source dependencies (ST005)", () => {
     expect((await clientDependencies(db, "qbit", protocolOf))!.lastOfItsKind).toBe(false);
     expect((await clientDependencies(db, "qbit", () => null))!.lastOfItsKind).toBeNull();
     expect(await clientDependencies(db, "missing", protocolOf)).toBeNull();
-    expect(await indexerDependencies(db, "missing")).toBeNull();
+    expect(await indexerDependencies(db, "missing", async () => "unknown")).toBeNull();
   });
 });

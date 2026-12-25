@@ -21,6 +21,13 @@ async function poll(fn: () => Promise<boolean>, ms = 5000): Promise<boolean> {
   return false;
 }
 
+// Keep the slot occupied until the queue state is observed, independent of host load.
+function holdSlot() {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  return { held, release };
+}
+
 describe("resource-governed engine", () => {
   it("pages past blocked priority leaders and revisits them after their cap is removed", async () => {
     const governor = new ResourceGovernor(ctx.handle.db, { pools: { net: 0 } });
@@ -81,28 +88,28 @@ describe("resource-governed engine", () => {
   it("admits one archival job at a time; others wait with a reason and none are lost", async () => {
     const governor = new ResourceGovernor(ctx.handle.db, { global: { maxConcurrent: 5, reservedInteractive: 0 }, workloads: { ...new ResourceGovernor(ctx.handle.db).policy().workloads, archival: { priority: 30, concurrency: 1 } } }, 10_000);
     const engine = new JobEngine(ctx.handle.db, { pollMs: 20, maxConcurrent: 5, governor });
+    const { held, release } = holdSlot();
     engine.registerHandler("creator.acquire", async () => {
-      await new Promise((r) => setTimeout(r, 120));
+      await held;
       return { ok: true };
     });
     for (let i = 0; i < 3; i++) await engine.enqueue("creator.acquire", { i });
-    await engine.start();
-
-    // exactly one runs (archival concurrency 1); the rest wait WITH a reason
-    const gated = await poll(async () => {
-      const running = await ctx.handle.db.selectFrom("jobs").select((e) => e.fn.countAll<number>().as("n")).where("status", "=", "running").executeTakeFirstOrThrow();
-      const waiting = await ctx.handle.db.selectFrom("jobs").selectAll().where("status", "=", "queued").where("waiting_reason", "is not", null).execute();
-      return Number(running.n) === 1 && waiting.length >= 1 && /archival limited to 1/.test(waiting[0]!.waiting_reason ?? "");
-    });
-    expect(gated).toBe(true);
-
-    // all three eventually succeed — no job loss
-    const done = await poll(async () => {
-      const c = await ctx.handle.db.selectFrom("jobs").select((e) => e.fn.countAll<number>().as("n")).where("status", "=", "succeeded").executeTakeFirstOrThrow();
-      return Number(c.n) === 3;
-    }, 8000);
-    expect(done).toBe(true);
-    await engine.stop();
+    try {
+      await engine.start();
+      expect(await poll(async () => {
+        const rows = await ctx.handle.db.selectFrom("jobs").select(["status", "waiting_reason"]).execute();
+        return rows.filter(r => r.status === "running").length === 1 &&
+          rows.filter(r => r.status === "queued" && /archival limited to 1/.test(r.waiting_reason ?? "")).length === 2;
+      })).toBe(true);
+      release();
+      expect(await poll(async () => {
+        const c = await ctx.handle.db.selectFrom("jobs").select((e) => e.fn.countAll<number>().as("n")).where("status", "=", "succeeded").executeTakeFirstOrThrow();
+        return Number(c.n) === 3;
+      }, 8000)).toBe(true);
+    } finally {
+      release();
+      await engine.stop();
+    }
     // every resource lease was released — no leak
     expect((await governor.liveLeaseRows()).length).toBe(0);
   });
@@ -110,18 +117,32 @@ describe("resource-governed engine", () => {
   it("cancelling a waiting job releases nothing leaked and marks it cancelled", async () => {
     const governor = new ResourceGovernor(ctx.handle.db, { workloads: { ...new ResourceGovernor(ctx.handle.db).policy().workloads, archival: { priority: 30, concurrency: 1 } } }, 10_000);
     const engine = new JobEngine(ctx.handle.db, { pollMs: 20, maxConcurrent: 5, governor });
+    const { held, release } = holdSlot();
+    let starts = 0;
     engine.registerHandler("creator.acquire", async () => {
-      await new Promise((r) => setTimeout(r, 300));
+      starts++;
+      await held;
     });
     const running = await engine.enqueue("creator.acquire", { a: 1 });
     const waiting = await engine.enqueue("creator.acquire", { a: 2 });
     // Explicit FIFO evidence; same-millisecond timestamps use the stable ID tie-breaker.
     await ctx.handle.db.updateTable("jobs").set({ queued_at: new Date(Date.now() - 1000).toISOString() }).where("id", "=", running).execute();
-    await engine.start();
-    await poll(async () => (await ctx.handle.db.selectFrom("jobs").select(["status"]).where("id", "=", running).executeTakeFirst())?.status === "running");
-    await engine.requestCancel(waiting);
-    const cancelled = await poll(async () => (await ctx.handle.db.selectFrom("jobs").select(["status"]).where("id", "=", waiting).executeTakeFirst())?.status === "cancelled");
-    expect(cancelled).toBe(true);
-    await engine.stop();
+    try {
+      await engine.start();
+      expect(await poll(async () => starts === 1 && !!(await engine.get(waiting))?.waiting_reason)).toBe(true);
+      expect((await engine.get(running))?.status).toBe("running");
+      expect((await engine.get(waiting))?.status).toBe("queued");
+      await engine.requestCancel(waiting);
+      expect(await engine.get(waiting)).toMatchObject({
+        status: "cancelled", cancel_requested: 1, waiting_reason: null, attempt: 0,
+      });
+      release();
+      expect(await poll(async () => (await engine.get(running))?.status === "succeeded")).toBe(true);
+    } finally {
+      release();
+      await engine.stop();
+    }
+    expect(starts).toBe(1);
+    expect(await governor.liveLeaseRows()).toHaveLength(0);
   });
 });

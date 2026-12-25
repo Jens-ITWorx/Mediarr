@@ -35,6 +35,43 @@ export const HUNT_MAX_SCAN = 2_000;
 
 export type SeriesSearchTargetPage = HuntTargetPage;
 
+/**
+ * An issue with no known release date that Mediarr learned about this recently is treated as an
+ * announcement and not searched yet (ComicVine lists solicited issues weeks before they go on sale).
+ */
+export const COMIC_UNDATED_ANNOUNCEMENT_GRACE_DAYS = 30;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const isoDay = (value: string | null | undefined): string | null =>
+  typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value) ? value.slice(0, 10) : null;
+
+/**
+ * Whether Hunt may search a comic issue now. A known store (on-sale) date decides: never before
+ * it. A past cover date proves the issue is out. Without either, an issue counts as a recent
+ * announcement only when it appeared after its series' first discovery batch (that batch is the
+ * back catalogue, announced long ago) and within the grace window.
+ */
+export function comicIssueReleasedForHunt(
+  issue: {
+    storeDate: string | null;
+    coverDate: string | null;
+    createdAt: string;
+    seriesFirstSeenAt: string | null;
+  },
+  now = Date.now(),
+  graceDays = COMIC_UNDATED_ANNOUNCEMENT_GRACE_DAYS
+): boolean {
+  const today = new Date(now).toISOString().slice(0, 10);
+  const store = isoDay(issue.storeDate);
+  if (store) return store <= today;
+  const cover = isoDay(issue.coverDate);
+  if (cover && cover <= today) return true;
+  const created = Date.parse(issue.createdAt);
+  if (!Number.isFinite(created)) return true;
+  const firstSeen = Date.parse(issue.seriesFirstSeenAt ?? issue.createdAt);
+  if (Number.isFinite(firstSeen) && created - firstSeen < DAY_MS) return true;
+  return now - created >= graceDays * DAY_MS;
+}
+
 interface CollectOptions {
   scope?: { seriesIdentityId: string; episodeIdentityId?: string; representationSlot?: string };
   /** Change Planner only: evaluate as if this profile's policy were already saved. */
@@ -409,7 +446,19 @@ export async function collectHuntTargets(
                 "comic_series.identity_id",
                 "comic_issues.series_identity_id"
               )
-              .select("comic_issues.identity_id")
+              .select([
+                "comic_issues.identity_id",
+                "comic_issues.store_date",
+                "comic_issues.cover_date",
+                "comic_issues.created_at",
+              ])
+              .select((eb) =>
+                eb
+                  .selectFrom("comic_issues as sibling")
+                  .select((inner) => inner.fn.min("sibling.created_at").as("first"))
+                  .whereRef("sibling.series_identity_id", "=", "comic_issues.series_identity_id")
+                  .as("series_first_seen_at")
+              )
               .where("comic_issues.monitored", "=", 1)
               .where("comic_series.monitored", "=", 1)
               .where((eb) =>
@@ -439,6 +488,12 @@ export async function collectHuntTargets(
               };
               lastScanned = maxKey(lastScanned, target.cursorKey);
               if (
+                comicIssueReleasedForHunt({
+                  storeDate: row.store_date,
+                  coverDate: row.cover_date,
+                  createdAt: row.created_at,
+                  seriesFirstSeenAt: row.series_first_seen_at ?? null,
+                }) &&
                 !acquisitionBlocks.match({ domain: "comic", resourceRef: target.resourceRef }) &&
                 push(target)
               )

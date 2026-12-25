@@ -298,10 +298,13 @@ export class AcquisitionExclusionRepository {
 
   async record(input: AcquisitionExclusionInput): Promise<AcquisitionExclusion> {
     const normalized = normalizeRecord(input);
+    // Restrict duplicate detection to this resource, also for large library migrations.
     const active = await this.db
       .selectFrom("acquisition_exclusions")
       .selectAll()
       .where("cleared_at", "is", null)
+      .where("resource_ref", normalized.resourceRef === null ? "is" : "=", normalized.resourceRef)
+      .where("scope_type", "=", normalized.scopeType)
       .execute();
     const duplicate = active.find(
       (row) =>

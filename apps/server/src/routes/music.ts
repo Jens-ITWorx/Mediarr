@@ -43,6 +43,7 @@ import { requireAdmin } from "../plugins/auth.js";
 import { detailActivity } from "../services/detailActivity.js";
 import { ChromaprintProvider, verifyTrackFingerprint } from "../services/fingerprint.js";
 import { libraryDiskSizes } from "../services/library-disk-size.js";
+import { cachedListSummary } from "../services/listSummaryCache.js";
 import {
   embeddedLyricsProvider,
   lyricsForTrack,
@@ -193,7 +194,27 @@ export function registerMusicRoutes(app: FastifyInstance, db: Db, runtime: Runti
       const page =
         query.limit === undefined
           ? null
-          : await music.listAlbumsPage({ ...query, limit: query.limit, offset: query.offset ?? 0 });
+          : await music.listAlbumsPage(
+              { ...query, limit: query.limit, offset: query.offset ?? 0 },
+              {
+                // Only the filter decides the chip counts; paging and sorting reuse them.
+                summary: (compute) =>
+                  cachedListSummary(
+                    db,
+                    db,
+                    JSON.stringify([
+                      "music-albums",
+                      query.q ?? null,
+                      query.monitored ?? null,
+                      query.complete ?? null,
+                      query.compilations ?? null,
+                      query.quality ?? null,
+                      query.decade ?? null,
+                    ]),
+                    compute
+                  ),
+              }
+            );
       const albums = page?.albums ?? (await music.listAlbums());
       const sizes = page
         ? new Map(page.albums.map((a) => [a.identityId, a.sizeBytes]))
